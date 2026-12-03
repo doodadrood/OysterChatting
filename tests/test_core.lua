@@ -1,4 +1,4 @@
--- Offline unit tests for OysterChatting Core modules (Lua 5.1 / LuaJIT)
+-- Offline unit tests for OysterChat Core modules (Lua 5.1 / LuaJIT)
 -- Run with: luajit tests/test_core.lua
 
 local passed = 0
@@ -65,7 +65,7 @@ local function loadCoreModules()
 	for _, path in ipairs(files) do
 		local chunk, err = loadfile(path)
 		assertNotNil(chunk, "failed to load " .. path .. ": " .. tostring(err))
-		chunk("OysterChatting", ns)
+		chunk("OysterChat", ns)
 	end
 
 	local leaked = {}
@@ -543,7 +543,7 @@ runTest("KeywordMatcher: secret values return false with zero string calls", fun
 		local spyNs = {}
 		local chunk, loadErr = loadfile("Core/KeywordMatcher.lua")
 		assertNotNil(chunk, loadErr)
-		local SpiedKM = chunk("OysterChatting", spyNs)
+		local SpiedKM = chunk("OysterChat", spyNs)
 
 		local spyMatcher = SpiedKM.New({
 			keywords = { "strat" },
@@ -653,7 +653,7 @@ runTest("KeywordMatcher: MatchesEntry and FilterEntries search text, author, cha
 		local spyNs = {}
 		local chunk, loadErr = loadfile("Core/KeywordMatcher.lua")
 		assertNotNil(chunk, loadErr)
-		local SpiedKM = chunk("OysterChatting", spyNs)
+		local SpiedKM = chunk("OysterChat", spyNs)
 
 		local km = SpiedKM.New({
 			enabled = false, -- Live manual search still works when background keyword watcher is disabled
@@ -712,7 +712,7 @@ runTest("Config: ParseCommand and ParseCommaList handle normal and secret inputs
 	local cfgNs = {}
 	local cfgChunk, cfgErr = loadfile("Config.lua")
 	assertNotNil(cfgChunk, cfgErr)
-	cfgChunk("OysterChatting", cfgNs)
+	cfgChunk("OysterChat", cfgNs)
 	local Config = cfgNs.Config
 	assertNotNil(Config, "ns.Config missing")
 
@@ -746,7 +746,7 @@ runTest("Config: StripWoWEscapes and BuildCopyText produce clean copyable text a
 	local cfgNs = {}
 	local cfgChunk, cfgErr = loadfile("Config.lua")
 	assertNotNil(cfgChunk, cfgErr)
-	cfgChunk("OysterChatting", cfgNs)
+	cfgChunk("OysterChat", cfgNs)
 	local Config = cfgNs.Config
 
 	local secretProxy = makeSecretProxy("copy")
@@ -871,7 +871,7 @@ runTest("UI/Toast: enforces click-through during combat and handles secret paylo
 		local toastNs = {}
 		local toastChunk, toastErr = loadfile("UI/Toast.lua")
 		assertNotNil(toastChunk, toastErr)
-		toastChunk("OysterChatting", toastNs)
+		toastChunk("OysterChat", toastNs)
 		local Toast = toastNs.UI.Toast
 
 		local selectedChannel = nil
@@ -958,7 +958,7 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
 	local savedReloadUI = _G.ReloadUI
 	local savedSlashList = _G.SlashCmdList
-	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
+	local savedSlashOyster = _G.SLASH_OYSTERCHAT1
 	local savedSecureHash = _G.hash_SecureCmdList
 
 	local inCombat = false
@@ -1105,9 +1105,9 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 	_G.ReloadUI = function()
 		reloadCalls = reloadCalls + 1
 	end
-	_G.SLASH_OYSTERCHATTING1 = "/oyster"
+	_G.SLASH_OYSTERCHAT1 = "/oyster"
 	_G.SlashCmdList = {
-		OYSTERCHATTING = function(msg)
+		OYSTERCHAT = function(msg)
 			table.insert(oysterSlashArgs, msg)
 		end,
 	}
@@ -1121,7 +1121,7 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 	}
 	_G.CreateFrame = function(_, name)
 		local box = makeBox(name)
-		if name == "OysterChattingInputBox" then
+		if name == "OysterChatInputBox" then
 			-- Simulate WoW's CreateFrame("EditBox") defaulting to auto-focus on creation
 			box.focused = true
 		end
@@ -1141,7 +1141,7 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		local barNs = {}
 		local barChunk, barErr = loadfile("UI/InputBar.lua")
 		assertNotNil(barChunk, barErr)
-		barChunk("OysterChatting", barNs)
+		barChunk("OysterChat", barNs)
 		local InputBar = barNs.UI.InputBar
 
 		local mockAddon = {
@@ -1159,14 +1159,14 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		assertFalse(InputBar.focusOutline:IsShown(), "focus outline starts hidden on login/reload")
 		assertFalse(InputBar.typingBadge:IsShown(), "typing badge starts hidden on login/reload")
 
-		-- 1. Out of combat: focusing native ChatFrame1EditBox with "/" redirects to OysterChattingInputBox and shows focus indicator
+		-- 1. Out of combat: focusing native ChatFrame1EditBox with "/" redirects to OysterChatInputBox and shows focus indicator
 		nativeBox:Show()
 		nativeBox:SetText("/")
 		nativeBox:SetFocus()
 		assertEqual(deactivatedCount, 1, "native box deactivated out of combat")
 		assertFalse(nativeBox:HasFocus(), "native box loses focus")
 		assertEqual(nativeBox.alpha, 0, "native box stays hidden (alpha 0) after out-of-combat redirect")
-		assertTrue(InputBar.editBox:HasFocus(), "OysterChattingInputBox receives focus")
+		assertTrue(InputBar.editBox:HasFocus(), "OysterChatInputBox receives focus")
 		assertEqual(InputBar.editBox:GetText(), "/", "slash prefill preserved")
 		assertTrue(InputBar.focusOutline:IsShown(), "focus outline visible while typing out of combat")
 		assertTrue(InputBar.typingBadge:IsShown(), "typing badge shown while focused")
@@ -1183,13 +1183,13 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		assertEqual(InputBar.pillText:GetText(), "[Combat -> Home -> Guild] >", "pill keeps real channel in combat")
 		assertEqual(InputBar.editBox.textColor[1], 0.92, "editBox text turns red in combat")
 
-		-- 3. Pressing Enter again in combat: redirects to OysterChattingInputBox, preserves "asdf", shows red outline + [ 4 / 255 ]
+		-- 3. Pressing Enter again in combat: redirects to OysterChatInputBox, preserves "asdf", shows red outline + [ 4 / 255 ]
 		nativeBox:Show()
 		nativeBox:SetText("")
 		nativeBox:SetFocus()
 		assertEqual(deactivatedCount, 2, "native box redirected in combat when Ctrl not held")
 		assertEqual(nativeBox.alpha, 0, "native box stays hidden at alpha 0 in combat without Ctrl")
-		assertTrue(InputBar.editBox:HasFocus(), "OysterChattingInputBox receives focus in combat")
+		assertTrue(InputBar.editBox:HasFocus(), "OysterChatInputBox receives focus in combat")
 		assertEqual(InputBar.editBox:GetText(), "asdf", "retained draft stays in input box")
 		assertEqual(InputBar.editBox.cursorPos, 4, "cursor positioned at end of retained draft")
 		assertTrue(InputBar.focusOutline:IsShown(), "red focus outline visible while typing in combat")
@@ -1268,7 +1268,7 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
 	_G.ReloadUI = savedReloadUI
 	_G.SlashCmdList = savedSlashList
-	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
+	_G.SLASH_OYSTERCHAT1 = savedSlashOyster
 	_G.hash_SecureCmdList = savedSecureHash
 
 	if not ok then
@@ -1446,7 +1446,7 @@ runTest("UI/InputBar: whisper autocomplete dropdown cycles with Tab and commits 
 		local barNs = { AutoComplete = AutoComplete }
 		local barChunk, barErr = loadfile("UI/InputBar.lua")
 		assertNotNil(barChunk, barErr)
-		barChunk("OysterChatting", barNs)
+		barChunk("OysterChat", barNs)
 		local InputBar = barNs.UI.InputBar
 
 		local sampleCandidates = {
@@ -1646,15 +1646,15 @@ runTest("Init/MessagePane: click-to-whisper, click-to-channel, and SetItemRef ed
 		}
 		local barChunk, barErr = loadfile("UI/InputBar.lua")
 		assertNotNil(barChunk, barErr)
-		barChunk("OysterChatting", testNs)
+		barChunk("OysterChat", testNs)
 
 		local paneChunk, paneErr = loadfile("UI/MessagePane.lua")
 		assertNotNil(paneChunk, paneErr)
-		paneChunk("OysterChatting", testNs)
+		paneChunk("OysterChat", testNs)
 
 		local initChunk, initErr = loadfile("Init.lua")
 		assertNotNil(initChunk, initErr)
-		initChunk("OysterChatting", testNs)
+		initChunk("OysterChat", testNs)
 
 		testNs.router = Router.New({ playerRealm = "Forever" })
 		testNs.inputBar = testNs.UI.InputBar:Create(makePaneWidget("Frame", "InParent"), testNs)
@@ -1725,7 +1725,7 @@ runTest("DB Persistence: CopyDefaults and InitializeDB preserve modified or clea
 	local savedUIParent = _G.UIParent
 	local savedUnitName = _G.UnitName
 	local savedIsSecret = _G.issecretvalue
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	_G.CreateFrame = function()
 		return {
@@ -1736,7 +1736,7 @@ runTest("DB Persistence: CopyDefaults and InitializeDB preserve modified or clea
 	_G.UIParent = {}
 	_G.UnitName = function() return "Pulleda Hammy" end
 	_G.issecretvalue = function() return false end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 
 	local ok, err = pcall(function()
 		local testNs = {
@@ -1748,7 +1748,7 @@ runTest("DB Persistence: CopyDefaults and InitializeDB preserve modified or clea
 		}
 		local initChunk, initErr = loadfile("Init.lua")
 		assertNotNil(initChunk, initErr)
-		initChunk("OysterChatting", testNs)
+		initChunk("OysterChat", testNs)
 
 		-- 1. First run: loads default keywords + player mention
 		testNs:InitializeDB()
@@ -1779,7 +1779,7 @@ runTest("DB Persistence: CopyDefaults and InitializeDB preserve modified or clea
 	_G.UIParent = savedUIParent
 	_G.UnitName = savedUnitName
 	_G.issecretvalue = savedIsSecret
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -1860,7 +1860,7 @@ runTest("Router: routes guild member login/logout notices to Guild while keeping
 		local spyNs = {}
 		local chunk, loadErr = loadfile("Core/Router.lua")
 		assertNotNil(chunk, loadErr)
-		local SpiedRouter = chunk("OysterChatting", spyNs)
+		local SpiedRouter = chunk("OysterChat", spyNs)
 		local sr = SpiedRouter.New({
 			isSecretFn = function(v) return v == secretStr or v == secretProxy end,
 		})
@@ -1939,7 +1939,7 @@ runTest("UI/UtilityFrame: uses BACKGROUND strata, level 1, low default alpha, an
 	_G.ChatFontNormal = {}
 	_G.CreateFrame = function(_, name)
 		local obj = makeUtilWidget()
-		if name == "OysterChattingUtilityFrame" then
+		if name == "OysterChatUtilityFrame" then
 			created = obj
 		end
 		return obj
@@ -1948,9 +1948,9 @@ runTest("UI/UtilityFrame: uses BACKGROUND strata, level 1, low default alpha, an
 	local ok, err = pcall(function()
 		local testNs = { UI = {} }
 		local mfChunk = loadfile("UI/MainFrame.lua")
-		mfChunk("OysterChatting", testNs)
+		mfChunk("OysterChat", testNs)
 		local ufChunk = loadfile("UI/UtilityFrame.lua")
-		ufChunk("OysterChatting", testNs)
+		ufChunk("OysterChat", testNs)
 
 		local f = testNs.UI.UtilityFrame:Create({ GetUtilityAlpha = function() return 0.40 end })
 		assertNotNil(created)
@@ -2059,7 +2059,7 @@ runTest("SlashParser + InputBar + Init: resolves /2 and /5 channel names and aut
 	local savedIsSecret = _G.issecretvalue
 	local savedGetChanList = _G.GetChannelList
 	local savedGetChanName = _G.GetChannelName
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local function makeUIWidget()
 		local scripts = {}
@@ -2126,7 +2126,7 @@ runTest("SlashParser + InputBar + Init: resolves /2 and /5 channel names and aut
 	_G.IsInGuild = function() return true end
 	_G.ChatFontNormal = {}
 	_G.issecretvalue = function() return false end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.GetChannelList = function()
 		return 2, "Trade - City", false, 5, "WarlockRaiders", false
 	end
@@ -2145,10 +2145,10 @@ runTest("SlashParser + InputBar + Init: resolves /2 and /5 channel names and aut
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
-		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
-		loadfile("Config.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChat", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		loadfile("Config.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.messagePane = testNs.UI.MessagePane:Create(makeUIWidget(), testNs)
@@ -2188,7 +2188,7 @@ runTest("SlashParser + InputBar + Init: resolves /2 and /5 channel names and aut
 	_G.issecretvalue = savedIsSecret
 	_G.GetChannelList = savedGetChanList
 	_G.GetChannelName = savedGetChanName
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -2203,7 +2203,7 @@ runTest("Init + MainFrame: custom groupings, hidden channels, right-click menu, 
 	local savedIsSecret = _G.issecretvalue
 	local savedGetChanList = _G.GetChannelList
 	local savedToggleChannelFrame = _G.ToggleChannelFrame
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local toggleChannelCalls = 0
 	local inCombat = false
@@ -2279,7 +2279,7 @@ runTest("Init + MainFrame: custom groupings, hidden channels, right-click menu, 
 	_G.InCombatLockdown = function() return inCombat end
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.GetChannelList = function()
 		return 5, "WarlockRaiders", false
 	end
@@ -2299,8 +2299,8 @@ runTest("Init + MainFrame: custom groupings, hidden channels, right-click menu, 
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
@@ -2411,7 +2411,7 @@ runTest("Init + MainFrame: custom groupings, hidden channels, right-click menu, 
 	_G.issecretvalue = savedIsSecret
 	_G.GetChannelList = savedGetChanList
 	_G.ToggleChannelFrame = savedToggleChannelFrame
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -2429,8 +2429,8 @@ runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, Group
 	local savedChatFont = _G.ChatFontNormal
 	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
 	local savedSlashCmdList = _G.SlashCmdList
-	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
-	local savedDB = _G.OysterChattingDB
+	local savedSlashOyster = _G.SLASH_OYSTERCHAT1
+	local savedDB = _G.OysterChatDB
 
 	local toggleChannelCalls = 0
 	local function makeSidebarConfigWidget(wType, name)
@@ -2535,8 +2535,8 @@ runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, Group
 	_G.ChatFontNormal = {}
 	_G.DEFAULT_CHAT_FRAME = { AddMessage = function() end }
 	_G.SlashCmdList = {}
-	_G.SLASH_OYSTERCHATTING1 = nil
-	_G.OysterChattingDB = nil
+	_G.SLASH_OYSTERCHAT1 = nil
+	_G.OysterChatDB = nil
 	_G.GetChannelList = function()
 		return 5, "WarlockRaiders", false
 	end
@@ -2556,10 +2556,10 @@ runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, Group
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
-		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
-		loadfile("Config.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("Config.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
@@ -2641,8 +2641,8 @@ runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, Group
 	_G.ChatFontNormal = savedChatFont
 	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
 	_G.SlashCmdList = savedSlashCmdList
-	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
-	_G.OysterChattingDB = savedDB
+	_G.SLASH_OYSTERCHAT1 = savedSlashOyster
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -2718,7 +2718,7 @@ runTest("UI/InputBar: matches editBox text color and bar border color to active 
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
 		local bar = testNs.UI.InputBar:Create(makeColorWidget(), {
 			slashParser = SlashParser.New(),
 			IsSecret = function() return false end,
@@ -2784,7 +2784,7 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 	local savedChatUtil = _G.ChatFrameUtil
 	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
 	local savedTime = _G.time
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local secretStr = "__SECRET_ADDON_LINE__"
 	local hooks = {}
@@ -2855,7 +2855,7 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 		function w:AddHistoryLine() end
 		function w:Clear() end
 		function w:AddMessage(msg, r, g, b)
-			if name == "OysterChattingMessageFrame" then
+			if name == "OysterChatMessageFrame" then
 				table.insert(paneMessages, { msg = msg, r = r, g = g, b = b })
 			end
 		end
@@ -2899,7 +2899,7 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 	_G.ChatFrame1EditBox = nativeBox
 	_G.DEFAULT_CHAT_FRAME = defaultChat
 	_G.time = os.time
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.CreateFrame = function(t, n)
 		return makeSlashWidget(t, n)
 	end
@@ -2919,10 +2919,10 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
-		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
-		loadfile("Config.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChat", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		loadfile("Config.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.mainFrame = { IsShown = function() return true end }
@@ -3002,7 +3002,7 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 	_G.ChatFrameUtil = savedChatUtil
 	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
 	_G.time = savedTime
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -3016,7 +3016,7 @@ runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persist
 	local savedIsInGuild = _G.IsInGuild
 	local savedIsSecret = _G.issecretvalue
 	local savedTime = _G.time
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 	local savedFriendList = _G.C_FriendList
 	local savedBattleNet = _G.C_BattleNet
 
@@ -3108,7 +3108,7 @@ runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persist
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
 	_G.time = function() return currentTime end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.C_FriendList = {
 		AddIgnore = function(name)
 			table.insert(ignoredPlayers, name)
@@ -3135,9 +3135,9 @@ runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persist
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
-		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
@@ -3236,7 +3236,7 @@ runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persist
 	_G.IsInGuild = savedIsInGuild
 	_G.issecretvalue = savedIsSecret
 	_G.time = savedTime
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 	_G.C_FriendList = savedFriendList
 	_G.C_BattleNet = savedBattleNet
 
@@ -3258,7 +3258,7 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 	local savedIsSecret = _G.issecretvalue
 	local savedLibStub = _G.LibStub
 	local savedCompartment = _G.AddonCompartmentFrame
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local createdByName = {}
 	local openedCategory = nil
@@ -3333,7 +3333,7 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
 	_G.LibStub = nil
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.Settings = {
 		OpenToCategory = function(id) openedCategory = id end,
 	}
@@ -3354,8 +3354,8 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 			KeywordMatcher = KeywordMatcher,
 			AutoComplete = AutoComplete,
 		}
-		loadfile("UI/MinimapButton.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MinimapButton.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		local mainShown = true
@@ -3371,9 +3371,9 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 
 		-- 1. Standalone button compatible with OneForAll's collector
 		testNs.minimapButton = testNs.UI.MinimapButton:Create(testNs)
-		local btn = createdByName["OysterChattingMinimapButton"]
+		local btn = createdByName["OysterChatMinimapButton"]
 		assertNotNil(btn, "standalone minimap button created")
-		assertEqual(btn:GetName(), "OysterChattingMinimapButton")
+		assertEqual(btn:GetName(), "OysterChatMinimapButton")
 		assertEqual(btn:GetParent(), minimapMock)
 		assertEqual(btn:GetWidth(), 31)
 		assertEqual(btn:GetHeight(), 31)
@@ -3382,7 +3382,7 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 
 		-- Left-click opens Settings; Right-click toggles windows
 		btn:GetScript("OnClick")(btn, "LeftButton")
-		assertEqual(openedCategory, 42, "Left-click opens OysterChatting settings")
+		assertEqual(openedCategory, 42, "Left-click opens OysterChat settings")
 		btn:GetScript("OnClick")(btn, "RightButton")
 		assertFalse(mainShown, "Right-click hides windows")
 		btn:GetScript("OnClick")(btn, "RightButton")
@@ -3420,7 +3420,7 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 			end,
 			Show = function(_, name) ldbiAction = "SHOW:" .. name end,
 			Hide = function(_, name) ldbiAction = "HIDE:" .. name end,
-			GetMinimapButton = function() return { name = "LibDBIcon10_OysterChatting" } end,
+			GetMinimapButton = function() return { name = "LibDBIcon10_OysterChat" } end,
 		}
 		_G.LibStub = function(libName)
 			if libName == "LibDataBroker-1.1" then return ldbStub end
@@ -3428,16 +3428,16 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 			return nil
 		end
 		local ldbNs = { UI = {}, Config = { categoryID = 99 }, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/MinimapButton.lua")("OysterChatting", ldbNs)
-		loadfile("Init.lua")("OysterChatting", ldbNs)
+		loadfile("UI/MinimapButton.lua")("OysterChat", ldbNs)
+		loadfile("Init.lua")("OysterChat", ldbNs)
 		ldbNs:InitializeDB()
 		ldbNs.minimapButton = ldbNs.UI.MinimapButton:Create(ldbNs)
-		assertEqual(registeredName, "OysterChatting", "LibDBIcon registers OysterChatting")
-		assertEqual(ldbiAction, "SHOW:OysterChatting")
+		assertEqual(registeredName, "OysterChat", "LibDBIcon registers OysterChat")
+		assertEqual(ldbiAction, "SHOW:OysterChat")
 		registeredObj.OnClick(nil, "LeftButton")
 		assertEqual(openedCategory, 99, "LibDBIcon Left-click opens Settings")
 		ldbNs:SetMinimapButtonShown(false)
-		assertEqual(ldbiAction, "HIDE:OysterChatting")
+		assertEqual(ldbiAction, "HIDE:OysterChat")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -3449,7 +3449,7 @@ runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and L
 	_G.issecretvalue = savedIsSecret
 	_G.LibStub = savedLibStub
 	_G.AddonCompartmentFrame = savedCompartment
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -3463,7 +3463,7 @@ runTest("UI/Toast + Init: respects allowCombatInteractions setting in combat", f
 	local savedIsInGuild = _G.IsInGuild
 	local savedIsSecret = _G.issecretvalue
 	local savedCTimer = _G.C_Timer
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local inCombat = false
 	local framesByName = {}
@@ -3515,13 +3515,13 @@ runTest("UI/Toast + Init: respects allowCombatInteractions setting in combat", f
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
 	_G.C_Timer = nil
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.CreateFrame = makeCombatToastWidget
 
 	local ok, err = pcall(function()
 		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/Toast.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/Toast.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 		testNs:InitializeDB()
 
 		local focusedCalls = 0
@@ -3567,7 +3567,7 @@ runTest("UI/Toast + Init: respects allowCombatInteractions setting in combat", f
 	_G.IsInGuild = savedIsInGuild
 	_G.issecretvalue = savedIsSecret
 	_G.C_Timer = savedCTimer
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -3589,7 +3589,7 @@ runTest("UI/InputBar + Init: Shift+click item linking works in & out of combat, 
 	local savedIsShift = _G.IsShiftKeyDown
 	local savedGetTime = _G.GetTime
 	local savedStackSplit = _G.StackSplitFrame
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local inCombat = false
 	local nowTime = 100.5
@@ -3660,7 +3660,7 @@ runTest("UI/InputBar + Init: Shift+click item linking works in & out of combat, 
 		return false
 	end
 	_G.IsShiftKeyDown = function() return shiftDown end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.hooksecurefunc = function(arg1, arg2, arg3)
 		if type(arg1) == "table" then
 			hooks[arg2] = arg3
@@ -3680,8 +3680,8 @@ runTest("UI/InputBar + Init: Shift+click item linking works in & out of combat, 
 
 	local ok, err = pcall(function()
 		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 		testNs:InitializeDB()
 		testNs.inputBar = testNs.UI.InputBar:Create(makeLinkWidget(), testNs)
 
@@ -3737,7 +3737,7 @@ runTest("UI/InputBar + Init: Shift+click item linking works in & out of combat, 
 	_G.IsShiftKeyDown = savedIsShift
 	_G.GetTime = savedGetTime
 	_G.StackSplitFrame = savedStackSplit
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -3752,8 +3752,8 @@ runTest("SlashParser + InputBar + Init: slash commands auto-switch views in & ou
 	local savedIsSecret = _G.issecretvalue
 	local savedChatFont = _G.ChatFontNormal
 	local savedSlashCmdList = _G.SlashCmdList
-	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
-	local savedDB = _G.OysterChattingDB
+	local savedSlashOyster = _G.SLASH_OYSTERCHAT1
+	local savedDB = _G.OysterChatDB
 
 	local inCombat = false
 
@@ -3866,16 +3866,16 @@ runTest("SlashParser + InputBar + Init: slash commands auto-switch views in & ou
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
 	_G.ChatFontNormal = {}
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.CreateFrame = makeSlashViewWidget
 
 	local ok, err = pcall(function()
 		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
-		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
-		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
-		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChat", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
@@ -3931,8 +3931,8 @@ runTest("SlashParser + InputBar + Init: slash commands auto-switch views in & ou
 	_G.issecretvalue = savedIsSecret
 	_G.ChatFontNormal = savedChatFont
 	_G.SlashCmdList = savedSlashCmdList
-	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
-	_G.OysterChattingDB = savedDB
+	_G.SLASH_OYSTERCHAT1 = savedSlashOyster
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -3945,7 +3945,7 @@ runTest("MainFrame + Sidebar + Init: 3-state sidebar (< / > / v), compact DM lab
 	local savedInCombat = _G.InCombatLockdown
 	local savedIsInGuild = _G.IsInGuild
 	local savedIsSecret = _G.issecretvalue
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local function makeModeWidget(wType, name)
 		local scripts = {}
@@ -4034,14 +4034,14 @@ runTest("MainFrame + Sidebar + Init: 3-state sidebar (< / > / v), compact DM lab
 	_G.InCombatLockdown = function() return false end
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.CreateFrame = makeModeWidget
 
 	local ok, err = pcall(function()
 		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
-		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		-- Compact DM helper unit assertions
 		assertEqual(testNs.UI.Sidebar.GetCompactDMLabel("Cabel Senior"), "Cabe")
@@ -4074,7 +4074,40 @@ runTest("MainFrame + Sidebar + Init: 3-state sidebar (< / > / v), compact DM lab
 		assertEqual(testNs.sidebar.dmRows[2].label:GetText(), "Cabe", "second DM truncated to Cabe")
 		assertTrue(string.find(testNs.sidebar.channelRows[1].label:GetText(), "|T", 1, true) ~= nil, "compact home row displays icon tag")
 
-		-- Reload persistence for compact mode
+		-- Full simulated reload / login persistence across all 3 states ("compact", "collapsed", "expanded")
+		local persistedCompactDB = _G.OysterChatDB
+		assertEqual(persistedCompactDB.profile.sidebarMode, "compact")
+		local function assertReloadRestores(expectedMode, expectedGlyph, expectedWidth, expectedShown, expectedHeader)
+			local freshNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+			loadfile("UI/MainFrame.lua")("OysterChat", freshNs)
+			loadfile("UI/Sidebar.lua")("OysterChat", freshNs)
+			loadfile("Init.lua")("OysterChat", freshNs)
+			freshNs:InitializeDB()
+			freshNs.mainFrame = freshNs.UI.MainFrame:Create(freshNs)
+			freshNs.sidebar = freshNs.UI.Sidebar:Create(freshNs.mainFrame.sidebarContainer, freshNs)
+			assertEqual(freshNs:GetSidebarMode(), expectedMode, "reload GetSidebarMode " .. expectedMode)
+			assertEqual(freshNs.UI.MainFrame.sidebarMode, expectedMode, "MainFrame starts in " .. expectedMode)
+			assertEqual(freshNs.mainFrame.sidebarToggleBtn.labelText:GetText(), expectedGlyph, "toggle glyph on reload " .. expectedGlyph)
+			assertEqual(freshNs.mainFrame.sidebarContainer:IsShown(), expectedShown, "container shown on reload " .. expectedMode)
+			if expectedShown then
+				assertEqual(freshNs.mainFrame.sidebarContainer:GetWidth(), expectedWidth, "container width on reload " .. expectedMode)
+			end
+			assertEqual(freshNs.sidebar.compactMode, expectedMode == "compact", "sidebar compactMode on reload " .. expectedMode)
+			assertEqual(freshNs.sidebar.scrollChild:GetWidth(), expectedWidth, "scrollChild width on reload " .. expectedMode)
+			assertEqual(freshNs.sidebar.dmHeader:GetText(), expectedHeader, "dmHeader on reload " .. expectedMode)
+		end
+
+		assertReloadRestores("compact", "v", 42, true, "DM")
+
+		_G.OysterChatDB.profile.sidebarMode = "collapsed"
+		assertReloadRestores("collapsed", ">", 148, false, "DIRECT MESSAGES")
+
+		_G.OysterChatDB.profile.sidebarMode = "expanded"
+		assertReloadRestores("expanded", "<", 148, true, "DIRECT MESSAGES")
+
+		-- Restore testNs back to compact mode before continuing click cycle
+		_G.OysterChatDB = persistedCompactDB
+		_G.OysterChatDB.profile.sidebarMode = "compact"
 		testNs:InitializeDB()
 		assertEqual(testNs:GetSidebarMode(), "compact", "compact mode persisted across reload")
 
@@ -4095,7 +4128,7 @@ runTest("MainFrame + Sidebar + Init: 3-state sidebar (< / > / v), compact DM lab
 	_G.InCombatLockdown = savedInCombat
 	_G.IsInGuild = savedIsInGuild
 	_G.issecretvalue = savedIsSecret
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -4110,8 +4143,8 @@ runTest("Config + Sidebar + Init: channel group & channel icon assignment, Forma
 	local savedIsSecret = _G.issecretvalue
 	local savedChatFont = _G.ChatFontNormal
 	local savedSlashCmdList = _G.SlashCmdList
-	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
-	local savedDB = _G.OysterChattingDB
+	local savedSlashOyster = _G.SLASH_OYSTERCHAT1
+	local savedDB = _G.OysterChatDB
 
 	local secretStr = "__SECRET_ICON__"
 
@@ -4181,15 +4214,15 @@ runTest("Config + Sidebar + Init: channel group & channel icon assignment, Forma
 	_G.issecretvalue = function(v) return v == secretStr end
 	_G.ChatFontNormal = {}
 	_G.SlashCmdList = {}
-	_G.SLASH_OYSTERCHATTING1 = nil
-	_G.OysterChattingDB = nil
+	_G.SLASH_OYSTERCHAT1 = nil
+	_G.OysterChatDB = nil
 	_G.CreateFrame = makeIconWidget
 
 	local ok, err = pcall(function()
 		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
-		loadfile("Config.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("Config.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		-- FormatIconTag formatting & secret safety
 		assertEqual(testNs.FormatIconTag("Interface\\TargetingFrame\\UI-RaidTargetingIcon_7", 14), "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_7:14:14|t")
@@ -4262,8 +4295,8 @@ runTest("Config + Sidebar + Init: channel group & channel icon assignment, Forma
 	_G.issecretvalue = savedIsSecret
 	_G.ChatFontNormal = savedChatFont
 	_G.SlashCmdList = savedSlashCmdList
-	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
-	_G.OysterChattingDB = savedDB
+	_G.SLASH_OYSTERCHAT1 = savedSlashOyster
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)
@@ -4284,7 +4317,7 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 	local savedBNNum = _G.BNGetNumFriends
 	local savedBNetGetID = _G.BNet_GetBNetIDAccount
 	local savedGetTime = _G.GetTime
-	local savedDB = _G.OysterChattingDB
+	local savedDB = _G.OysterChatDB
 
 	local hooks = {}
 	local nativeBoxScripts = {}
@@ -4423,7 +4456,7 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 	_G.issecretvalue = function() return false end
 	_G.ChatFontNormal = {}
 	_G.GetTime = function() return nowTime end
-	_G.OysterChattingDB = nil
+	_G.OysterChatDB = nil
 	_G.hooksecurefunc = function(arg1, arg2, arg3)
 		if type(arg1) == "table" then
 			hooks[arg2] = arg3
@@ -4477,11 +4510,11 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 
 	local ok, err = pcall(function()
 		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
-		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
-		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
-		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
-		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
-		loadfile("Init.lua")("OysterChatting", testNs)
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChat", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
 
 		testNs:InitializeDB()
 		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
@@ -4502,7 +4535,7 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 		assertEqual(testNs.inputBar.target.chatType, "BN_WHISPER")
 		assertEqual(testNs.inputBar.target.bnetID, 42)
 		assertEqual(testNs.inputBar.pillText:GetText(), "[Schmitty (BN)] >")
-		assertTrue(testNs.inputBar.editBox:HasFocus(), "focuses OysterChattingInputBox")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "focuses OysterChatInputBox")
 
 		-- 3. Also test fallback via C_BattleNet.GetFriendAccountInfo when BNet_GetBNetIDAccount returns nil
 		nowTime = 502.0
@@ -4533,7 +4566,7 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 	_G.BNGetNumFriends = savedBNNum
 	_G.BNet_GetBNetIDAccount = savedBNetGetID
 	_G.GetTime = savedGetTime
-	_G.OysterChattingDB = savedDB
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)

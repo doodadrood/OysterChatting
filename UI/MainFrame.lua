@@ -87,7 +87,7 @@ function MainFrame:Create(addon)
 		return self.frame
 	end
 
-	local frame = CreateFrame("Frame", "OysterChattingMainFrame", UIParent, "BackdropTemplate")
+	local frame = CreateFrame("Frame", "OysterChatMainFrame", UIParent, "BackdropTemplate")
 	frame:SetSize(560, 340)
 	frame:SetMovable(true)
 	frame:SetResizable(true)
@@ -220,7 +220,7 @@ function MainFrame:Create(addon)
 
 	local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	title:SetPoint("LEFT", icon, "RIGHT", 6, 0)
-	title:SetText("OysterChatting")
+	title:SetText("OysterChat")
 	title:SetTextColor(1, 0.84, 0.35)
 	frame.title = title
 
@@ -264,9 +264,10 @@ function MainFrame:Create(addon)
 	worldText:SetTextColor(0.95, 0.88, 0.65)
 	worldBtn.labelText = worldText
 
+	local initialMode = (addon and addon.GetSidebarMode and addon:GetSidebarMode()) or "expanded"
 	self.addon = addon
-	self.sidebarMode = "expanded"
-	self.sidebarCollapsed = false
+	self.sidebarMode = initialMode
+	self.sidebarCollapsed = (initialMode == "collapsed")
 	self.unreadDMCount = 0
 	self.worldDrawerOpen = false
 	self.worldGlowActive = false
@@ -349,7 +350,7 @@ function MainFrame:Create(addon)
 
 	-- Left Sidebar Container
 	local sidebarContainer = CreateFrame("Frame", nil, body)
-	sidebarContainer:SetWidth(148)
+	sidebarContainer:SetWidth((self.sidebarMode == "compact") and 42 or 148)
 	sidebarContainer:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
 	sidebarContainer:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
 	frame.sidebarContainer = sidebarContainer
@@ -400,6 +401,7 @@ function MainFrame:Create(addon)
 	frame.resizeGrip = resizeGrip
 
 	self.frame = frame
+	self:SetSidebarMode(self.sidebarMode)
 	return frame
 end
 

@@ -70,7 +70,7 @@ local function trim(str)
 end
 
 local function printMsg(msg)
-	local out = "|cffffcc00[OysterChatting]|r " .. tostring(msg)
+	local out = "|cffffcc00[OysterChat]|r " .. tostring(msg)
 	if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
 		DEFAULT_CHAT_FRAME:AddMessage(out)
 	elseif print then
@@ -358,7 +358,7 @@ function Config:HandleSlashCommand(msg)
 		elseif addon.toast then
 			addon.toast:ShowToast({
 				channelId = "HOME",
-				title = "OysterChatting Preview",
+				title = "OysterChat Preview",
 				body = "Click this toast when out of combat to jump to the channel and focus input.",
 				color = { r = 1, g = 0.84, b = 0.35 },
 			})
@@ -421,8 +421,8 @@ end
 
 function Config:RegisterSlashCommands(addon)
 	self.addon = addon
-	SLASH_OYSTERCHATTING1 = "/oyster"
-	SlashCmdList["OYSTERCHATTING"] = function(msg)
+	SLASH_OYSTERCHAT1 = "/oyster"
+	SlashCmdList["OYSTERCHAT"] = function(msg)
 		self:HandleSlashCommand(msg)
 	end
 end
@@ -484,7 +484,7 @@ function Config:RegisterSettingsPanel(addon)
 	end
 	self.addon = addon
 
-	local panel = CreateFrame("Frame", "OysterChattingSettingsPanel", UIParent)
+	local panel = CreateFrame("Frame", "OysterChatSettingsPanel", UIParent)
 	local controls = { homeChecks = {} }
 	self.panel = panel
 	self.panelControls = controls
@@ -498,12 +498,12 @@ function Config:RegisterSettingsPanel(addon)
 
 	local version = ""
 	if C_AddOns and C_AddOns.GetAddOnMetadata then
-		version = C_AddOns.GetAddOnMetadata(addonName or "OysterChatting", "Version") or ""
+		version = C_AddOns.GetAddOnMetadata(addonName or "OysterChat", "Version") or ""
 	end
 
 	local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("LEFT", icon, "RIGHT", 8, 2)
-	title:SetText("OysterChatting" .. (version ~= "" and ("  |cff888888v" .. version .. "|r") or ""))
+	title:SetText("OysterChat" .. (version ~= "" and ("  |cff888888v" .. version .. "|r") or ""))
 
 	local sub = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	sub:SetPoint("TOPLEFT", icon, "BOTTOMLEFT", 0, -6)
@@ -705,7 +705,7 @@ function Config:RegisterSettingsPanel(addon)
 		if addon.toast then
 			addon.toast:ShowToast({
 				channelId = "HOME",
-				title = "OysterChatting Test",
+				title = "OysterChat Test",
 				body = "Sample toast notification - click out of combat to focus input.",
 				color = { r = 1, g = 0.84, b = 0.35 },
 			})
@@ -754,7 +754,7 @@ function Config:RegisterSettingsPanel(addon)
 		self:RefreshPanel()
 	end)
 
-	local category = Settings.RegisterCanvasLayoutCategory(panel, "OysterChatting")
+	local category = Settings.RegisterCanvasLayoutCategory(panel, "OysterChat")
 	Settings.RegisterAddOnCategory(category)
 	self.category = category
 	if category and category.GetID then
@@ -768,7 +768,7 @@ function Config:ShowKeywordPopup(anchorFrame)
 		return
 	end
 	if not self.keywordPopup then
-		local popup = CreateFrame("Frame", "OysterChattingKeywordPopup", UIParent, "BackdropTemplate")
+		local popup = CreateFrame("Frame", "OysterChatKeywordPopup", UIParent, "BackdropTemplate")
 		popup:SetSize(340, 224)
 		popup:SetFrameStrata("DIALOG")
 		popup:SetMovable(true)
@@ -789,7 +789,7 @@ function Config:ShowKeywordPopup(anchorFrame)
 		end
 
 		if UISpecialFrames then
-			table_insert(UISpecialFrames, "OysterChattingKeywordPopup")
+			table_insert(UISpecialFrames, "OysterChatKeywordPopup")
 		end
 
 		local icon = popup:CreateTexture(nil, "ARTWORK")
@@ -886,7 +886,7 @@ end
 
 function Config:ShowCopyPopup(titleText, plainText)
 	if not self.copyFrame then
-		local f = CreateFrame("Frame", "OysterChattingCopyFrame", UIParent, "BackdropTemplate")
+		local f = CreateFrame("Frame", "OysterChatCopyFrame", UIParent, "BackdropTemplate")
 		f:SetSize(520, 340)
 		f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
 		f:SetFrameStrata("DIALOG")
@@ -915,7 +915,7 @@ function Config:ShowCopyPopup(titleText, plainText)
 		end
 
 		if UISpecialFrames then
-			table_insert(UISpecialFrames, "OysterChattingCopyFrame")
+			table_insert(UISpecialFrames, "OysterChatCopyFrame")
 		end
 
 		local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -945,12 +945,12 @@ function Config:ShowCopyPopup(titleText, plainText)
 		hint:SetText("Highlight text and press Ctrl+C to copy. Press Escape to close.")
 		hint:SetTextColor(0.65, 0.65, 0.72)
 
-		local scrollFrame = CreateFrame("ScrollFrame", "OysterChattingCopyScrollFrame", f, "UIPanelScrollFrameTemplate")
+		local scrollFrame = CreateFrame("ScrollFrame", "OysterChatCopyScrollFrame", f, "UIPanelScrollFrameTemplate")
 		scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -34)
 		scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 30)
 		f.scrollFrame = scrollFrame
 
-		local editBox = CreateFrame("EditBox", "OysterChattingCopyEditBox", scrollFrame)
+		local editBox = CreateFrame("EditBox", "OysterChatCopyEditBox", scrollFrame)
 		editBox:SetMultiLine(true)
 		editBox:SetAutoFocus(false)
 		editBox:SetFontObject(ChatFontNormal)
@@ -1085,7 +1085,7 @@ function Config:ShowIconPickerPopup(channelId, label)
 	end
 
 	if not self.iconPickerPopup then
-		local popup = CreateFrame("Frame", "OysterChattingIconPickerPopup", UIParent, "BackdropTemplate")
+		local popup = CreateFrame("Frame", "OysterChatIconPickerPopup", UIParent, "BackdropTemplate")
 		popup:SetSize(240, 236)
 		popup:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 		popup:SetFrameStrata("DIALOG")
@@ -1107,7 +1107,7 @@ function Config:ShowIconPickerPopup(channelId, label)
 		end
 
 		if UISpecialFrames then
-			table_insert(UISpecialFrames, "OysterChattingIconPickerPopup")
+			table_insert(UISpecialFrames, "OysterChatIconPickerPopup")
 		end
 
 		local title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1168,7 +1168,7 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 	end
 
 	if not self.groupPopup then
-		local popup = CreateFrame("Frame", "OysterChattingGroupPopup", UIParent, "BackdropTemplate")
+		local popup = CreateFrame("Frame", "OysterChatGroupPopup", UIParent, "BackdropTemplate")
 		popup:SetSize(380, 290)
 		popup:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
 		popup:SetFrameStrata("DIALOG")
@@ -1190,7 +1190,7 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 		end
 
 		if UISpecialFrames then
-			table_insert(UISpecialFrames, "OysterChattingGroupPopup")
+			table_insert(UISpecialFrames, "OysterChatGroupPopup")
 		end
 
 		local title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")

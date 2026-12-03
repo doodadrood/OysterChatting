@@ -385,7 +385,7 @@ end
 function ns:OpenConfig()
 	if InCombatLockdown and InCombatLockdown() then
 		if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-			DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChatting]|r Cannot open Settings while in combat.")
+			DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Cannot open Settings while in combat.")
 		end
 		return false
 	end
@@ -2788,13 +2788,15 @@ function ns:HydrateDMsFromHistory()
 end
 
 function ns:InitializeDB()
-	OysterChattingDB = copyDefaults(OysterChattingDB, DEFAULT_DB)
-	self.db = OysterChattingDB
+	OysterChatDB = copyDefaults(OysterChatDB, DEFAULT_DB)
+	self.db = OysterChatDB
 
-	if self.db.profile.sidebarMode == nil then
-		self.db.profile.sidebarMode = self.db.profile.sidebarCollapsed and "collapsed" or "expanded"
+	local mode = self.db.profile.sidebarMode
+	if mode ~= "expanded" and mode ~= "collapsed" and mode ~= "compact" then
+		mode = self.db.profile.sidebarCollapsed and "collapsed" or "expanded"
+		self.db.profile.sidebarMode = mode
 	end
-	self.db.profile.sidebarCollapsed = (self.db.profile.sidebarMode == "collapsed")
+	self.db.profile.sidebarCollapsed = (mode == "collapsed")
 
 	if not self.db.profile.mentionsInitialized then
 		if #self.db.profile.mentions == 0 and UnitName then
@@ -2843,6 +2845,9 @@ function ns:InitializeUI()
 	if self.uiInitialized then
 		return
 	end
+	if not self.db then
+		self:InitializeDB()
+	end
 	self.uiInitialized = true
 
 	local mainFrame = ns.UI.MainFrame:Create(self)
@@ -2857,15 +2862,7 @@ function ns:InitializeUI()
 
 	ns.UI.MainFrame:UpdateQuickStripPills(self.router)
 	ns.UI.MainFrame:SetWorldDrawerOpen(false)
-	local initMode = self:GetSidebarMode()
-	if ns.UI.MainFrame.SetSidebarMode then
-		ns.UI.MainFrame:SetSidebarMode(initMode)
-	elseif ns.UI.MainFrame.SetSidebarCollapsed then
-		ns.UI.MainFrame:SetSidebarCollapsed(initMode == "collapsed")
-	end
-	if self.sidebar and self.sidebar.SetCompactMode then
-		self.sidebar:SetCompactMode(initMode == "compact")
-	end
+	self:SetSidebarMode(self:GetSidebarMode())
 	self.messagePane:SetKeywordWatchEnabled(self:IsKeywordWatchEnabled())
 	self:RefreshJoinedChannels()
 	self:RefreshGuildRosterCache()
@@ -3268,6 +3265,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:InitializeUI()
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		ns:ApplyDefaultChatSuppression()
+		if ns.uiInitialized then
+			ns:SetSidebarMode(ns:GetSidebarMode())
+		end
 		if ns.inputBar and ns.inputBar.ClearFocus then
 			ns.inputBar:ClearFocus()
 		end
@@ -3281,6 +3281,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:RefreshJoinedChannels()
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0, function()
+				if ns.uiInitialized then
+					ns:SetSidebarMode(ns:GetSidebarMode())
+				end
 				if ns.inputBar and ns.inputBar.ClearFocus then
 					ns.inputBar:ClearFocus()
 				end

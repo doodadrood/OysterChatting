@@ -10,7 +10,7 @@ function UtilityFrame:Create(addon)
 		return self.frame
 	end
 
-	local frame = CreateFrame("Frame", "OysterChattingUtilityFrame", UIParent, "BackdropTemplate")
+	local frame = CreateFrame("Frame", "OysterChatUtilityFrame", UIParent, "BackdropTemplate")
 	frame:SetSize(340, 200)
 	frame:SetMovable(true)
 	frame:SetResizable(true)
@@ -133,7 +133,7 @@ function UtilityFrame:Create(addon)
 	end)
 
 	-- ScrollingMessageFrame
-	local scrollFrame = CreateFrame("ScrollingMessageFrame", "OysterChattingUtilityMessageFrame", frame)
+	local scrollFrame = CreateFrame("ScrollingMessageFrame", "OysterChatUtilityMessageFrame", frame)
 	scrollFrame:SetPoint("TOPLEFT", headerSep, "BOTTOMLEFT", 4, -4)
 	scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 8)
 	scrollFrame:SetFontObject(ChatFontNormal)

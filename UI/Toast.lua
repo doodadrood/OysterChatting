@@ -78,7 +78,7 @@ function Toast:Create(addon)
 	self.pool = {}
 	self.activeOrder = {}
 
-	local anchor = CreateFrame("Frame", "OysterChattingToastAnchor", UIParent, "BackdropTemplate")
+	local anchor = CreateFrame("Frame", "OysterChatToastAnchor", UIParent, "BackdropTemplate")
 	anchor:SetSize(TOAST_WIDTH, TOAST_HEIGHT)
 	anchor:SetMovable(true)
 	anchor:SetClampedToScreen(true)
@@ -92,7 +92,7 @@ function Toast:Create(addon)
 
 	local anchorLabel = anchor:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	anchorLabel:SetPoint("CENTER", anchor, "CENTER", 0, 0)
-	anchorLabel:SetText("OysterChatting Toast Anchor (Drag to move)")
+	anchorLabel:SetText("OysterChat Toast Anchor (Drag to move)")
 	anchorLabel:SetTextColor(1.0, 0.88, 0.45)
 	anchor.label = anchorLabel
 
@@ -125,7 +125,7 @@ function Toast:Create(addon)
 end
 
 function Toast:CreateToastCard(index)
-	local card = CreateFrame("Button", "OysterChattingToast" .. index, UIParent, "BackdropTemplate")
+	local card = CreateFrame("Button", "OysterChatToast" .. index, UIParent, "BackdropTemplate")
 	card:SetSize(TOAST_WIDTH, TOAST_HEIGHT)
 	card:SetFrameStrata("DIALOG")
 	card:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -311,7 +311,7 @@ function Toast:ShowToast(payload)
 		card.accentBar:SetColorTexture(r, g, b, 0.95)
 	end
 
-	local title = "OysterChatting"
+	local title = "OysterChat"
 	if not isSecret(self.addon, payload.title) and type(payload.title) == "string" and payload.title ~= "" then
 		title = payload.title
 	end

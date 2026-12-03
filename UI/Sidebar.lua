@@ -141,7 +141,7 @@ function Sidebar:Create(parent, addon)
 	self.channelRows = {}
 	self.dmRows = {}
 	self.scrollOffset = 0
-	self.compactMode = false
+	self.compactMode = (addon and addon.GetSidebarMode and addon:GetSidebarMode() == "compact") or false
 
 	local container = CreateFrame("Frame", nil, parent)
 	container:SetAllPoints()
@@ -201,14 +201,14 @@ function Sidebar:Create(parent, addon)
 	channelsHeader:SetTextColor(0.78, 0.65, 0.32)
 	self.channelsHeader = channelsHeader
 
-	local scrollFrame = CreateFrame("ScrollFrame", "OysterChattingSidebarScrollFrame", container)
+	local scrollFrame = CreateFrame("ScrollFrame", "OysterChatSidebarScrollFrame", container)
 	scrollFrame:SetPoint("TOPLEFT", channelsHeaderBar, "BOTTOMLEFT", 0, -2)
 	scrollFrame:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
 	scrollFrame:EnableMouseWheel(true)
 	self.scrollFrame = scrollFrame
 
 	local scrollChild = CreateFrame("Frame", nil, scrollFrame)
-	scrollChild:SetSize(148, 220)
+	scrollChild:SetSize(self.compactMode and 42 or 148, 220)
 	scrollFrame:SetScrollChild(scrollChild)
 	self.scrollChild = scrollChild
 
@@ -416,6 +416,9 @@ end
 
 function Sidebar:SetCompactMode(isCompact)
 	self.compactMode = isCompact and true or false
+	if self.scrollChild and self.scrollChild.SetWidth then
+		self.scrollChild:SetWidth(self.compactMode and 42 or 148)
+	end
 	self:Refresh()
 end
 
@@ -557,7 +560,7 @@ function Sidebar:EnsureContextMenu()
 		return self.contextMenu
 	end
 
-	local catcher = CreateFrame("Button", "OysterChattingContextCatcher", UIParent)
+	local catcher = CreateFrame("Button", "OysterChatContextCatcher", UIParent)
 	catcher:SetAllPoints(UIParent)
 	if catcher.SetFrameStrata then
 		catcher:SetFrameStrata("DIALOG")
@@ -575,7 +578,7 @@ function Sidebar:EnsureContextMenu()
 	end)
 	self.contextCatcher = catcher
 
-	local menu = CreateFrame("Frame", "OysterChattingContextMenu", UIParent, "BackdropTemplate")
+	local menu = CreateFrame("Frame", "OysterChatContextMenu", UIParent, "BackdropTemplate")
 	menu:SetSize(224, 60)
 	if menu.SetFrameStrata then
 		menu:SetFrameStrata("DIALOG")
@@ -592,7 +595,7 @@ function Sidebar:EnsureContextMenu()
 	end
 
 	if UISpecialFrames then
-		table.insert(UISpecialFrames, "OysterChattingContextMenu")
+		table.insert(UISpecialFrames, "OysterChatContextMenu")
 	end
 
 	menu:SetScript("OnHide", function()
@@ -801,6 +804,9 @@ end
 
 function Sidebar:Refresh()
 	local compact = self.compactMode == true
+	if self.scrollChild and self.scrollChild.SetWidth then
+		self.scrollChild:SetWidth(compact and 42 or 148)
+	end
 	local defs = (self.addon and self.addon.GetSidebarChannels and self.addon:GetSidebarChannels()) or STATIC_CHANNELS
 
 	if compact then

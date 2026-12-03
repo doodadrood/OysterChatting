@@ -64,7 +64,7 @@ local function populateTooltip(tt)
 	if not tt or not tt.AddLine then
 		return
 	end
-	tt:AddLine("OysterChatting", 1, 0.84, 0.35)
+	tt:AddLine("OysterChat", 1, 0.84, 0.35)
 	tt:AddLine("Left-click: Open Settings", 1, 1, 1)
 	tt:AddLine("Right-click: Show / Hide Chat Windows", 1, 1, 1)
 	tt:AddLine("Drag: Move around the minimap", 0.75, 0.75, 0.80)
@@ -104,7 +104,7 @@ function MinimapButton:RegisterAddonCompartment(addon)
 	if type(AddonCompartmentFrame) == "table" and type(AddonCompartmentFrame.RegisterAddon) == "function" then
 		self.compartmentAdded = true
 		pcall(AddonCompartmentFrame.RegisterAddon, AddonCompartmentFrame, {
-			text = "OysterChatting",
+			text = "OysterChat",
 			icon = ICON_TEXTURE,
 			notCheckable = true,
 			func = function()
@@ -115,7 +115,7 @@ function MinimapButton:RegisterAddonCompartment(addon)
 			funcOnEnter = function(anchor)
 				if GameTooltip and GameTooltip.SetOwner then
 					GameTooltip:SetOwner(anchor, "ANCHOR_LEFT")
-					GameTooltip:AddLine("OysterChatting", 1, 0.84, 0.35)
+					GameTooltip:AddLine("OysterChat", 1, 0.84, 0.35)
 					GameTooltip:AddLine("Click: Open Settings", 1, 1, 1)
 					GameTooltip:Show()
 				end
@@ -144,7 +144,7 @@ function MinimapButton:Create(addon)
 		local LDB = LibStub("LibDataBroker-1.1", true)
 		local LDBI = LibStub("LibDBIcon-1.0", true)
 		if LDB and LDBI and LDB.NewDataObject and LDBI.Register then
-			local dataObj = LDB:NewDataObject("OysterChatting", {
+			local dataObj = LDB:NewDataObject("OysterChat", {
 				type = "launcher",
 				icon = ICON_TEXTURE,
 				OnClick = function(_, mouseButton)
@@ -154,11 +154,11 @@ function MinimapButton:Create(addon)
 					populateTooltip(tt)
 				end,
 			})
-			if dataObj and pcall(LDBI.Register, LDBI, "OysterChatting", dataObj, saved) then
+			if dataObj and pcall(LDBI.Register, LDBI, "OysterChat", dataObj, saved) then
 				self.ldbIcon = LDBI
 				self.ldbObj = dataObj
 				if LDBI.GetMinimapButton then
-					self.button = LDBI:GetMinimapButton("OysterChatting")
+					self.button = LDBI:GetMinimapButton("OysterChat")
 				end
 				self:RegisterAddonCompartment(addon)
 				self:SetShown(saved.hide ~= true)
@@ -169,7 +169,7 @@ function MinimapButton:Create(addon)
 
 	-- Path B: Zero-dependency standalone Minimap button (compatible with OneForAll's MinimapCollector)
 	if Minimap then
-		local btn = CreateFrame("Button", "OysterChattingMinimapButton", Minimap)
+		local btn = CreateFrame("Button", "OysterChatMinimapButton", Minimap)
 		btn:SetSize(31, 31)
 		if btn.SetFrameStrata then
 			btn:SetFrameStrata("MEDIUM")
@@ -303,9 +303,9 @@ function MinimapButton:SetShown(shown)
 	saved.hide = not flag
 	if self.ldbIcon then
 		if flag and self.ldbIcon.Show then
-			pcall(self.ldbIcon.Show, self.ldbIcon, "OysterChatting")
+			pcall(self.ldbIcon.Show, self.ldbIcon, "OysterChat")
 		elseif not flag and self.ldbIcon.Hide then
-			pcall(self.ldbIcon.Hide, self.ldbIcon, "OysterChatting")
+			pcall(self.ldbIcon.Hide, self.ldbIcon, "OysterChat")
 		end
 	elseif self.button then
 		if flag then

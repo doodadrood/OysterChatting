@@ -1,4 +1,4 @@
-package-as: OysterChatting
+package-as: OysterChat
 
 ignore:
   - tests

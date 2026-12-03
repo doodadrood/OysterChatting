@@ -180,7 +180,7 @@ function InputBar:Create(parent, addon)
 	pillText:SetJustifyH("LEFT")
 	self.pillText = pillText
 
-	local editBox = CreateFrame("EditBox", "OysterChattingInputBox", bar)
+	local editBox = CreateFrame("EditBox", "OysterChatInputBox", bar)
 	editBox:SetAutoFocus(false)
 	if editBox.ClearFocus then
 		editBox:ClearFocus()
@@ -345,7 +345,7 @@ function InputBar:Create(parent, addon)
 					if self.pendingCombatSlash ~= text then
 						self.pendingCombatSlash = text
 						if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-							DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChatting]|r You're in combat - are you sure you want to run \"" .. text .. "\"? Press Enter again to proceed (Esc to cancel).")
+							DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r You're in combat - are you sure you want to run \"" .. text .. "\"? Press Enter again to proceed (Esc to cancel).")
 						end
 						if box.SetCursorPosition then
 							box:SetCursorPosition(#text)
@@ -364,7 +364,7 @@ function InputBar:Create(parent, addon)
 
 				self.pendingCombatSlash = nil
 				if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-					DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChatting]|r Hold Ctrl+Enter to open native chat - in combat, Blizzard slash commands like " .. (cmdRaw or text) .. " must be entered into the native chat.")
+					DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Hold Ctrl+Enter to open native chat - in combat, Blizzard slash commands like " .. (cmdRaw or text) .. " must be entered into the native chat.")
 				end
 				if box.SetCursorPosition then
 					box:SetCursorPosition(#text)
@@ -1068,7 +1068,7 @@ function InputBar:CreateAutoCompleteFrame()
 	if self.autoCompleteFrame or not self.bar then
 		return
 	end
-	local ac = CreateFrame("Frame", "OysterChattingAutoCompleteFrame", self.bar, "BackdropTemplate")
+	local ac = CreateFrame("Frame", "OysterChatAutoCompleteFrame", self.bar, "BackdropTemplate")
 	ac:SetSize(290, 40)
 	ac:SetPoint("BOTTOMLEFT", self.bar, "TOPLEFT", 0, 4)
 	if ac.SetFrameStrata then

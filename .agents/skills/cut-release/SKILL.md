@@ -1,7 +1,7 @@
 ---
 name: cut-release
 description: >-
-  Run tests, bump version in OysterChatting.toc, commit, tag, and push
+  Run tests, bump version in OysterChat.toc, commit, tag, and push
   to origin to trigger the GitHub Actions CurseForge release packager. Use
   when the user asks to "cut a release" or "publish an update".
 ---
@@ -15,7 +15,7 @@ Follow these steps whenever the user asks to cut a release or publish an update:
    luajit tests/test_core.lua
    ```
 2. If there are uncommitted feature/bugfix changes, commit them first with a descriptive Conventional Commit message (for example `fix: ...` or `feat: ...`) so `BigWigsMods/packager` includes them in the generated CurseForge changelog.
-3. Bump the `## Version:` field in `OysterChatting.toc`.
+3. Bump the `## Version:` field in `OysterChat.toc`.
 4. Stage and commit the version bump:
    ```bash
    git add -A && git commit -m "chore: bump version to <version>"
