@@ -12,6 +12,21 @@ local STATIC_CHANNELS = {
 	{ id = "SAY_YELL", kind = "STATIC", prefix = "#", label = "Say / Yell" },
 }
 
+local function isDMChannel(channelId)
+	return type(channelId) == "string"
+		and (string.sub(channelId, 1, 8) == "WHISPER:" or string.sub(channelId, 1, 3) == "BN:")
+end
+
+local function nowTimestamp()
+	if time then
+		return time()
+	end
+	if os and os.time then
+		return os.time()
+	end
+	return 0
+end
+
 local function createHeaderMiniButton(parent, label, width, onClick, tooltipTitle, tooltipBody)
 	local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
 	btn:SetSize(width or 18, 16)
@@ -223,6 +238,12 @@ end
 function Sidebar:SetSelected(channelId)
 	self.selectedId = channelId or "HOME"
 	self.unreadCounts[self.selectedId] = 0
+	if self.activeDMs[self.selectedId] then
+		self.activeDMs[self.selectedId].lastActivity = nowTimestamp()
+	end
+	if isDMChannel(self.selectedId) and self.addon and self.addon.SetDMUnreadCount then
+		self.addon:SetDMUnreadCount(self.selectedId, 0)
+	end
 	self:Refresh()
 end
 
@@ -230,7 +251,11 @@ function Sidebar:IncrementUnread(sidebarId)
 	if not sidebarId or sidebarId == self.selectedId then
 		return
 	end
-	self.unreadCounts[sidebarId] = (self.unreadCounts[sidebarId] or 0) + 1
+	local nextCount = (self.unreadCounts[sidebarId] or 0) + 1
+	self.unreadCounts[sidebarId] = nextCount
+	if isDMChannel(sidebarId) and self.addon and self.addon.SetDMUnreadCount then
+		self.addon:SetDMUnreadCount(sidebarId, nextCount)
+	end
 	self:Refresh()
 end
 
@@ -239,14 +264,43 @@ function Sidebar:ClearUnread(sidebarId)
 		return
 	end
 	self.unreadCounts[sidebarId] = 0
+	if self.activeDMs[sidebarId] then
+		self.activeDMs[sidebarId].lastActivity = nowTimestamp()
+	end
+	if isDMChannel(sidebarId) and self.addon and self.addon.SetDMUnreadCount then
+		self.addon:SetDMUnreadCount(sidebarId, 0)
+	end
 	self:Refresh()
+end
+
+function Sidebar:SetUnreadCount(sidebarId, count)
+	if not sidebarId then
+		return
+	end
+	local num = (type(count) == "number" and count > 0) and math.floor(count) or 0
+	self.unreadCounts[sidebarId] = num
+	if isDMChannel(sidebarId) and self.addon and self.addon.SetDMUnreadCount then
+		self.addon:SetDMUnreadCount(sidebarId, num)
+	end
+	self:Refresh()
+end
+
+function Sidebar:GetTotalUnreadDMs()
+	local total = 0
+	for channelId in pairs(self.activeDMs) do
+		local c = self.unreadCounts[channelId]
+		if type(c) == "number" and c > 0 then
+			total = total + c
+		end
+	end
+	return total
 end
 
 function Sidebar:EnsureDM(channelId, displayName, isBNet, bnetID, ts)
 	if not channelId then
 		return nil
 	end
-	local now = ts or time()
+	local now = ts or nowTimestamp()
 	local existing = self.activeDMs[channelId]
 	if existing then
 		if displayName and displayName ~= "" then
@@ -258,7 +312,15 @@ function Sidebar:EnsureDM(channelId, displayName, isBNet, bnetID, ts)
 		if bnetID ~= nil then
 			existing.bnetID = bnetID
 		end
-		existing.lastActivity = now
+		if now >= (existing.lastActivity or 0) then
+			existing.lastActivity = now
+			for i = #self.dmOrder, 1, -1 do
+				if self.dmOrder[i] == channelId then
+					table.remove(self.dmOrder, i)
+				end
+			end
+			table.insert(self.dmOrder, 1, channelId)
+		end
 	else
 		existing = {
 			channelId = channelId,
@@ -284,6 +346,9 @@ function Sidebar:RemoveDM(channelId)
 	end
 	self.activeDMs[channelId] = nil
 	self.unreadCounts[channelId] = nil
+	if isDMChannel(channelId) and self.addon and self.addon.SetDMUnreadCount then
+		self.addon:SetDMUnreadCount(channelId, 0)
+	end
 	for i = #self.dmOrder, 1, -1 do
 		if self.dmOrder[i] == channelId then
 			table.remove(self.dmOrder, i)
@@ -301,11 +366,14 @@ function Sidebar:PruneExpiredDMs(now)
 	if timeout <= 0 then
 		return
 	end
-	local current = now or time()
+	local current = now or nowTimestamp()
 	local expired = {}
 	for _, channelId in ipairs(self.dmOrder) do
 		local dm = self.activeDMs[channelId]
-		if dm and (current - (dm.lastActivity or 0)) >= timeout then
+		local unread = self.unreadCounts[channelId] or 0
+		local isSelected = (channelId == self.selectedId)
+		local isPinned = self.addon and self.addon.IsDMPinned and self.addon:IsDMPinned(channelId)
+		if dm and unread <= 0 and not isSelected and not isPinned and (current - (dm.lastActivity or 0)) >= timeout then
 			table.insert(expired, channelId)
 		end
 	end
@@ -342,7 +410,9 @@ function Sidebar:AcquireDMRow(index)
 	end
 
 	row = createRowButton(self.dmListHolder, function(btn, button)
-		if button == "LeftButton" and btn.channelId and self.addon and self.addon.SelectChannel then
+		if button == "RightButton" then
+			self:ShowDMContextMenu(btn, btn.channelId)
+		elseif btn.channelId and self.addon and self.addon.SelectChannel then
 			self:HideContextMenu()
 			self.addon:SelectChannel(btn.channelId)
 		end
@@ -469,6 +539,18 @@ function Sidebar:ShowChannelContextMenu(anchorFrame, channelDef)
 		return
 	end
 	local items = self.addon:BuildChannelContextMenuItems(channelDef)
+	self:ShowContextMenuItems(anchorFrame, items)
+end
+
+function Sidebar:ShowDMContextMenu(anchorFrame, channelId)
+	if not channelId or not self.addon or not self.addon.BuildDMContextMenuItems then
+		return
+	end
+	local items = self.addon:BuildDMContextMenuItems(channelId)
+	self:ShowContextMenuItems(anchorFrame, items)
+end
+
+function Sidebar:ShowContextMenuItems(anchorFrame, items)
 	if type(items) ~= "table" or #items == 0 then
 		return
 	end
@@ -685,8 +767,9 @@ function Sidebar:Refresh()
 			if dm.isBNet then
 				nameText = nameText .. " (BN)"
 			end
+			local pinPrefix = (self.addon and self.addon.IsDMPinned and self.addon:IsDMPinned(channelId)) and "|cffd4af37*|r " or ""
 			local dotIcon = "|TInterface\\FriendsFrame\\StatusIcon-Online:11:11|t "
-			row.label:SetText(dotIcon .. nameText)
+			row.label:SetText(dotIcon .. pinPrefix .. nameText)
 
 			local selected = (self.selectedId == channelId)
 			local unread = self.unreadCounts[channelId] or 0
@@ -738,5 +821,9 @@ function Sidebar:Refresh()
 			self.scrollOffset = range
 			self.scrollFrame:SetVerticalScroll(range)
 		end
+	end
+
+	if self.addon and self.addon.UpdateCollapsedUnreadIndicator then
+		self.addon:UpdateCollapsedUnreadIndicator()
 	end
 end

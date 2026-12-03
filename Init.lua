@@ -159,6 +159,8 @@ local ATOMIC_TABLE_KEYS = {
 	customChannelHome = true,
 	hiddenChannels = true,
 	excludedChannels = true,
+	unreadDMs = true,
+	pinnedDMs = true,
 }
 
 local function deepCopy(val)
@@ -205,6 +207,8 @@ local DEFAULT_DB = {
 		utilityAlpha = 0.40,
 		sidebarCollapsed = false,
 		dmAutoDismissSeconds = 300,
+		unreadDMs = {},
+		pinnedDMs = {},
 		maxHistoryPerChannel = 50,
 		keywordWatchEnabled = true,
 		keywords = { "strat", "scholo", "enchant" },
@@ -493,6 +497,7 @@ function ns:RenderActiveView()
 	if not self.messagePane or not self.history then
 		return
 	end
+	self.displayedMainAddonOutputs = {}
 	local viewId = self.selectedView or "HOME"
 	self.messagePane:SetHeader(self:GetPaneTitle(viewId))
 
@@ -984,6 +989,43 @@ function ns:ToggleKeywordWatch()
 	self:SetKeywordWatchEnabled(not self:IsKeywordWatchEnabled())
 end
 
+local function mergeDisplayedEntries(baseEntries, extraEntries)
+	if type(extraEntries) ~= "table" or #extraEntries == 0 then
+		return baseEntries or {}
+	end
+	local combined = {}
+	local seq = 0
+	if type(baseEntries) == "table" then
+		for i = 1, #baseEntries do
+			seq = seq + 1
+			table.insert(combined, {
+				ts = type(baseEntries[i].ts) == "number" and baseEntries[i].ts or 0,
+				seq = seq,
+				record = baseEntries[i],
+			})
+		end
+	end
+	for i = 1, #extraEntries do
+		seq = seq + 1
+		table.insert(combined, {
+			ts = type(extraEntries[i].ts) == "number" and extraEntries[i].ts or 0,
+			seq = seq,
+			record = extraEntries[i],
+		})
+	end
+	table.sort(combined, function(a, b)
+		if a.ts == b.ts then
+			return a.seq < b.seq
+		end
+		return a.ts < b.ts
+	end)
+	local out = {}
+	for i = 1, #combined do
+		table.insert(out, combined[i].record)
+	end
+	return out
+end
+
 function ns:GetCurrentViewEntries()
 	if not self.history then
 		return {}, "# Home"
@@ -998,24 +1040,27 @@ function ns:GetCurrentViewEntries()
 		if trimmed ~= "" and self.keywordMatcher then
 			return self.keywordMatcher:FilterEntries(allWorld, query), "World / Trade (Filtered)"
 		end
-		return allWorld, "World / Trade"
+		return mergeDisplayedEntries(allWorld, self.displayedWorldAddonOutputs), "World / Trade"
 	end
 
 	local viewId = self.selectedView or "HOME"
 	local title = self:GetPaneTitle(viewId)
 	local limit = self.db and self.db.profile and self.db.profile.maxHistoryPerChannel or 50
+	local entries
 	if viewId == "HOME" then
 		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
-		return self.history:GetMerged(activeChannels, limit), title
+		entries = self.history:GetMerged(activeChannels, limit)
 	elseif viewId == "PARTY_RAID" then
-		return self.history:GetMerged({ "PARTY", "RAID" }, limit), title
+		entries = self.history:GetMerged({ "PARTY", "RAID" }, limit)
 	elseif viewId == "SAY_YELL" then
-		return self.history:GetMerged({ "SAY", "YELL" }, limit), title
+		entries = self.history:GetMerged({ "SAY", "YELL" }, limit)
 	elseif type(viewId) == "string" and string.sub(viewId, 1, 6) == "GROUP:" then
 		local grp = self:GetCustomGroup(viewId)
-		return (grp and self.history:GetMerged(getGroupChannelIds(grp), limit) or {}), title
+		entries = grp and self.history:GetMerged(getGroupChannelIds(grp), limit) or {}
+	else
+		entries = self.history:Get(viewId)
 	end
-	return self.history:Get(viewId), title
+	return mergeDisplayedEntries(entries, self.displayedMainAddonOutputs), title
 end
 
 function ns:OpenCopyPopup(source)
@@ -1369,6 +1414,7 @@ function ns:RenderWorldView(query)
 	if not self.messagePane or not self.history then
 		return
 	end
+	self.displayedWorldAddonOutputs = {}
 	local allEntries = self.history:Get("WORLD")
 	local activeQuery = query
 	if activeQuery == nil then
@@ -2174,12 +2220,142 @@ function ns:IncrementGroupUnreads(route)
 	end
 end
 
+function ns:GetDMUnreadCount(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" then
+		return 0
+	end
+	local unread = self.db and self.db.profile and self.db.profile.unreadDMs
+	if type(unread) == "table" and type(unread[channelId]) == "number" and unread[channelId] > 0 then
+		return math.floor(unread[channelId])
+	end
+	return 0
+end
+
+function ns:SetDMUnreadCount(channelId, count)
+	if not self.db or not self.db.profile or ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return
+	end
+	self.db.profile.unreadDMs = self.db.profile.unreadDMs or {}
+	local num = (type(count) == "number" and count > 0) and math.floor(count) or 0
+	if num > 0 then
+		self.db.profile.unreadDMs[channelId] = num
+	else
+		self.db.profile.unreadDMs[channelId] = nil
+	end
+end
+
+function ns:IsDMPinned(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" then
+		return false
+	end
+	local pinned = self.db and self.db.profile and self.db.profile.pinnedDMs
+	return type(pinned) == "table" and pinned[channelId] == true
+end
+
+function ns:SetDMPinned(channelId, pinned)
+	if not self.db or not self.db.profile or ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	self.db.profile.pinnedDMs = self.db.profile.pinnedDMs or {}
+	if pinned then
+		self.db.profile.pinnedDMs[channelId] = true
+	else
+		self.db.profile.pinnedDMs[channelId] = nil
+	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
+	return true
+end
+
+function ns:IgnoreDMPlayer(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" then
+		return false
+	end
+	if string.sub(channelId, 1, 8) == "WHISPER:" then
+		local dm = self.sidebar and self.sidebar:GetDMInfo(channelId) or nil
+		local targetName = (dm and dm.displayName) or string.sub(channelId, 9)
+		if type(targetName) == "string" and targetName ~= "" and not (InCombatLockdown and InCombatLockdown()) then
+			if C_FriendList and C_FriendList.AddIgnore then
+				pcall(C_FriendList.AddIgnore, targetName)
+			elseif AddIgnore then
+				pcall(AddIgnore, targetName)
+			end
+		end
+	end
+	self:DismissDM(channelId)
+	return true
+end
+
+function ns:UpdateCollapsedUnreadIndicator()
+	if not ns.UI.MainFrame or not ns.UI.MainFrame.SetSidebarUnreadDMCount then
+		return
+	end
+	local total = self.sidebar and self.sidebar.GetTotalUnreadDMs and self.sidebar:GetTotalUnreadDMs() or 0
+	ns.UI.MainFrame:SetSidebarUnreadDMCount(total)
+end
+
+function ns:BuildDMContextMenuItems(channelId)
+	if not self.sidebar or ns.IsSecret(channelId) or type(channelId) ~= "string" then
+		return {}
+	end
+	local dm = self.sidebar:GetDMInfo(channelId)
+	if not dm then
+		return {}
+	end
+	local displayName = dm.displayName or channelId
+	local unread = self.sidebar.unreadCounts and self.sidebar.unreadCounts[channelId] or 0
+	local isPinned = self:IsDMPinned(channelId)
+
+	local items = {
+		{ text = "@ " .. displayName .. (dm.isBNet and " (BN)" or ""), isTitle = true },
+	}
+	if unread > 0 then
+		table.insert(items, {
+			text = "Mark as Read",
+			onClick = function()
+				self.sidebar:ClearUnread(channelId)
+			end,
+		})
+	else
+		table.insert(items, {
+			text = "Mark as Unread",
+			onClick = function()
+				self.sidebar:SetUnreadCount(channelId, 1)
+			end,
+		})
+	end
+	table.insert(items, {
+		text = "Pin in Direct Messages",
+		checked = isPinned,
+		onClick = function()
+			self:SetDMPinned(channelId, not self:IsDMPinned(channelId))
+		end,
+	})
+	table.insert(items, { isSeparator = true })
+	table.insert(items, {
+		text = "Dismiss Conversation",
+		onClick = function()
+			self:DismissDM(channelId)
+		end,
+	})
+	if not dm.isBNet and string.sub(channelId, 1, 8) == "WHISPER:" then
+		table.insert(items, {
+			text = "Ignore " .. displayName,
+			onClick = function()
+				self:IgnoreDMPlayer(channelId)
+			end,
+		})
+	end
+	return items
+end
+
 function ns:HydrateDMsFromHistory()
 	if not self.history or not self.sidebar then
 		return
 	end
 	local timeout = self:GetDMAutoDismissSeconds()
-	local now = time()
+	local now = time and time() or 0
 	local channels = self.history:GetChannels()
 	for _, channelId in ipairs(channels) do
 		local isWhisper = string.sub(channelId, 1, 8) == "WHISPER:"
@@ -2187,7 +2363,9 @@ function ns:HydrateDMsFromHistory()
 		if isWhisper or isBNet then
 			local rows = self.history:Get(channelId)
 			local last = rows[#rows]
-			if last and (timeout <= 0 or (now - (last.ts or 0)) < timeout) then
+			local savedUnread = self:GetDMUnreadCount(channelId)
+			local pinned = self:IsDMPinned(channelId)
+			if last and (savedUnread > 0 or pinned or timeout <= 0 or (now - (last.ts or 0)) < timeout) then
 				local displayName
 				if isBNet then
 					local bnetID = last.bnetID or tonumber(string.sub(channelId, 4))
@@ -2197,9 +2375,13 @@ function ns:HydrateDMsFromHistory()
 					displayName = last.author or string.sub(channelId, 9)
 					self.sidebar:EnsureDM(channelId, displayName, false, nil, last.ts)
 				end
+				if savedUnread > 0 then
+					self.sidebar:SetUnreadCount(channelId, savedUnread)
+				end
 			end
 		end
 	end
+	self:UpdateCollapsedUnreadIndicator()
 end
 
 function ns:InitializeDB()
@@ -2275,6 +2457,9 @@ function ns:InitializeUI()
 	self:RefreshGuildRosterCache()
 	self:HydrateDMsFromHistory()
 	self:SelectChannel("HOME")
+	if self.inputBar and self.inputBar.ClearFocus then
+		self.inputBar:ClearFocus()
+	end
 
 	if self.history and ns.UI.UtilityFrame then
 		ns.UI.UtilityFrame:RenderHistory(self.history:Get("UTILITY"), ns.FormatEntry)
@@ -2341,8 +2526,18 @@ function ns:HandleDefaultChatAddMessage(text, r, g, b, id)
 		end
 		if self.messagePane then
 			if self.worldDrawerOpen then
+				self.displayedWorldAddonOutputs = self.displayedWorldAddonOutputs or {}
+				table.insert(self.displayedWorldAddonOutputs, entry)
+				while #self.displayedWorldAddonOutputs > 50 do
+					table.remove(self.displayedWorldAddonOutputs, 1)
+				end
 				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
 			else
+				self.displayedMainAddonOutputs = self.displayedMainAddonOutputs or {}
+				table.insert(self.displayedMainAddonOutputs, entry)
+				while #self.displayedMainAddonOutputs > 50 do
+					table.remove(self.displayedMainAddonOutputs, 1)
+				end
 				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 			end
 		end
@@ -2656,6 +2851,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:InitializeUI()
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		ns:ApplyDefaultChatSuppression()
+		if ns.inputBar and ns.inputBar.ClearFocus then
+			ns.inputBar:ClearFocus()
+		end
 		if IsInGuild and IsInGuild() then
 			local reqRoster = (C_GuildInfo and C_GuildInfo.GuildRoster) or GuildRoster
 			if reqRoster then
@@ -2665,6 +2863,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 		ns:RefreshJoinedChannels()
 		if C_Timer and C_Timer.After then
+			C_Timer.After(0, function()
+				if ns.inputBar and ns.inputBar.ClearFocus then
+					ns.inputBar:ClearFocus()
+				end
+			end)
 			C_Timer.After(0.25, function()
 				ns:ApplyDefaultChatSuppression()
 				ns:RefreshJoinedChannels()

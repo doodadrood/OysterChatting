@@ -944,7 +944,7 @@ runTest("UI/Toast: enforces click-through during combat and handles secret paylo
 	end
 end)
 
-runTest("UI/InputBar: redirects Enter and slash out of combat while preserving combat and Ctrl fallbacks", function()
+runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat typing with red outline, and preserves Ctrl native chat", function()
 	local savedCreateFrame = _G.CreateFrame
 	local savedInCombat = _G.InCombatLockdown
 	local savedCtrlDown = _G.IsControlKeyDown
@@ -953,10 +953,23 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 	local savedCTimer = _G.C_Timer
 	local savedIsInGuild = _G.IsInGuild
 	local savedChatFont = _G.ChatFontNormal
+	local savedSendChat = _G.SendChatMessage
+	local savedChatUtil = _G.ChatFrameUtil
+	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
+	local savedReloadUI = _G.ReloadUI
+	local savedSlashList = _G.SlashCmdList
+	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
+	local savedSecureHash = _G.hash_SecureCmdList
 
 	local inCombat = false
 	local ctrlDown = false
 	local deactivatedCount = 0
+	local sentMessages = {}
+	local nativeSlashCount = 0
+	local nativeOpenedWith = {}
+	local reloadCalls = 0
+	local oysterSlashArgs = {}
+	local printedNotices = {}
 
 	local function makeBox(name)
 		local hooks = {}
@@ -970,6 +983,9 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 			focused = false,
 			mouseEnabled = true,
 			cursorPos = 0,
+			textColor = nil,
+			bgColor = nil,
+			borderColor = nil,
 		}
 		function b:SetAutoFocus() end
 		function b:SetFontObject() end
@@ -977,15 +993,18 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 		function b:SetMaxLetters() end
 		function b:SetAltArrowKeyMode() end
 		function b:SetPoint() end
+		function b:ClearAllPoints() end
 		function b:SetSize() end
 		function b:SetHeight() end
 		function b:SetWidth() end
 		function b:SetAllPoints() end
+		function b:GetFrameLevel() return 1 end
+		function b:SetFrameLevel() end
 		function b:SetBackdrop() end
-		function b:SetBackdropColor() end
-		function b:SetBackdropBorderColor() end
+		function b:SetBackdropColor(r, g, bCol, a) self.bgColor = { r, g, bCol, a } end
+		function b:SetBackdropBorderColor(r, g, bCol, a) self.borderColor = { r, g, bCol, a } end
 		function b:SetJustifyH() end
-		function b:SetTextColor() end
+		function b:SetTextColor(r, g, bCol) self.textColor = { r, g, bCol } end
 		function b:SetFrameStrata() end
 		function b:SetClampedToScreen() end
 		function b:EnableMouse(flag) self.mouseEnabled = flag and true or false end
@@ -993,6 +1012,7 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 		function b:Show() self.shown = true end
 		function b:Hide() self.shown = false end
 		function b:IsShown() return self.shown end
+		function b:AddHistoryLine() end
 		function b:SetText(t) self.text = t or "" end
 		function b:GetText() return self.text end
 		function b:SetCursorPosition(p) self.cursorPos = p end
@@ -1001,10 +1021,24 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 		function b:HasFocus() return self.focused end
 		function b:GetScript(ev) return scripts[ev] end
 		function b:CreateTexture()
-			return {
-				SetAllPoints = function() end,
-				SetColorTexture = function() end,
-			}
+			local tex = { color = nil }
+			function tex:SetAllPoints() end
+			function tex:SetHeight() end
+			function tex:SetWidth() end
+			function tex:SetPoint() end
+			function tex:SetColorTexture(r, g, bCol, a) self.color = { r, g, bCol, a } end
+			return tex
+		end
+		function b:CreateAnimationGroup()
+			local grp = { playing = false }
+			function grp:SetLooping() end
+			function grp:IsPlaying() return self.playing end
+			function grp:Play() self.playing = true end
+			function grp:Stop() self.playing = false end
+			function grp:CreateAnimation()
+				return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+			end
+			return grp
 		end
 		function b:SetFocus()
 			self.focused = true
@@ -1034,15 +1068,18 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 			table.insert(hooks[ev], fn)
 		end
 		function b:CreateFontString()
-			local fs = { text = "" }
+			local fs = { text = "", shown = true, color = nil }
 			function fs:SetPoint() end
 			function fs:ClearAllPoints() end
 			function fs:SetJustifyH() end
 			function fs:SetWordWrap() end
-			function fs:SetTextColor() end
+			function fs:SetTextColor(r, g, bCol) self.color = { r, g, bCol } end
 			function fs:SetText(t) self.text = t end
 			function fs:GetText() return self.text end
 			function fs:GetStringWidth() return 70 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			function fs:IsShown() return self.shown end
 			return fs
 		end
 		return b
@@ -1054,8 +1091,41 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 	_G.IsControlKeyDown = function() return ctrlDown end
 	_G.IsInGuild = function() return true end
 	_G.ChatFontNormal = {}
+	_G.SendChatMessage = function(msg, chatType, _, target)
+		table.insert(sentMessages, { msg = msg, chatType = chatType, target = target })
+	end
+	_G.ChatFrameUtil = {
+		SendText = function()
+			nativeSlashCount = nativeSlashCount + 1
+		end,
+		OpenChat = function(msg)
+			table.insert(nativeOpenedWith, msg)
+		end,
+	}
+	_G.ReloadUI = function()
+		reloadCalls = reloadCalls + 1
+	end
+	_G.SLASH_OYSTERCHATTING1 = "/oyster"
+	_G.SlashCmdList = {
+		OYSTERCHATTING = function(msg)
+			table.insert(oysterSlashArgs, msg)
+		end,
+	}
+	_G.hash_SecureCmdList = {
+		["/CAST"] = function() end,
+	}
+	_G.DEFAULT_CHAT_FRAME = {
+		AddMessage = function(_, msg)
+			table.insert(printedNotices, msg)
+		end,
+	}
 	_G.CreateFrame = function(_, name)
-		return makeBox(name)
+		local box = makeBox(name)
+		if name == "OysterChattingInputBox" then
+			-- Simulate WoW's CreateFrame("EditBox") defaulting to auto-focus on creation
+			box.focused = true
+		end
+		return box
 	end
 	_G.ChatEdit_DeactivateChat = function(box)
 		deactivatedCount = deactivatedCount + 1
@@ -1085,8 +1155,11 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 
 		local parentFrame = makeBox("Parent")
 		InputBar:Create(parentFrame, mockAddon)
+		assertFalse(InputBar.editBox:HasFocus(), "input box never starts focused on login/reload")
+		assertFalse(InputBar.focusOutline:IsShown(), "focus outline starts hidden on login/reload")
+		assertFalse(InputBar.typingBadge:IsShown(), "typing badge starts hidden on login/reload")
 
-		-- 1. Out of combat: focusing native ChatFrame1EditBox with "/" redirects to OysterChattingInputBox
+		-- 1. Out of combat: focusing native ChatFrame1EditBox with "/" redirects to OysterChattingInputBox and shows focus indicator
 		nativeBox:Show()
 		nativeBox:SetText("/")
 		nativeBox:SetFocus()
@@ -1095,33 +1168,91 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 		assertEqual(nativeBox.alpha, 0, "native box stays hidden (alpha 0) after out-of-combat redirect")
 		assertTrue(InputBar.editBox:HasFocus(), "OysterChattingInputBox receives focus")
 		assertEqual(InputBar.editBox:GetText(), "/", "slash prefill preserved")
+		assertTrue(InputBar.focusOutline:IsShown(), "focus outline visible while typing out of combat")
+		assertTrue(InputBar.typingBadge:IsShown(), "typing badge shown while focused")
+		assertEqual(InputBar.typingBadge:GetText(), "[ 1 / 255 ]")
 
-		InputBar.editBox:SetText("")
-		InputBar.editBox:ClearFocus()
-
-		-- 2. In combat: ChatFrame1EditBox becomes visible on focus and hides again on blur
+		-- 2. Entering combat mid-draft: stops typing immediately, retains "asdf", switches pill/text to red combat state
+		InputBar.editBox:SetText("asdf")
 		inCombat = true
 		InputBar:OnCombatStart()
+		assertFalse(InputBar.editBox:HasFocus(), "combat start stops typing immediately")
+		assertEqual(InputBar.editBox:GetText(), "asdf", "draft text retained on entering combat")
+		assertFalse(InputBar.focusOutline:IsShown(), "focus outline hidden when unfocused")
+		assertFalse(InputBar.typingBadge:IsShown(), "typing badge hidden when unfocused")
+		assertEqual(InputBar.pillText:GetText(), "[Combat -> Home -> Guild] >", "pill keeps real channel in combat")
+		assertEqual(InputBar.editBox.textColor[1], 0.92, "editBox text turns red in combat")
+
+		-- 3. Pressing Enter again in combat: redirects to OysterChattingInputBox, preserves "asdf", shows red outline + [ 4 / 255 ]
 		nativeBox:Show()
+		nativeBox:SetText("")
 		nativeBox:SetFocus()
-		assertTrue(nativeBox:HasFocus(), "native box stays focused in combat")
-		assertEqual(nativeBox.alpha, 1, "native box visible while typing in combat")
-		assertFalse(InputBar.editBox:HasFocus(), "custom box stays unfocused in combat")
-		assertEqual(deactivatedCount, 1, "no redirect in combat")
+		assertEqual(deactivatedCount, 2, "native box redirected in combat when Ctrl not held")
+		assertEqual(nativeBox.alpha, 0, "native box stays hidden at alpha 0 in combat without Ctrl")
+		assertTrue(InputBar.editBox:HasFocus(), "OysterChattingInputBox receives focus in combat")
+		assertEqual(InputBar.editBox:GetText(), "asdf", "retained draft stays in input box")
+		assertEqual(InputBar.editBox.cursorPos, 4, "cursor positioned at end of retained draft")
+		assertTrue(InputBar.focusOutline:IsShown(), "red focus outline visible while typing in combat")
+		assertTrue(InputBar.focusOutline.pulseAnim:IsPlaying(), "combat focus outline pulses gently")
+		assertEqual(InputBar.typingBadge:GetText(), "[ 4 / 255 ]")
+		assertEqual(InputBar.editBox.textColor[1], 1.0, "bright red editBox text when typing in combat")
 
-		nativeBox:ClearFocus()
-		assertEqual(nativeBox.alpha, 0, "native box returns to alpha 0 after combat chat blur")
+		-- Typing more updates character counter live, and Enter sends chat in combat cleanly
+		InputBar.editBox:SetText("asdf incoming")
+		InputBar.editBox:GetScript("OnTextChanged")(InputBar.editBox, true)
+		assertEqual(InputBar.typingBadge:GetText(), "[ 13 / 255 ]", "live character counter updates on text change")
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(#sentMessages, 1, "chat message sent during combat")
+		assertEqual(sentMessages[1].msg, "asdf incoming")
+		assertEqual(sentMessages[1].chatType, "GUILD")
+		assertEqual(InputBar.editBox:GetText(), "", "box cleared after sending")
+		assertFalse(InputBar.editBox:HasFocus(), "box blurs after sending")
+		assertFalse(InputBar.focusOutline:IsShown(), "outline hides after sending")
 
-		-- 3. Out of combat with Ctrl held: ChatFrame1EditBox stays focused and visible
+		-- Safe slash commands in combat: 2-step confirmation (/reload & SlashCmdList /oyster show)
+		InputBar:Focus("/reload")
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(reloadCalls, 0, "1st Enter in combat warns before ReloadUI")
+		assertEqual(InputBar.editBox:GetText(), "/reload", "command retained waiting for confirmation")
+		assertTrue(string.find(printedNotices[#printedNotices], "You're in combat", 1, true) ~= nil)
+
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(reloadCalls, 1, "2nd Enter in combat proceeds with ReloadUI")
+		assertEqual(InputBar.editBox:GetText(), "", "box cleared after confirmed combat /reload")
+
+		InputBar:Focus("/oyster show")
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(#oysterSlashArgs, 0, "1st Enter warns before /oyster show")
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(#oysterSlashArgs, 1, "2nd Enter executes registered SlashCmdList command directly in combat")
+		assertEqual(oysterSlashArgs[1], "show")
+		assertEqual(nativeSlashCount, 0, "ChatFrameUtil.SendText not called for safe combat slash commands")
+
+		-- Protected slash command (/cast) in combat warns to use Ctrl+Enter; Ctrl+Enter carries text into native chat
+		InputBar:Focus("/cast Fireball")
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(nativeSlashCount, 0, "protected slash blocked in combat")
+		assertTrue(string.find(printedNotices[#printedNotices], "Hold Ctrl+Enter to open native chat", 1, true) ~= nil)
+		assertEqual(InputBar.editBox:GetText(), "/cast Fireball", "command stays ready for Ctrl+Enter")
+
+		ctrlDown = true
+		InputBar.editBox:GetScript("OnEnterPressed")(InputBar.editBox)
+		assertEqual(nativeOpenedWith[#nativeOpenedWith], "/cast Fireball", "Ctrl+Enter opens native chat prefilled with drafted command")
+		ctrlDown = false
+		InputBar.editBox:ClearFocus()
+
+		-- 4. Exiting combat restores normal channel styling; Ctrl+Enter still opens native chat
 		inCombat = false
 		InputBar:OnCombatEnd()
+		assertEqual(InputBar.pillText:GetText(), "[Home -> Guild] >")
+		assertEqual(InputBar.editBox.textColor[2], 1.0, "green Guild color restored after combat")
+
 		ctrlDown = true
 		nativeBox:Show()
 		nativeBox:SetFocus()
 		assertTrue(nativeBox:HasFocus(), "native box stays focused when Ctrl is held")
 		assertEqual(nativeBox.alpha, 1, "native box visible on Ctrl+Enter")
 		assertFalse(InputBar.editBox:HasFocus(), "custom box stays unfocused when Ctrl is held")
-		assertEqual(deactivatedCount, 1, "no redirect on Ctrl+Enter")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -1132,6 +1263,13 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 	_G.C_Timer = savedCTimer
 	_G.IsInGuild = savedIsInGuild
 	_G.ChatFontNormal = savedChatFont
+	_G.SendChatMessage = savedSendChat
+	_G.ChatFrameUtil = savedChatUtil
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
+	_G.ReloadUI = savedReloadUI
+	_G.SlashCmdList = savedSlashList
+	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
+	_G.hash_SecureCmdList = savedSecureHash
 
 	if not ok then
 		error(err, 2)
@@ -2009,6 +2147,7 @@ runTest("SlashParser + InputBar + Init: resolves /2 and /5 channel names and aut
 		}
 		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
 		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Config.lua")("OysterChatting", testNs)
 		loadfile("Init.lua")("OysterChatting", testNs)
 
 		testNs:InitializeDB()
@@ -2782,9 +2921,11 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 		}
 		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
 		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Config.lua")("OysterChatting", testNs)
 		loadfile("Init.lua")("OysterChatting", testNs)
 
 		testNs:InitializeDB()
+		testNs.mainFrame = { IsShown = function() return true end }
 		testNs.messagePane = testNs.UI.MessagePane:Create(makeSlashWidget("Frame", "PaneParent"), testNs)
 		testNs.inputBar = testNs.UI.InputBar:Create(makeSlashWidget("Frame", "BarParent"), testNs)
 		testNs:HookDefaultChatOutput()
@@ -2833,7 +2974,18 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 		assertEqual(#utilMessages, 3, "id=nil print output captured")
 		assertEqual(#paneMessages, 3)
 
-		-- 5. Secret text never enters UTILITY history
+		-- 5. Copy popup entries include displayed addon output without polluting GUILD history
+		local copyEntries = testNs:GetCurrentViewEntries()
+		local copyPlain = testNs.Config.BuildCopyText(copyEntries, testNs.IsSecret)
+		assertTrue(string.find(copyPlain, "SimpleHeal v1.0 Commands", 1, true) ~= nil, "Copy popup includes addon slash output")
+		assertTrue(string.find(copyPlain, "Addon loaded cleanly.", 1, true) ~= nil, "Copy popup includes print output")
+		assertEqual(testNs.history:Count("GUILD"), 0, "GUILD history still clean")
+
+		testNs:RenderActiveView()
+		local clearedCopyEntries = testNs:GetCurrentViewEntries()
+		assertEqual(#clearedCopyEntries, 0, "re-rendering pane clears transient addon outputs")
+
+		-- 6. Secret text never enters UTILITY history
 		testNs:HandleDefaultChatAddMessage(secretStr, 1, 1, 1, nil)
 		assertEqual(testNs.history:Count("UTILITY"), 3, "secret string excluded from UTILITY history")
 		assertEqual(#paneMessages, 4, "secret string still displayed transiently")
@@ -2851,6 +3003,242 @@ runTest("UI/InputBar + Init: forwards third-party slash output silently without 
 	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
 	_G.time = savedTime
 	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persists across reload, and adds DM context menu", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedTime = _G.time
+	local savedDB = _G.OysterChattingDB
+	local savedFriendList = _G.C_FriendList
+	local savedBattleNet = _G.C_BattleNet
+
+	local currentTime = 1000
+	local ignoredPlayers = {}
+
+	local function makeDMWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, shown = true, anchors = {} }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint(...) table.insert(self.anchors, { ... }) end
+		function w:ClearAllPoints() self.anchors = {} end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:RegisterEvent() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(self) self.shown = true end,
+				Hide = function(self) self.shown = false end,
+				IsShown = function(self) return self.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function() return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end } end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true, color = nil }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor(r, g, b) self.color = { r, g, b } end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.time = function() return currentTime end
+	_G.OysterChattingDB = nil
+	_G.C_FriendList = {
+		AddIgnore = function(name)
+			table.insert(ignoredPlayers, name)
+		end,
+	}
+	_G.C_BattleNet = {
+		GetAccountInfoByID = function(id)
+			if id == 77 then
+				return { accountName = "Jaina" }
+			end
+			return nil
+		end,
+	}
+	_G.CreateFrame = function(t, n)
+		return makeDMWidget(t, n)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			UI = {},
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(testNs.mainFrame.sidebarContainer, testNs)
+
+		-- 1. Create a read DM ("WHISPER:ReadFriend"), an unread Whisper ("WHISPER:Cabel Senior"), and an unread BNet DM ("BN:77")
+		testNs.sidebar:EnsureDM("WHISPER:ReadFriend", "ReadFriend", false, nil, 1000)
+		testNs.sidebar:EnsureDM("WHISPER:Cabel Senior", "Cabel Senior", false, nil, 1000)
+		testNs.sidebar:IncrementUnread("WHISPER:Cabel Senior")
+		testNs.sidebar:EnsureDM("BN:77", "Jaina", true, 77, 1000)
+		testNs.sidebar:IncrementUnread("BN:77")
+
+		assertEqual(testNs:GetDMUnreadCount("WHISPER:Cabel Senior"), 1, "unread Whisper persisted to DB")
+		assertEqual(testNs:GetDMUnreadCount("BN:77"), 1, "unread BNet DM persisted to DB")
+
+		-- Seed history so we can test /reload hydration later
+		testNs.history:Add("WHISPER:ReadFriend", { ts = 1000, author = "ReadFriend", text = "old read", event = "CHAT_MSG_WHISPER" })
+		testNs.history:Add("WHISPER:Cabel Senior", { ts = 1000, author = "Cabel Senior", text = "hey need tank", event = "CHAT_MSG_WHISPER" })
+		testNs.history:Add("BN:77", { ts = 1000, author = "Jaina", text = "ping", event = "CHAT_MSG_BN_WHISPER", bnetID = 77 })
+
+		-- 2. Collapsed sidebar shows ">!" while unread DMs exist
+		testNs:SetSidebarCollapsed(true)
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), ">!", "collapsed toggle warns with >! when DMs unread")
+		testNs:SetSidebarCollapsed(false)
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), "<")
+
+		-- 3. After 10 hours (currentTime = 37000): ReadFriend expires, unread Cabel Senior & BNet Jaina stay!
+		currentTime = 37000
+		testNs.sidebar:PruneExpiredDMs(currentTime)
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:ReadFriend"), "read DM expired after timeout")
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:Cabel Senior"), "unread Whisper NEVER pruned after 10 hours")
+		assertNotNil(testNs.sidebar:GetDMInfo("BN:77"), "unread BNet DM NEVER pruned after 10 hours")
+
+		-- 4. Simulated /reload: re-initialize DB + fresh Sidebar + HydrateDMsFromHistory at currentTime = 37000
+		testNs:InitializeDB()
+		testNs.sidebar = testNs.UI.Sidebar:Create(testNs.mainFrame.sidebarContainer, testNs)
+		testNs:HydrateDMsFromHistory()
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:ReadFriend"), "expired read DM stays hidden on reload")
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:Cabel Senior"), "unread Whisper hydrated on reload despite old ts")
+		assertNotNil(testNs.sidebar:GetDMInfo("BN:77"), "unread BNet DM hydrated on reload despite old ts")
+		assertEqual(testNs.sidebar.unreadCounts["WHISPER:Cabel Senior"], 1, "unread badge restored on reload")
+		assertEqual(testNs.sidebar.unreadCounts["BN:77"], 1, "BNet unread badge restored on reload")
+
+		-- 5. Selecting/reading Cabel Senior clears unread & resets grace timer so immediate prune tick doesn't vanish it!
+		testNs:SelectChannel("WHISPER:Cabel Senior")
+		assertEqual(testNs:GetDMUnreadCount("WHISPER:Cabel Senior"), 0, "persisted unread cleared when read")
+		assertEqual(testNs.sidebar.activeDMs["WHISPER:Cabel Senior"].lastActivity, 37000, "reading refreshes lastActivity grace period")
+		testNs.sidebar:PruneExpiredDMs(37010)
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:Cabel Senior"), "still present right after reading")
+
+		-- Pinning protects even after leaving & timeout elapsing
+		testNs:SelectChannel("HOME")
+		testNs:SetDMPinned("WHISPER:Cabel Senior", true)
+		currentTime = 40000
+		testNs.sidebar:PruneExpiredDMs(currentTime)
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:Cabel Senior"), "pinned DM never pruned even when read")
+		testNs:SetDMPinned("WHISPER:Cabel Senior", false)
+		testNs.sidebar:PruneExpiredDMs(currentTime)
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:Cabel Senior"), "unpinned read DM prunes cleanly after timeout")
+
+		-- 6. DM Right-Click context menu: BNet vs Whisper Ignore + Mark as Unread + Dismiss
+		local bnMenu = testNs:BuildDMContextMenuItems("BN:77")
+		local sawMarkRead, sawPin, sawDismiss, sawIgnore = false, false, false, false
+		for _, item in ipairs(bnMenu) do
+			if item.text == "Mark as Read" then sawMarkRead = true end
+			if item.text == "Pin in Direct Messages" then sawPin = true end
+			if item.text == "Dismiss Conversation" then sawDismiss = true end
+			if item.text and string.find(item.text, "Ignore", 1, true) then sawIgnore = true end
+		end
+		assertTrue(sawMarkRead and sawPin and sawDismiss)
+		assertFalse(sawIgnore, "BNet DM menu does not show WoW character Ignore")
+
+		testNs.sidebar:EnsureDM("WHISPER:Spammer", "Spammer", false, nil, currentTime)
+		local spMenu = testNs:BuildDMContextMenuItems("WHISPER:Spammer")
+		local ignoreItem = nil
+		for _, item in ipairs(spMenu) do
+			if item.text == "Ignore Spammer" then
+				ignoreItem = item
+			end
+		end
+		assertNotNil(ignoreItem, "Whisper DM menu offers Ignore Spammer")
+		ignoreItem.onClick()
+		assertEqual(ignoredPlayers[1], "Spammer")
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:Spammer"), "Ignored DM dismissed immediately")
+
+		-- Mark BN:77 as Read clears collapsed badge back to ">"
+		testNs:SetSidebarCollapsed(true)
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), ">!")
+		testNs:SelectChannel("BN:77")
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), ">", "toggle returns to '>' after reading last unread DM")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.time = savedTime
+	_G.OysterChattingDB = savedDB
+	_G.C_FriendList = savedFriendList
+	_G.C_BattleNet = savedBattleNet
 
 	if not ok then
 		error(err, 2)

@@ -274,6 +274,9 @@ function MessagePane:Create(parent, addon)
 
 	local searchBox = CreateFrame("EditBox", "OysterChattingWorldSearchBox", searchBar)
 	searchBox:SetAutoFocus(false)
+	if searchBox.ClearFocus then
+		searchBox:ClearFocus()
+	end
 	searchBox:SetFontObject(ChatFontNormal)
 	searchBox:SetMaxLetters(100)
 	searchBox:SetAltArrowKeyMode(false)

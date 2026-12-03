@@ -7,6 +7,7 @@ ns.UI.InputBar = InputBar
 
 local MAX_AUTOCOMPLETE_ROWS = 8
 local AUTOCOMPLETE_ROW_HEIGHT = 20
+local MAX_CHAT_LETTERS = 255
 
 local TARGET_COLORS = {
 	GUILD = { 0.25, 1.0, 0.25 },
@@ -34,13 +35,54 @@ local function isTrimmedEmpty(text)
 	return string.match(text, "^%s*$") ~= nil
 end
 
+local function resolveSlashCommand(text)
+	if type(text) ~= "string" then
+		return "BLIZZARD_NATIVE", nil, nil, ""
+	end
+	local cmdRaw, args = string.match(text, "^(/[^%s]+)%s*(.-)$")
+	if not cmdRaw then
+		return "BLIZZARD_NATIVE", nil, nil, ""
+	end
+	local cmdUpper = string.upper(cmdRaw)
+
+	if hash_SecureCmdList and hash_SecureCmdList[cmdUpper] then
+		return "PROTECTED", nil, cmdRaw, args
+	end
+	if (cmdUpper == "/RELOAD" or cmdUpper == "/RL") and type(ReloadUI) == "function" then
+		return "SAFE", ReloadUI, cmdRaw, args
+	end
+	if hash_SlashCmdList and type(hash_SlashCmdList[cmdUpper]) == "function" then
+		return "SAFE", hash_SlashCmdList[cmdUpper], cmdRaw, args
+	end
+	if SlashCmdList and _G then
+		for key, handler in pairs(SlashCmdList) do
+			if type(key) == "string" and type(handler) == "function" then
+				local idx = 1
+				while true do
+					local alias = _G["SLASH_" .. key .. idx]
+					if type(alias) ~= "string" then
+						break
+					end
+					if string.upper(alias) == cmdUpper then
+						return "SAFE", handler, cmdRaw, args
+					end
+					idx = idx + 1
+				end
+			end
+		end
+	end
+	return "BLIZZARD_NATIVE", nil, cmdRaw, args
+end
+
 function InputBar:Create(parent, addon)
 	self.addon = addon
 	self.parent = parent
 	self.inCombat = InCombatLockdown and InCombatLockdown() or false
+	self.isFocused = false
 	self.currentViewId = "HOME"
 	self.allowNativeChatOnce = false
 	self.executingSilentSlash = false
+	self.pendingCombatSlash = nil
 	self.redirectPending = false
 	self.updatingNativeAlpha = false
 	self.autoCompleteMatches = {}
@@ -75,6 +117,53 @@ function InputBar:Create(parent, addon)
 	bar:SetBackdropBorderColor(0.55, 0.45, 0.22, 0.85)
 	self.bar = bar
 
+	local focusOutline = CreateFrame("Frame", nil, bar)
+	focusOutline:SetPoint("TOPLEFT", bar, "TOPLEFT", -1, 1)
+	focusOutline:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 1, -1)
+	if focusOutline.SetFrameLevel and bar.GetFrameLevel then
+		focusOutline:SetFrameLevel((bar:GetFrameLevel() or 1) + 2)
+	end
+	local function makeEdge(isHorizontal, pointA, relA, pointB, relB)
+		local edge = focusOutline:CreateTexture(nil, "OVERLAY")
+		if isHorizontal and edge.SetHeight then
+			edge:SetHeight(2)
+		elseif not isHorizontal and edge.SetWidth then
+			edge:SetWidth(2)
+		end
+		if edge.SetPoint then
+			edge:SetPoint(pointA, focusOutline, relA, 0, 0)
+			edge:SetPoint(pointB, focusOutline, relB, 0, 0)
+		end
+		return edge
+	end
+
+	focusOutline.edges = {
+		makeEdge(true, "TOPLEFT", "TOPLEFT", "TOPRIGHT", "TOPRIGHT"),
+		makeEdge(true, "BOTTOMLEFT", "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMRIGHT"),
+		makeEdge(false, "TOPLEFT", "TOPLEFT", "BOTTOMLEFT", "BOTTOMLEFT"),
+		makeEdge(false, "TOPRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMRIGHT"),
+	}
+	if focusOutline.CreateAnimationGroup then
+		local pulseAnim = focusOutline:CreateAnimationGroup()
+		pulseAnim:SetLooping("BOUNCE")
+		local alphaAnim = pulseAnim:CreateAnimation("Alpha")
+		alphaAnim:SetFromAlpha(0.55)
+		alphaAnim:SetToAlpha(1.0)
+		alphaAnim:SetDuration(0.55)
+		alphaAnim:SetSmoothing("IN_OUT")
+		focusOutline.pulseAnim = pulseAnim
+	end
+	focusOutline:Hide()
+	self.focusOutline = focusOutline
+
+	local typingBadge = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	typingBadge:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
+	typingBadge:SetJustifyH("RIGHT")
+	if typingBadge.Hide then
+		typingBadge:Hide()
+	end
+	self.typingBadge = typingBadge
+
 	local pill = CreateFrame("Frame", nil, bar)
 	pill:SetHeight(20)
 	pill:SetPoint("LEFT", bar, "LEFT", 6, 0)
@@ -87,9 +176,12 @@ function InputBar:Create(parent, addon)
 
 	local editBox = CreateFrame("EditBox", "OysterChattingInputBox", bar)
 	editBox:SetAutoFocus(false)
+	if editBox.ClearFocus then
+		editBox:ClearFocus()
+	end
 	editBox:SetFontObject(ChatFontNormal)
 	editBox:SetHistoryLines(32)
-	editBox:SetMaxLetters(255)
+	editBox:SetMaxLetters(MAX_CHAT_LETTERS)
 	editBox:SetAltArrowKeyMode(false)
 	editBox:SetPoint("LEFT", pillText, "RIGHT", 6, 0)
 	editBox:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
@@ -97,9 +189,11 @@ function InputBar:Create(parent, addon)
 	self.editBox = editBox
 
 	editBox:SetScript("OnTextChanged", function(box, userInput)
-		if not userInput or self.inCombat then
+		self:UpdateTypingBadge()
+		if not userInput then
 			return
 		end
+		self.pendingCombatSlash = nil
 		local text = box:GetText()
 		if addon and addon.IsSecret and addon.IsSecret(text) then
 			return
@@ -140,7 +234,7 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnTabPressed", function()
-		if self.inCombat or not self.autoCompleteVisible or #self.autoCompleteMatches == 0 then
+		if not self.autoCompleteVisible or #self.autoCompleteMatches == 0 then
 			return
 		end
 		if #self.autoCompleteMatches == 1 then
@@ -163,7 +257,7 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnKeyDown", function(_, key)
-		if self.inCombat or not self.autoCompleteVisible or #self.autoCompleteMatches == 0 then
+		if not self.autoCompleteVisible or #self.autoCompleteMatches == 0 then
 			return
 		end
 		if key == "DOWN" then
@@ -182,13 +276,15 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnEnterPressed", function(box)
-		if self.inCombat or (InCombatLockdown and InCombatLockdown()) then
-			box:ClearFocus()
-			return
-		end
 		if IsControlKeyDown and IsControlKeyDown() then
 			self:HideAutoComplete()
-			self:OpenNativeChat("")
+			self.pendingCombatSlash = nil
+			local cur = box:GetText()
+			if addon and addon.IsSecret and addon.IsSecret(cur) or type(cur) ~= "string" then
+				cur = ""
+			end
+			box:SetText("")
+			self:OpenNativeChat(cur)
 			return
 		end
 		if self.autoCompleteVisible and self.autoCompleteMatches[self.autoCompleteIndex] then
@@ -202,13 +298,47 @@ function InputBar:Create(parent, addon)
 			return
 		end
 		if type(text) ~= "string" or isTrimmedEmpty(text) then
+			self.pendingCombatSlash = nil
 			box:SetText("")
 			box:ClearFocus()
 			return
 		end
 
-		-- Forward non-overridden Blizzard/addon slash commands (/reload, /who, /oyster, /shf) safely out of combat
+		-- Forward non-overridden Blizzard/addon slash commands (/reload, /who, /oyster, /shf)
 		if string.sub(text, 1, 1) == "/" then
+			if self.inCombat or (InCombatLockdown and InCombatLockdown()) then
+				local kind, handler, cmdRaw, args = resolveSlashCommand(text)
+				if kind == "SAFE" and type(handler) == "function" then
+					if self.pendingCombatSlash ~= text then
+						self.pendingCombatSlash = text
+						if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+							DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChatting]|r You're in combat - are you sure you want to run \"" .. text .. "\"? Press Enter again to proceed (Esc to cancel).")
+						end
+						if box.SetCursorPosition then
+							box:SetCursorPosition(#text)
+						end
+						return
+					end
+					self.pendingCombatSlash = nil
+					box:AddHistoryLine(text)
+					box:SetText("")
+					box:ClearFocus()
+					self.executingSilentSlash = true
+					pcall(handler, args or "", ChatFrame1EditBox)
+					self.executingSilentSlash = false
+					return
+				end
+
+				self.pendingCombatSlash = nil
+				if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+					DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChatting]|r Hold Ctrl+Enter to open native chat - in combat, Blizzard slash commands like " .. (cmdRaw or text) .. " must be entered into the native chat.")
+				end
+				if box.SetCursorPosition then
+					box:SetCursorPosition(#text)
+				end
+				return
+			end
+			self.pendingCombatSlash = nil
 			box:AddHistoryLine(text)
 			box:SetText("")
 			box:ClearFocus()
@@ -236,15 +366,16 @@ function InputBar:Create(parent, addon)
 			return
 		end
 
+		self.pendingCombatSlash = nil
 		local t = self.target
 		if t.chatType == "BN_WHISPER" and t.bnetID then
 			if BNSendWhisper then
-				BNSendWhisper(t.bnetID, text)
+				pcall(BNSendWhisper, t.bnetID, text)
 			end
 		elseif t.chatType == "WHISPER" and t.target then
-			sendChatCompat(text, "WHISPER", t.target)
+			pcall(sendChatCompat, text, "WHISPER", t.target)
 		else
-			sendChatCompat(text, t.chatType or "SAY", t.target)
+			pcall(sendChatCompat, text, t.chatType or "SAY", t.target)
 		end
 
 		box:AddHistoryLine(text)
@@ -253,6 +384,7 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnEscapePressed", function(box)
+		self.pendingCombatSlash = nil
 		if self.autoCompleteVisible then
 			self:HideAutoComplete()
 			return
@@ -261,7 +393,14 @@ function InputBar:Create(parent, addon)
 		box:ClearFocus()
 	end)
 
+	editBox:SetScript("OnEditFocusGained", function()
+		self.isFocused = true
+		self:UpdatePill()
+	end)
+
 	editBox:SetScript("OnEditFocusLost", function()
+		self.isFocused = false
+		self:UpdatePill()
 		if not self.autoCompleteVisible then
 			return
 		end
@@ -312,7 +451,7 @@ function InputBar:Create(parent, addon)
 				end
 				return
 			end
-			if self.inCombat or (InCombatLockdown and InCombatLockdown()) or self.allowNativeChatOnce then
+			if self.allowNativeChatOnce then
 				if nativeBox.SetIgnoreParentAlpha then
 					nativeBox:SetIgnoreParentAlpha(true)
 				end
@@ -337,7 +476,7 @@ function InputBar:Create(parent, addon)
 
 			local function performRedirect()
 				self.redirectPending = false
-				if self.inCombat or (InCombatLockdown and InCombatLockdown()) or self.allowNativeChatOnce then
+				if self.allowNativeChatOnce then
 					self:SetNativeBoxAlpha(nativeBox, 1)
 					return
 				end
@@ -376,13 +515,16 @@ function InputBar:Create(parent, addon)
 				end
 
 				if ChatEdit_DeactivateChat then
-					ChatEdit_DeactivateChat(nativeBox)
+					pcall(ChatEdit_DeactivateChat, nativeBox)
 				elseif nativeBox.Deactivate then
-					nativeBox:Deactivate()
+					pcall(nativeBox.Deactivate, nativeBox)
 				else
 					nativeBox:SetText("")
 					nativeBox:ClearFocus()
 					nativeBox:Hide()
+				end
+				if nativeBox.ClearFocus then
+					pcall(nativeBox.ClearFocus, nativeBox)
 				end
 
 				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
@@ -402,7 +544,7 @@ function InputBar:Create(parent, addon)
 		end)
 	end
 
-	self:UpdatePill()
+	self:ClearFocus()
 	if self.inCombat then
 		self:OnCombatStart()
 	end
@@ -413,8 +555,8 @@ function InputBar:IsNativeChatAllowed()
 	if self.allowNativeChatOnce then
 		return true
 	end
-	local combat = self.inCombat or (InCombatLockdown and InCombatLockdown())
-	if combat and ChatFrame1EditBox and ChatFrame1EditBox.HasFocus and ChatFrame1EditBox:HasFocus() then
+	local mainVisible = self.addon and self.addon.mainFrame and self.addon.mainFrame.IsShown and self.addon.mainFrame:IsShown()
+	if not mainVisible then
 		return true
 	end
 	return false
@@ -450,6 +592,7 @@ function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
 	if not chatType then
 		return
 	end
+	self.pendingCombatSlash = nil
 	self.target = {
 		chatType = chatType,
 		target = target,
@@ -475,6 +618,7 @@ function InputBar:ApplyParsedTarget(parsed)
 	if not parsed then
 		return
 	end
+	self.pendingCombatSlash = nil
 	self.target = {
 		chatType = parsed.chatType,
 		target = parsed.target,
@@ -506,6 +650,7 @@ function InputBar:ApplyParsedTarget(parsed)
 end
 
 function InputBar:SetTargetFromView(channelId, dmInfo)
+	self.pendingCombatSlash = nil
 	self.currentViewId = channelId or "HOME"
 	if self.currentViewId == "HOME" then
 		local social = self.lastSocialTarget
@@ -592,34 +737,27 @@ function InputBar:UpdatePill()
 	if not self.pillText or not self.pill then
 		return
 	end
-	if self.inCombat then
-		self.pillText:SetText("[Combat -> Native Chat] >")
-		self.pillText:SetTextColor(0.95, 0.45, 0.35)
-		if self.editBox and self.editBox.SetTextColor then
-			self.editBox:SetTextColor(0.95, 0.45, 0.35)
-		end
-		if self.bar and self.bar.SetBackdropBorderColor then
-			self.bar:SetBackdropBorderColor(0.75, 0.32, 0.25, 0.85)
-		end
-		self.pill:SetWidth(math.max(40, self.pillText:GetStringWidth() or 120))
-		return
-	end
 
 	local t = self.target
 	local inWorldDrawer = self.addon and self.addon.worldDrawerOpen == true
-	local prefix
+	local basePrefix
 	if inWorldDrawer or t.chatType == "WHISPER" or t.chatType == "BN_WHISPER" or t.chatType == "CHANNEL" then
-		prefix = t.label or t.chatType or "Say"
+		basePrefix = t.label or t.chatType or "Say"
 	elseif self.currentViewId == "HOME" then
-		prefix = "Home -> " .. (t.label or "Say")
+		basePrefix = "Home -> " .. (t.label or "Say")
 	elseif type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
 		local grp = self.addon and self.addon.GetCustomGroup and self.addon:GetCustomGroup(self.currentViewId) or nil
 		local grpName = (grp and grp.name) or "Group"
-		prefix = grpName .. " -> " .. (t.label or "Say")
+		basePrefix = grpName .. " -> " .. (t.label or "Say")
 	else
-		prefix = t.label or t.chatType or "Say"
+		basePrefix = t.label or t.chatType or "Say"
 	end
-	self.pillText:SetText("[" .. prefix .. "] >")
+
+	if self.inCombat then
+		self.pillText:SetText("[Combat -> " .. basePrefix .. "] >")
+	else
+		self.pillText:SetText("[" .. basePrefix .. "] >")
+	end
 
 	local r, g, b
 	if ChatTypeInfo then
@@ -637,14 +775,142 @@ function InputBar:UpdatePill()
 		local c = TARGET_COLORS[t.chatType] or TARGET_COLORS.SAY
 		r, g, b = c[1], c[2], c[3]
 	end
-	self.pillText:SetTextColor(r, g, b)
-	if self.editBox and self.editBox.SetTextColor then
-		self.editBox:SetTextColor(r, g, b)
+
+	local focused = self.isFocused == true
+		or (self.editBox and self.editBox.HasFocus and self.editBox:HasFocus() == true)
+
+	self.lastChannelColor = { r, g, b }
+	if self.inCombat then
+		local cr, cg, cb = 0.92, 0.36, 0.30
+		if focused then
+			cr, cg, cb = 1.0, 0.38, 0.32
+		end
+		self.pillText:SetTextColor(cr, cg, cb)
+		if self.editBox and self.editBox.SetTextColor then
+			self.editBox:SetTextColor(cr, cg, cb)
+		end
+		if self.bar and self.bar.SetBackdropColor then
+			if focused then
+				self.bar:SetBackdropColor(0.18, 0.03, 0.03, 0.98)
+			else
+				self.bar:SetBackdropColor(0.10, 0.03, 0.03, 0.92)
+			end
+		end
+		if self.bar and self.bar.SetBackdropBorderColor then
+			if focused then
+				self.bar:SetBackdropBorderColor(1.0, 0.25, 0.20, 0.95)
+			else
+				self.bar:SetBackdropBorderColor(0.65, 0.22, 0.18, 0.72)
+			end
+		end
+		if self.focusOutline then
+			if self.focusOutline.edges then
+				for _, edge in ipairs(self.focusOutline.edges) do
+					edge:SetColorTexture(1.0, 0.22, 0.18, 1.0)
+				end
+			end
+			if focused then
+				if self.focusOutline.Show then
+					self.focusOutline:Show()
+				end
+				if self.focusOutline.pulseAnim and self.focusOutline.pulseAnim.IsPlaying and not self.focusOutline.pulseAnim:IsPlaying() then
+					self.focusOutline.pulseAnim:Play()
+				end
+			else
+				if self.focusOutline.pulseAnim and self.focusOutline.pulseAnim.IsPlaying and self.focusOutline.pulseAnim:IsPlaying() then
+					self.focusOutline.pulseAnim:Stop()
+				end
+				if self.focusOutline.Hide then
+					self.focusOutline:Hide()
+				end
+			end
+		end
+	else
+		self.pillText:SetTextColor(r, g, b)
+		if self.editBox and self.editBox.SetTextColor then
+			self.editBox:SetTextColor(r, g, b)
+		end
+		if self.bar and self.bar.SetBackdropColor then
+			if focused then
+				self.bar:SetBackdropColor(0.04 + r * 0.07, 0.04 + g * 0.07, 0.05 + b * 0.07, 0.98)
+			else
+				self.bar:SetBackdropColor(0.03, 0.03, 0.05, 0.90)
+			end
+		end
+		if self.bar and self.bar.SetBackdropBorderColor then
+			self.bar:SetBackdropBorderColor(r, g, b, focused and 0.95 or 0.48)
+		end
+		if self.focusOutline then
+			if self.focusOutline.pulseAnim and self.focusOutline.pulseAnim.IsPlaying and self.focusOutline.pulseAnim:IsPlaying() then
+				self.focusOutline.pulseAnim:Stop()
+			end
+			if self.focusOutline.SetAlpha then
+				self.focusOutline:SetAlpha(1.0)
+			end
+			if self.focusOutline.edges then
+				for _, edge in ipairs(self.focusOutline.edges) do
+					edge:SetColorTexture(r, g, b, 0.95)
+				end
+			end
+			if focused then
+				if self.focusOutline.Show then
+					self.focusOutline:Show()
+				end
+			elseif self.focusOutline.Hide then
+				self.focusOutline:Hide()
+			end
+		end
 	end
-	if self.bar and self.bar.SetBackdropBorderColor then
-		self.bar:SetBackdropBorderColor(r, g, b, 0.72)
+
+	local badgeShown = self:UpdateTypingBadge(r, g, b)
+
+	if self.editBox and self.editBox.ClearAllPoints and self.editBox.SetPoint and self.bar then
+		self.editBox:ClearAllPoints()
+		self.editBox:SetPoint("LEFT", self.pillText, "RIGHT", 6, 0)
+		if badgeShown and self.typingBadge then
+			self.editBox:SetPoint("RIGHT", self.typingBadge, "LEFT", -6, 0)
+		else
+			self.editBox:SetPoint("RIGHT", self.bar, "RIGHT", -6, 0)
+		end
 	end
+
 	self.pill:SetWidth(math.max(36, self.pillText:GetStringWidth() or 70))
+end
+
+function InputBar:UpdateTypingBadge(r, g, b)
+	if not self.typingBadge then
+		return false
+	end
+	local focused = self.isFocused == true
+		or (self.editBox and self.editBox.HasFocus and self.editBox:HasFocus() == true)
+	if not focused then
+		if self.typingBadge.Hide then
+			self.typingBadge:Hide()
+		end
+		return false
+	end
+
+	local rawText = self.editBox and self.editBox.GetText and self.editBox:GetText() or ""
+	local isSecret = self.addon and self.addon.IsSecret and self.addon.IsSecret(rawText)
+	local count = (not isSecret and type(rawText) == "string") and #rawText or 0
+	self.typingBadge:SetText("[ " .. tostring(count) .. " / " .. tostring(MAX_CHAT_LETTERS) .. " ]")
+
+	if self.inCombat or count >= 250 then
+		self.typingBadge:SetTextColor(1.0, 0.34, 0.28)
+	elseif count >= 220 then
+		self.typingBadge:SetTextColor(1.0, 0.78, 0.25)
+	else
+		local base = self.lastChannelColor
+		local cr = r or (base and base[1]) or 1.0
+		local cg = g or (base and base[2]) or 1.0
+		local cb = b or (base and base[3]) or 1.0
+		self.typingBadge:SetTextColor(cr, cg, cb)
+	end
+
+	if self.typingBadge.Show then
+		self.typingBadge:Show()
+	end
+	return true
 end
 
 function InputBar:CreateAutoCompleteFrame()
@@ -858,23 +1124,32 @@ function InputBar:OnCombatStart()
 	self:HideAutoComplete()
 	if self.editBox then
 		self.editBox:ClearFocus()
-		self.editBox:EnableMouse(false)
+		self.editBox:EnableMouse(true)
 	end
+	self.isFocused = false
 	self:UpdatePill()
 end
 
 function InputBar:OnCombatEnd()
 	self.inCombat = false
+	self.pendingCombatSlash = nil
 	if self.editBox then
 		self.editBox:EnableMouse(true)
 	end
 	self:UpdatePill()
 end
 
-function InputBar:Focus(prefillText)
-	if self.inCombat or (InCombatLockdown and InCombatLockdown()) then
-		return
+function InputBar:ClearFocus()
+	self.isFocused = false
+	self.pendingCombatSlash = nil
+	self:HideAutoComplete()
+	if self.editBox and self.editBox.ClearFocus then
+		self.editBox:ClearFocus()
 	end
+	self:UpdatePill()
+end
+
+function InputBar:Focus(prefillText)
 	if self.editBox then
 		if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(prefillText))
 			and type(prefillText) == "string" and prefillText ~= ""
@@ -882,6 +1157,11 @@ function InputBar:Focus(prefillText)
 			self.editBox:SetText(prefillText)
 			if self.editBox.SetCursorPosition then
 				self.editBox:SetCursorPosition(#prefillText)
+			end
+		elseif self.editBox.GetText and self.editBox.SetCursorPosition then
+			local existing = self.editBox:GetText()
+			if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(existing)) and type(existing) == "string" then
+				self.editBox:SetCursorPosition(#existing)
 			end
 		end
 		self.editBox:SetFocus()

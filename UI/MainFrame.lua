@@ -184,11 +184,14 @@ function MainFrame:Create(addon)
 				GameTooltip:AddLine("Collapse Channels Sidebar", 1, 0.82, 0)
 				GameTooltip:AddLine("Give more horizontal space to the chat window.", 0.75, 0.85, 0.95, true)
 			end
+			if (self.unreadDMCount or 0) > 0 then
+				GameTooltip:AddLine("Unread Direct Messages: " .. tostring(self.unreadDMCount), 1.0, 0.55, 1.0, true)
+			end
 			GameTooltip:Show()
 		end
 	end)
 	sidebarToggleBtn:SetScript("OnLeave", function(btn)
-		btn:SetBackdropColor(0.12, 0.14, 0.18, 0.9)
+		self:SetSidebarUnreadDMCount(self.unreadDMCount)
 		if GameTooltip then
 			GameTooltip:Hide()
 		end
@@ -250,6 +253,7 @@ function MainFrame:Create(addon)
 
 	self.addon = addon
 	self.sidebarCollapsed = false
+	self.unreadDMCount = 0
 	self.worldDrawerOpen = false
 	self.worldGlowActive = false
 	self.worldGlowKeyword = nil
@@ -505,6 +509,39 @@ function MainFrame:SetSidebarCollapsed(collapsed)
 			frame.rightContainer:ClearAllPoints()
 			frame.rightContainer:SetPoint("TOPLEFT", frame.divider, "TOPRIGHT", 4, 0)
 			frame.rightContainer:SetPoint("BOTTOMRIGHT", frame.body, "BOTTOMRIGHT", 0, 0)
+		end
+	end
+	self:SetSidebarUnreadDMCount(self.unreadDMCount)
+end
+
+function MainFrame:SetSidebarUnreadDMCount(count)
+	self.unreadDMCount = (type(count) == "number" and count > 0) and math.floor(count) or 0
+	local frame = self.frame
+	local btn = frame and frame.sidebarToggleBtn
+	if not btn then
+		return
+	end
+	if self.sidebarCollapsed and self.unreadDMCount > 0 then
+		if btn.labelText then
+			btn.labelText:SetText(">!")
+			btn.labelText:SetTextColor(1.0, 0.55, 1.0)
+		end
+		if btn.SetBackdropColor then
+			btn:SetBackdropColor(0.26, 0.10, 0.26, 0.95)
+		end
+		if btn.SetBackdropBorderColor then
+			btn:SetBackdropBorderColor(0.95, 0.45, 0.95, 0.95)
+		end
+	else
+		if btn.labelText then
+			btn.labelText:SetText(self.sidebarCollapsed and ">" or "<")
+			btn.labelText:SetTextColor(0.96, 0.88, 0.62)
+		end
+		if btn.SetBackdropColor then
+			btn:SetBackdropColor(0.12, 0.14, 0.18, 0.9)
+		end
+		if btn.SetBackdropBorderColor then
+			btn:SetBackdropBorderColor(0.65, 0.55, 0.28, 0.85)
 		end
 	end
 end
