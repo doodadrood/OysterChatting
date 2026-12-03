@@ -21,13 +21,13 @@ local QUICK_STRIP_PILLS = {
 	{ key = "S", label = "S", name = "Say / Yell" },
 }
 
-function ns.UI.ApplyClassicBackdrop(frame, bgAlpha)
+function ns.UI.ApplyClassicBackdrop(frame, bgAlpha, borderAlpha)
 	if not frame or not frame.SetBackdrop then
 		return
 	end
 	frame:SetBackdrop(CLASSIC_BACKDROP)
-	frame:SetBackdropColor(0.05, 0.05, 0.07, bgAlpha or 0.85)
-	frame:SetBackdropBorderColor(0.78, 0.65, 0.32, 0.95)
+	frame:SetBackdropColor(0.05, 0.05, 0.07, bgAlpha ~= nil and bgAlpha or 0.85)
+	frame:SetBackdropBorderColor(0.78, 0.65, 0.32, borderAlpha ~= nil and borderAlpha or 0.95)
 end
 
 local function createPillButton(parent, pill, addon)
@@ -146,9 +146,58 @@ function MainFrame:Create(addon)
 	headerSep:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, 0)
 	headerSep:SetColorTexture(0.65, 0.53, 0.25, 0.65)
 
+	local sidebarToggleBtn = CreateFrame("Button", nil, header, "BackdropTemplate")
+	sidebarToggleBtn:SetSize(20, 18)
+	sidebarToggleBtn:SetPoint("LEFT", header, "LEFT", 6, 0)
+	sidebarToggleBtn:SetBackdrop({
+		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		tile = true,
+		tileSize = 10,
+		edgeSize = 8,
+		insets = { left = 2, right = 2, top = 2, bottom = 2 },
+	})
+	sidebarToggleBtn:SetBackdropColor(0.12, 0.14, 0.18, 0.9)
+	sidebarToggleBtn:SetBackdropBorderColor(0.65, 0.55, 0.28, 0.85)
+
+	local toggleText = sidebarToggleBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	toggleText:SetPoint("CENTER", 0, 0)
+	toggleText:SetText("<")
+	toggleText:SetTextColor(0.96, 0.88, 0.62)
+	sidebarToggleBtn.labelText = toggleText
+
+	sidebarToggleBtn:SetScript("OnClick", function()
+		if addon and addon.ToggleSidebarCollapsed then
+			addon:ToggleSidebarCollapsed()
+		else
+			self:SetSidebarCollapsed(not self.sidebarCollapsed)
+		end
+	end)
+	sidebarToggleBtn:SetScript("OnEnter", function(btn)
+		btn:SetBackdropColor(0.20, 0.22, 0.28, 0.96)
+		if GameTooltip then
+			GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+			if self.sidebarCollapsed then
+				GameTooltip:AddLine("Expand Channels Sidebar", 1, 0.82, 0)
+				GameTooltip:AddLine("Show Channels & Direct Messages list.", 0.75, 0.85, 0.95, true)
+			else
+				GameTooltip:AddLine("Collapse Channels Sidebar", 1, 0.82, 0)
+				GameTooltip:AddLine("Give more horizontal space to the chat window.", 0.75, 0.85, 0.95, true)
+			end
+			GameTooltip:Show()
+		end
+	end)
+	sidebarToggleBtn:SetScript("OnLeave", function(btn)
+		btn:SetBackdropColor(0.12, 0.14, 0.18, 0.9)
+		if GameTooltip then
+			GameTooltip:Hide()
+		end
+	end)
+	frame.sidebarToggleBtn = sidebarToggleBtn
+
 	local icon = header:CreateTexture(nil, "ARTWORK")
 	icon:SetSize(18, 18)
-	icon:SetPoint("LEFT", header, "LEFT", 6, 0)
+	icon:SetPoint("LEFT", sidebarToggleBtn, "RIGHT", 5, 0)
 	icon:SetTexture("Interface\\Icons\\INV_Misc_Shell_03")
 	icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 	frame.icon = icon
@@ -200,6 +249,7 @@ function MainFrame:Create(addon)
 	worldBtn.labelText = worldText
 
 	self.addon = addon
+	self.sidebarCollapsed = false
 	self.worldDrawerOpen = false
 	self.worldGlowActive = false
 	self.worldGlowKeyword = nil
@@ -421,6 +471,42 @@ function MainFrame:SetWorldGlow(active, keyword, hitCount)
 		end
 	end
 	self:UpdateWorldButtonVisuals()
+end
+
+function MainFrame:SetSidebarCollapsed(collapsed)
+	self.sidebarCollapsed = collapsed and true or false
+	local frame = self.frame
+	if not frame then
+		return
+	end
+	if frame.sidebarToggleBtn and frame.sidebarToggleBtn.labelText then
+		frame.sidebarToggleBtn.labelText:SetText(self.sidebarCollapsed and ">" or "<")
+	end
+	if self.sidebarCollapsed then
+		if frame.sidebarContainer and frame.sidebarContainer.Hide then
+			frame.sidebarContainer:Hide()
+		end
+		if frame.divider and frame.divider.Hide then
+			frame.divider:Hide()
+		end
+		if frame.rightContainer and frame.body then
+			frame.rightContainer:ClearAllPoints()
+			frame.rightContainer:SetPoint("TOPLEFT", frame.body, "TOPLEFT", 2, 0)
+			frame.rightContainer:SetPoint("BOTTOMRIGHT", frame.body, "BOTTOMRIGHT", 0, 0)
+		end
+	else
+		if frame.sidebarContainer and frame.sidebarContainer.Show then
+			frame.sidebarContainer:Show()
+		end
+		if frame.divider and frame.divider.Show then
+			frame.divider:Show()
+		end
+		if frame.rightContainer and frame.divider and frame.body then
+			frame.rightContainer:ClearAllPoints()
+			frame.rightContainer:SetPoint("TOPLEFT", frame.divider, "TOPRIGHT", 4, 0)
+			frame.rightContainer:SetPoint("BOTTOMRIGHT", frame.body, "BOTTOMRIGHT", 0, 0)
+		end
+	end
 end
 
 function MainFrame:GetFrame()

@@ -15,7 +15,13 @@ function UtilityFrame:Create(addon)
 	frame:SetMovable(true)
 	frame:SetResizable(true)
 	frame:SetClampedToScreen(true)
-	frame:SetFrameStrata("MEDIUM")
+	frame:SetFrameStrata("BACKGROUND")
+	if frame.SetFrameLevel then
+		frame:SetFrameLevel(1)
+	end
+	if frame.SetToplevel then
+		frame:SetToplevel(false)
+	end
 	if frame.SetResizeBounds then
 		frame:SetResizeBounds(240, 140, 700, 500)
 	elseif frame.SetMinResize then
@@ -24,7 +30,7 @@ function UtilityFrame:Create(addon)
 	end
 
 	if ns.UI.ApplyClassicBackdrop then
-		ns.UI.ApplyClassicBackdrop(frame, 0.85)
+		ns.UI.ApplyClassicBackdrop(frame, 0.40, 0.52)
 	end
 
 	if addon and addon.RestoreFramePosition then
@@ -188,8 +194,52 @@ function UtilityFrame:Create(addon)
 
 	self.frame = frame
 	self.scrollFrame = scrollFrame
+	self.headerBg = headerBg
+	self.headerSep = headerSep
+	self.clearBtn = clearBtn
+	self.copyBtn = copyBtn
 	self.addon = addon
+
+	local initialAlpha = (addon and addon.GetUtilityAlpha and addon:GetUtilityAlpha()) or 0.40
+	self:ApplyAppearance(initialAlpha)
 	return frame
+end
+
+function UtilityFrame:ApplyAppearance(bgAlpha)
+	local raw = type(bgAlpha) == "number" and bgAlpha or 0.40
+	local a = math.max(0.0, math.min(1.0, raw))
+	local borderA = math.min(0.85, a + 0.12)
+	local headerA = math.min(0.85, a + 0.05)
+	local sepA = math.min(0.65, a + 0.05)
+	local btnBgA = math.min(0.85, a + 0.25)
+	local frameA = math.max(0.45, math.min(1.0, a + 0.45))
+
+	if self.frame then
+		if ns.UI.ApplyClassicBackdrop then
+			ns.UI.ApplyClassicBackdrop(self.frame, a, borderA)
+		end
+		if self.frame.SetAlpha then
+			self.frame:SetAlpha(frameA)
+		end
+	end
+	if self.headerBg and self.headerBg.SetColorTexture then
+		self.headerBg:SetColorTexture(0.08, 0.08, 0.11, headerA)
+	end
+	if self.headerSep and self.headerSep.SetColorTexture then
+		self.headerSep:SetColorTexture(0.65, 0.53, 0.25, sepA)
+	end
+	if self.clearBtn and self.clearBtn.SetBackdropColor then
+		self.clearBtn:SetBackdropColor(0.12, 0.12, 0.16, btnBgA)
+		if self.clearBtn.SetBackdropBorderColor then
+			self.clearBtn:SetBackdropBorderColor(0.65, 0.53, 0.25, borderA)
+		end
+	end
+	if self.copyBtn and self.copyBtn.SetBackdropColor then
+		self.copyBtn:SetBackdropColor(0.12, 0.12, 0.16, btnBgA)
+		if self.copyBtn.SetBackdropBorderColor then
+			self.copyBtn:SetBackdropBorderColor(0.65, 0.53, 0.25, borderA)
+		end
+	end
 end
 
 function UtilityFrame:AddMessage(text, r, g, b)

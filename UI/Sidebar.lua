@@ -6,15 +6,59 @@ local Sidebar = {}
 ns.UI.Sidebar = Sidebar
 
 local STATIC_CHANNELS = {
-	{ id = "HOME", prefix = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t", label = "Home" },
-	{ id = "GUILD", prefix = "#", label = "Guild" },
-	{ id = "PARTY_RAID", prefix = "#", label = "Party / Raid" },
-	{ id = "SAY_YELL", prefix = "#", label = "Say / Yell" },
+	{ id = "HOME", kind = "HOME", prefix = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t", label = "Home" },
+	{ id = "GUILD", kind = "STATIC", prefix = "#", label = "Guild" },
+	{ id = "PARTY_RAID", kind = "STATIC", prefix = "#", label = "Party / Raid" },
+	{ id = "SAY_YELL", kind = "STATIC", prefix = "#", label = "Say / Yell" },
 }
+
+local function createHeaderMiniButton(parent, label, width, onClick, tooltipTitle, tooltipBody)
+	local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+	btn:SetSize(width or 18, 16)
+	btn:SetBackdrop({
+		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		tile = true,
+		tileSize = 10,
+		edgeSize = 8,
+		insets = { left = 2, right = 2, top = 2, bottom = 2 },
+	})
+	btn:SetBackdropColor(0.12, 0.14, 0.18, 0.90)
+	btn:SetBackdropBorderColor(0.65, 0.55, 0.28, 0.85)
+
+	local text = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	text:SetPoint("CENTER", 0, 0)
+	text:SetText(label)
+	text:SetTextColor(0.95, 0.86, 0.55)
+	btn.labelText = text
+
+	btn:SetScript("OnClick", onClick)
+	btn:SetScript("OnEnter", function(b)
+		b:SetBackdropColor(0.20, 0.22, 0.28, 0.96)
+		if GameTooltip and tooltipTitle then
+			GameTooltip:SetOwner(b, "ANCHOR_TOP")
+			GameTooltip:AddLine(tooltipTitle, 1, 0.82, 0)
+			if tooltipBody then
+				GameTooltip:AddLine(tooltipBody, 0.75, 0.85, 0.95, true)
+			end
+			GameTooltip:Show()
+		end
+	end)
+	btn:SetScript("OnLeave", function(b)
+		b:SetBackdropColor(0.12, 0.14, 0.18, 0.90)
+		if GameTooltip then
+			GameTooltip:Hide()
+		end
+	end)
+	return btn
+end
 
 local function createRowButton(parent, onClick)
 	local row = CreateFrame("Button", nil, parent)
 	row:SetHeight(20)
+	if row.RegisterForClicks then
+		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	end
 
 	local bg = row:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
@@ -41,7 +85,9 @@ local function createRowButton(parent, onClick)
 	badge:Hide()
 	row.badge = badge
 
-	row:SetScript("OnClick", onClick)
+	if onClick then
+		row:SetScript("OnClick", onClick)
+	end
 	return row
 end
 
@@ -52,43 +98,112 @@ function Sidebar:Create(parent, addon)
 	self.unreadCounts = {}
 	self.activeDMs = {}
 	self.dmOrder = {}
-	self.staticRows = {}
+	self.channelRows = {}
 	self.dmRows = {}
+	self.scrollOffset = 0
 
 	local container = CreateFrame("Frame", nil, parent)
 	container:SetAllPoints()
 	self.container = container
 
-	local channelsHeader = container:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	channelsHeader:SetPoint("TOPLEFT", container, "TOPLEFT", 6, -4)
+	local channelsHeaderBar = CreateFrame("Button", nil, container)
+	channelsHeaderBar:SetHeight(20)
+	channelsHeaderBar:SetPoint("TOPLEFT", container, "TOPLEFT", 0, -2)
+	channelsHeaderBar:SetPoint("TOPRIGHT", container, "TOPRIGHT", 0, -2)
+	if channelsHeaderBar.RegisterForClicks then
+		channelsHeaderBar:RegisterForClicks("RightButtonUp")
+	end
+	channelsHeaderBar:SetScript("OnClick", function(btn, button)
+		if button == "RightButton" then
+			self:ShowChannelContextMenu(btn, { id = "HEADER", kind = "HEADER", label = "Channels" })
+		end
+	end)
+	self.channelsHeaderBar = channelsHeaderBar
+
+	local blizzChBtn = createHeaderMiniButton(
+		channelsHeaderBar,
+		"Ch",
+		22,
+		function()
+			if addon and addon.OpenBlizzardChannelsFrame then
+				addon:OpenBlizzardChannelsFrame()
+			end
+		end,
+		"Blizzard Channels",
+		"Open WoW's Channels window to create, join, leave, or configure private channels."
+	)
+	blizzChBtn:SetPoint("RIGHT", channelsHeaderBar, "RIGHT", -2, 0)
+	self.blizzChBtn = blizzChBtn
+
+	local addGroupBtn = createHeaderMiniButton(
+		channelsHeaderBar,
+		"+",
+		16,
+		function()
+			if addon and addon.OpenGroupPopup then
+				addon:OpenGroupPopup(nil)
+			end
+		end,
+		"New Channel Grouping",
+		"Combine private channels, Raid, Party, etc. into a custom channel tab."
+	)
+	addGroupBtn:SetPoint("RIGHT", blizzChBtn, "LEFT", -3, 0)
+	self.addGroupBtn = addGroupBtn
+
+	local channelsHeader = channelsHeaderBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	channelsHeader:SetPoint("LEFT", channelsHeaderBar, "LEFT", 6, 0)
+	channelsHeader:SetPoint("RIGHT", addGroupBtn, "LEFT", -4, 0)
+	channelsHeader:SetJustifyH("LEFT")
 	channelsHeader:SetText("CHANNELS")
 	channelsHeader:SetTextColor(0.78, 0.65, 0.32)
+	self.channelsHeader = channelsHeader
 
-	local anchorTop = channelsHeader
-	for _, def in ipairs(STATIC_CHANNELS) do
-		local row = createRowButton(container, function()
-			if addon and addon.SelectChannel then
-				addon:SelectChannel(def.id)
-			end
-		end)
-		row:SetPoint("TOPLEFT", anchorTop, "BOTTOMLEFT", anchorTop == channelsHeader and -6 or 0, anchorTop == channelsHeader and -4 or -2)
-		row:SetPoint("RIGHT", container, "RIGHT", 0, 0)
-		row.channelId = def.id
-		row.baseText = def.prefix .. " " .. def.label
-		row.label:SetText(row.baseText)
-		self.staticRows[def.id] = row
-		anchorTop = row
-	end
+	local scrollFrame = CreateFrame("ScrollFrame", "OysterChattingSidebarScrollFrame", container)
+	scrollFrame:SetPoint("TOPLEFT", channelsHeaderBar, "BOTTOMLEFT", 0, -2)
+	scrollFrame:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+	scrollFrame:EnableMouseWheel(true)
+	self.scrollFrame = scrollFrame
 
-	local dmHeader = container:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	dmHeader:SetPoint("TOPLEFT", anchorTop, "BOTTOMLEFT", 6, -12)
+	local scrollChild = CreateFrame("Frame", nil, scrollFrame)
+	scrollChild:SetSize(148, 220)
+	scrollFrame:SetScrollChild(scrollChild)
+	self.scrollChild = scrollChild
+
+	scrollFrame:SetScript("OnSizeChanged", function(sf, w)
+		if self.scrollChild and w and w > 10 then
+			self.scrollChild:SetWidth(w)
+		end
+	end)
+
+	scrollFrame:SetScript("OnMouseWheel", function(sf, delta)
+		local range = (sf.GetVerticalScrollRange and sf:GetVerticalScrollRange()) or 0
+		if range <= 0 then
+			return
+		end
+		local step = 20
+		local current = (sf.GetVerticalScroll and sf:GetVerticalScroll()) or self.scrollOffset or 0
+		local nextVal = current - (delta > 0 and step or -step)
+		if nextVal < 0 then
+			nextVal = 0
+		elseif nextVal > range then
+			nextVal = range
+		end
+		self.scrollOffset = nextVal
+		if sf.SetVerticalScroll then
+			sf:SetVerticalScroll(nextVal)
+		end
+	end)
+
+	local dmHeader = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	dmHeader:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 6, -4)
 	dmHeader:SetText("DIRECT MESSAGES")
 	dmHeader:SetTextColor(0.78, 0.65, 0.32)
 	self.dmHeader = dmHeader
 
-	local dmListHolder = CreateFrame("Frame", nil, container)
+	local dmListHolder = CreateFrame("Frame", nil, scrollChild)
 	dmListHolder:SetPoint("TOPLEFT", dmHeader, "BOTTOMLEFT", -6, -4)
-	dmListHolder:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+	dmListHolder:SetPoint("RIGHT", scrollChild, "RIGHT", 0, 0)
+	dmListHolder:SetHeight(20)
 	self.dmListHolder = dmListHolder
 
 	if C_Timer and C_Timer.NewTicker then
@@ -203,14 +318,32 @@ function Sidebar:PruneExpiredDMs(now)
 	end
 end
 
+function Sidebar:AcquireChannelRow(index)
+	local row = self.channelRows[index]
+	if row then
+		return row
+	end
+	row = createRowButton(self.scrollChild, function(btn, button)
+		if button == "RightButton" then
+			self:ShowChannelContextMenu(btn, btn.channelDef)
+		elseif btn.channelId and self.addon and self.addon.SelectChannel then
+			self:HideContextMenu()
+			self.addon:SelectChannel(btn.channelId)
+		end
+	end)
+	self.channelRows[index] = row
+	return row
+end
+
 function Sidebar:AcquireDMRow(index)
 	local row = self.dmRows[index]
 	if row then
 		return row
 	end
 
-	row = createRowButton(self.dmListHolder, function(btn)
-		if btn.channelId and self.addon and self.addon.SelectChannel then
+	row = createRowButton(self.dmListHolder, function(btn, button)
+		if button == "LeftButton" and btn.channelId and self.addon and self.addon.SelectChannel then
+			self:HideContextMenu()
 			self.addon:SelectChannel(btn.channelId)
 		end
 	end)
@@ -267,28 +400,268 @@ function Sidebar:AcquireDMRow(index)
 	return row
 end
 
+function Sidebar:EnsureContextMenu()
+	if self.contextMenu then
+		return self.contextMenu
+	end
+
+	local catcher = CreateFrame("Button", "OysterChattingContextCatcher", UIParent)
+	catcher:SetAllPoints(UIParent)
+	if catcher.SetFrameStrata then
+		catcher:SetFrameStrata("DIALOG")
+	end
+	if catcher.SetFrameLevel then
+		catcher:SetFrameLevel(90)
+	end
+	catcher:EnableMouse(true)
+	if catcher.RegisterForClicks then
+		catcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	end
+	catcher:Hide()
+	catcher:SetScript("OnClick", function()
+		self:HideContextMenu()
+	end)
+	self.contextCatcher = catcher
+
+	local menu = CreateFrame("Frame", "OysterChattingContextMenu", UIParent, "BackdropTemplate")
+	menu:SetSize(224, 60)
+	if menu.SetFrameStrata then
+		menu:SetFrameStrata("DIALOG")
+	end
+	if menu.SetFrameLevel then
+		menu:SetFrameLevel(100)
+	end
+	if menu.SetClampedToScreen then
+		menu:SetClampedToScreen(true)
+	end
+	menu:EnableMouse(true)
+	if ns.UI and ns.UI.ApplyClassicBackdrop then
+		ns.UI.ApplyClassicBackdrop(menu, 0.96, 0.95)
+	end
+
+	if UISpecialFrames then
+		table.insert(UISpecialFrames, "OysterChattingContextMenu")
+	end
+
+	menu:SetScript("OnHide", function()
+		if self.contextCatcher then
+			self.contextCatcher:Hide()
+		end
+	end)
+
+	menu.rows = {}
+	menu.seps = {}
+	self.contextMenu = menu
+	return menu
+end
+
+function Sidebar:HideContextMenu()
+	if self.contextMenu and self.contextMenu.Hide then
+		self.contextMenu:Hide()
+	end
+	if self.contextCatcher and self.contextCatcher.Hide then
+		self.contextCatcher:Hide()
+	end
+end
+
+function Sidebar:ShowChannelContextMenu(anchorFrame, channelDef)
+	if not self.addon or not self.addon.BuildChannelContextMenuItems then
+		return
+	end
+	local items = self.addon:BuildChannelContextMenuItems(channelDef)
+	if type(items) ~= "table" or #items == 0 then
+		return
+	end
+
+	local menu = self:EnsureContextMenu()
+	for _, r in ipairs(menu.rows) do
+		r:Hide()
+	end
+	for _, s in ipairs(menu.seps) do
+		s:Hide()
+	end
+
+	local yOffset = -6
+	local rowIdx = 0
+	local sepIdx = 0
+	local maxWidth = 200
+
+	for _, item in ipairs(items) do
+		if item.isSeparator then
+			sepIdx = sepIdx + 1
+			local sep = menu.seps[sepIdx]
+			if not sep then
+				sep = menu:CreateTexture(nil, "ARTWORK")
+				sep:SetHeight(1)
+				sep:SetColorTexture(0.65, 0.53, 0.25, 0.55)
+				menu.seps[sepIdx] = sep
+			end
+			sep:ClearAllPoints()
+			sep:SetPoint("TOPLEFT", menu, "TOPLEFT", 8, yOffset - 3)
+			sep:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -8, yOffset - 3)
+			sep:Show()
+			yOffset = yOffset - 7
+		else
+			rowIdx = rowIdx + 1
+			local btn = menu.rows[rowIdx]
+			if not btn then
+				btn = CreateFrame("Button", nil, menu)
+				btn:SetHeight(18)
+
+				local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+				hl:SetAllPoints()
+				hl:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+				btn.hl = hl
+
+				local text = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+				text:SetPoint("LEFT", btn, "LEFT", 8, 0)
+				text:SetPoint("RIGHT", btn, "RIGHT", -8, 0)
+				text:SetJustifyH("LEFT")
+				if text.SetWordWrap then
+					text:SetWordWrap(false)
+				end
+				btn.text = text
+
+				btn:SetScript("OnClick", function(b)
+					if b.menuItem and not b.menuItem.isTitle and not b.menuItem.disabled and b.menuItem.onClick then
+						local fn = b.menuItem.onClick
+						self:HideContextMenu()
+						fn()
+					end
+				end)
+
+				menu.rows[rowIdx] = btn
+			end
+
+			btn.menuItem = item
+			local prefix = ""
+			if item.checked == true then
+				prefix = "[x] "
+			elseif item.checked == false then
+				prefix = "[ ] "
+			end
+			local fullText = prefix .. (item.text or "")
+			btn.text:SetText(fullText)
+
+			if item.isTitle then
+				btn.text:SetTextColor(1, 0.84, 0.35)
+				btn.hl:SetColorTexture(0, 0, 0, 0)
+			elseif item.disabled then
+				btn.text:SetTextColor(0.50, 0.50, 0.54)
+				btn.hl:SetColorTexture(0, 0, 0, 0)
+			else
+				btn.text:SetTextColor(0.92, 0.92, 0.96)
+				btn.hl:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+			end
+
+			local sw = (btn.text.GetStringWidth and btn.text:GetStringWidth()) or (#fullText * 6)
+			if sw + 24 > maxWidth then
+				maxWidth = math.min(320, sw + 24)
+			end
+
+			btn:ClearAllPoints()
+			btn:SetPoint("TOPLEFT", menu, "TOPLEFT", 6, yOffset)
+			btn:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -6, yOffset)
+			btn:Show()
+			yOffset = yOffset - 19
+		end
+	end
+
+	local totalHeight = math.abs(yOffset) + 6
+	menu:SetSize(maxWidth, totalHeight)
+	menu:ClearAllPoints()
+
+	if GetCursorPosition and UIParent and UIParent.GetEffectiveScale then
+		local cx, cy = GetCursorPosition()
+		local scale = UIParent:GetEffectiveScale() or 1
+		if scale == 0 then
+			scale = 1
+		end
+		menu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (cx / scale) + 4, (cy / scale) - 4)
+	elseif anchorFrame then
+		menu:SetPoint("TOPLEFT", anchorFrame, "TOPRIGHT", 2, 0)
+	else
+		menu:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	end
+
+	if self.contextCatcher then
+		self.contextCatcher:Show()
+	end
+	menu:Show()
+end
+
+local function formatChannelRowText(def)
+	if def.kind == "HOME" then
+		return (def.prefix or "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t") .. " " .. (def.label or "Home")
+	elseif def.kind == "GROUP" then
+		return "|cffd4af37+|r " .. (def.label or "Group")
+	elseif def.kind == "CUSTOM" then
+		local numPrefix = def.channelIndex and ("#" .. tostring(def.channelIndex) .. " ") or "# "
+		return numPrefix .. (def.label or def.id)
+	end
+	return (def.prefix or "#") .. " " .. (def.label or def.id)
+end
+
 function Sidebar:Refresh()
-	for _, def in ipairs(STATIC_CHANNELS) do
-		local row = self.staticRows[def.id]
-		if row then
-			local selected = (self.selectedId == def.id)
-			local unread = self.unreadCounts[def.id] or 0
-			if selected then
-				row.bg:SetColorTexture(0.78, 0.65, 0.32, 0.22)
-				row.label:SetTextColor(1, 0.90, 0.55)
-			elseif unread > 0 then
-				row.bg:SetColorTexture(0.25, 0.38, 0.55, 0.14)
-				row.label:SetTextColor(0.98, 0.98, 1)
-			else
-				row.bg:SetColorTexture(0, 0, 0, 0)
-				row.label:SetTextColor(0.78, 0.78, 0.82)
-			end
-			if unread > 0 then
-				row.badge:SetText("(" .. unread .. ")")
-				row.badge:Show()
-			else
-				row.badge:Hide()
-			end
+	local defs = (self.addon and self.addon.GetSidebarChannels and self.addon:GetSidebarChannels()) or STATIC_CHANNELS
+
+	local prevChannelRow = nil
+	local channelCount = 0
+	for _, def in ipairs(defs) do
+		channelCount = channelCount + 1
+		local row = self:AcquireChannelRow(channelCount)
+		row.channelId = def.id
+		row.channelDef = def
+		row.label:SetText(formatChannelRowText(def))
+
+		row:ClearAllPoints()
+		if prevChannelRow then
+			row:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 0, -2)
+		else
+			row:SetPoint("TOPLEFT", self.scrollChild, "TOPLEFT", 0, -2)
+		end
+		row:SetPoint("RIGHT", self.scrollChild, "RIGHT", 0, 0)
+
+		local selected = (self.selectedId == def.id)
+		local unread = self.unreadCounts[def.id] or 0
+		if selected then
+			row.bg:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+			row.label:SetTextColor(1, 0.90, 0.55)
+		elseif unread > 0 then
+			row.bg:SetColorTexture(0.25, 0.38, 0.55, 0.14)
+			row.label:SetTextColor(0.98, 0.98, 1)
+		elseif def.kind == "CUSTOM" then
+			row.bg:SetColorTexture(0, 0, 0, 0)
+			row.label:SetTextColor(0.92, 0.78, 0.78)
+		elseif def.kind == "GROUP" then
+			row.bg:SetColorTexture(0, 0, 0, 0)
+			row.label:SetTextColor(0.95, 0.88, 0.65)
+		else
+			row.bg:SetColorTexture(0, 0, 0, 0)
+			row.label:SetTextColor(0.78, 0.78, 0.82)
+		end
+
+		if unread > 0 then
+			row.badge:SetText("(" .. unread .. ")")
+			row.badge:Show()
+		else
+			row.badge:Hide()
+		end
+
+		row:Show()
+		prevChannelRow = row
+	end
+
+	for i = channelCount + 1, #self.channelRows do
+		self.channelRows[i]:Hide()
+	end
+
+	if self.dmHeader then
+		self.dmHeader:ClearAllPoints()
+		if prevChannelRow then
+			self.dmHeader:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 6, -10)
+		else
+			self.dmHeader:SetPoint("TOPLEFT", self.scrollChild, "TOPLEFT", 6, -4)
 		end
 	end
 
@@ -345,5 +718,25 @@ function Sidebar:Refresh()
 
 	for i = visibleCount + 1, #self.dmRows do
 		self.dmRows[i]:Hide()
+	end
+
+	if self.dmListHolder then
+		local dmHeight = (visibleCount > 0) and (visibleCount * 22 + 4) or 20
+		self.dmListHolder:SetHeight(dmHeight)
+	end
+
+	if self.scrollChild then
+		local channelsHeight = (channelCount > 0) and (channelCount * 22 + 4) or 4
+		local dmSectionHeight = 10 + 16 + ((visibleCount > 0) and (visibleCount * 22 + 8) or 20)
+		local totalHeight = math.max(120, channelsHeight + dmSectionHeight)
+		self.scrollChild:SetHeight(totalHeight)
+	end
+
+	if self.scrollFrame and self.scrollFrame.GetVerticalScrollRange and self.scrollFrame.SetVerticalScroll then
+		local range = self.scrollFrame:GetVerticalScrollRange() or 0
+		if (self.scrollOffset or 0) > range then
+			self.scrollOffset = range
+			self.scrollFrame:SetVerticalScroll(range)
+		end
 	end
 end

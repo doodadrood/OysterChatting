@@ -112,9 +112,16 @@ function InputBar:Create(parent, addon)
 			if string.sub(text, 1, 1) == "/" and addon.GetWhisperCandidates then
 				candidates = addon:GetWhisperCandidates()
 			end
+			local resolveChannelFn = nil
+			if addon.ResolveChannelNumber then
+				resolveChannelFn = function(num)
+					return addon:ResolveChannelNumber(num)
+				end
+			end
 			local parsed = addon.slashParser:Parse(text, {
 				lastReply = replyCtx,
 				candidates = candidates,
+				resolveChannel = resolveChannelFn,
 			})
 			if parsed then
 				if parsed.isReply and not parsed.target and not parsed.bnetID then
@@ -461,7 +468,20 @@ function InputBar:ApplyParsedTarget(parsed)
 			label = parsed.label or parsed.chatType,
 		}
 	end
+	if type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+		self.lastGroupTargets = self.lastGroupTargets or {}
+		self.lastGroupTargets[self.currentViewId] = {
+			chatType = self.target.chatType,
+			target = self.target.target,
+			bnetID = self.target.bnetID,
+			label = self.target.label,
+		}
+	end
 	self:UpdatePill()
+	if self.addon and self.addon.OnSlashTargetApplied then
+		self.addon:OnSlashTargetApplied(parsed)
+		self:UpdatePill()
+	end
 end
 
 function InputBar:SetTargetFromView(channelId, dmInfo)
@@ -489,6 +509,44 @@ function InputBar:SetTargetFromView(channelId, dmInfo)
 	elseif self.currentViewId == "SAY_YELL" then
 		self.target = { chatType = "SAY", label = "Say" }
 		self.lastSocialTarget = { chatType = "SAY", label = "Say" }
+	elseif string.sub(self.currentViewId, 1, 7) == "CUSTOM:" then
+		local info = self.addon and self.addon.GetCustomChannelInfo and self.addon:GetCustomChannelInfo(self.currentViewId) or nil
+		if info and type(info.index) == "number" and info.index > 0 then
+			self.target = {
+				chatType = "CHANNEL",
+				target = info.index,
+				label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+			}
+		else
+			local social = self.lastSocialTarget
+			self.target = {
+				chatType = social.chatType,
+				target = nil,
+				bnetID = nil,
+				label = social.label,
+			}
+		end
+	elseif string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+		self.lastGroupTargets = self.lastGroupTargets or {}
+		local remembered = self.lastGroupTargets[self.currentViewId]
+		if remembered then
+			self.target = {
+				chatType = remembered.chatType,
+				target = remembered.target,
+				bnetID = remembered.bnetID,
+				label = remembered.label,
+			}
+		elseif self.addon and self.addon.GetDefaultSendTargetForGroup then
+			local defTarget = self.addon:GetDefaultSendTargetForGroup(self.currentViewId)
+			if defTarget then
+				self.target = {
+					chatType = defTarget.chatType,
+					target = defTarget.target,
+					bnetID = defTarget.bnetID,
+					label = defTarget.label,
+				}
+			end
+		end
 	elseif string.sub(self.currentViewId, 1, 8) == "WHISPER:" then
 		local targetName = (dmInfo and dmInfo.displayName) or string.sub(self.currentViewId, 9)
 		self.target = {
@@ -521,13 +579,33 @@ function InputBar:UpdatePill()
 	end
 
 	local t = self.target
-	local prefix = (self.currentViewId == "HOME" and t.chatType ~= "WHISPER" and t.chatType ~= "BN_WHISPER")
-		and ("Home -> " .. (t.label or "Say"))
-		or (t.label or t.chatType or "Say")
+	local inWorldDrawer = self.addon and self.addon.worldDrawerOpen == true
+	local prefix
+	if inWorldDrawer or t.chatType == "WHISPER" or t.chatType == "BN_WHISPER" or t.chatType == "CHANNEL" then
+		prefix = t.label or t.chatType or "Say"
+	elseif self.currentViewId == "HOME" then
+		prefix = "Home -> " .. (t.label or "Say")
+	elseif type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+		local grp = self.addon and self.addon.GetCustomGroup and self.addon:GetCustomGroup(self.currentViewId) or nil
+		local grpName = (grp and grp.name) or "Group"
+		prefix = grpName .. " -> " .. (t.label or "Say")
+	else
+		prefix = t.label or t.chatType or "Say"
+	end
 	self.pillText:SetText("[" .. prefix .. "] >")
 
-	local c = TARGET_COLORS[t.chatType] or TARGET_COLORS.SAY
-	self.pillText:SetTextColor(c[1], c[2], c[3])
+	local r, g, b
+	if t.chatType == "CHANNEL" and type(t.target) == "number" and ChatTypeInfo then
+		local info = ChatTypeInfo["CHANNEL" .. tostring(t.target)]
+		if info and type(info.r) == "number" and type(info.g) == "number" and type(info.b) == "number" then
+			r, g, b = info.r, info.g, info.b
+		end
+	end
+	if not r then
+		local c = TARGET_COLORS[t.chatType] or TARGET_COLORS.SAY
+		r, g, b = c[1], c[2], c[3]
+	end
+	self.pillText:SetTextColor(r, g, b)
 	self.pill:SetWidth(math.max(36, self.pillText:GetStringWidth() or 70))
 end
 

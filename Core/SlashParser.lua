@@ -135,13 +135,41 @@ local function parseImpl(text, context, isSecretFn)
 
 	local numStr, afterNum = string_match(text, "^/(%d+)%s+(.*)$")
 	if numStr then
+		local num = tonumber(numStr)
+		local label = "Channel " .. numStr
+		local channelId = "WORLD"
+		local isWorldChannel = true
+		local channelName = nil
+
+		if type(context) == "table" and type(context.resolveChannel) == "function" then
+			local ok, resolved = pcall(context.resolveChannel, num)
+			if ok and type(resolved) == "table" and not checkSecret(isSecretFn, resolved) then
+				local shortName = resolved.shortName
+				if checkSecret(isSecretFn, shortName) or type(shortName) ~= "string" or shortName == "" then
+					shortName = resolved.name
+				end
+				if not checkSecret(isSecretFn, shortName) and type(shortName) == "string" and shortName ~= "" then
+					channelName = shortName
+					label = "Channel " .. numStr .. " (" .. shortName .. ")"
+				end
+				if not checkSecret(isSecretFn, resolved.channelId) and type(resolved.channelId) == "string" and resolved.channelId ~= "" then
+					channelId = resolved.channelId
+				end
+				if not checkSecret(isSecretFn, resolved.isWorld) and resolved.isWorld ~= nil then
+					isWorldChannel = (resolved.isWorld == true)
+				end
+			end
+		end
+
 		return {
 			command = "/" .. numStr,
 			chatType = "CHANNEL",
-			channelId = "WORLD",
-			target = tonumber(numStr),
+			channelId = channelId,
+			target = num,
 			bnetID = nil,
-			label = "Channel " .. numStr,
+			label = label,
+			channelName = channelName,
+			isWorldChannel = isWorldChannel,
 			remainder = afterNum,
 			isReply = false,
 		}

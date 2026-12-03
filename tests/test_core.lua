@@ -828,6 +828,7 @@ runTest("UI/Toast: enforces click-through during combat and handles secret paylo
 		function f:CreateFontString()
 			local fs = { text = "" }
 			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
 			function fs:SetJustifyH() end
 			function fs:SetJustifyV() end
 			function fs:SetWordWrap() end
@@ -1035,6 +1036,7 @@ runTest("UI/InputBar: redirects Enter and slash out of combat while preserving c
 		function b:CreateFontString()
 			local fs = { text = "" }
 			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
 			function fs:SetJustifyH() end
 			function fs:SetWordWrap() end
 			function fs:SetTextColor() end
@@ -1284,6 +1286,7 @@ runTest("UI/InputBar: whisper autocomplete dropdown cycles with Tab and commits 
 		function w:CreateFontString()
 			local fs = { text = "" }
 			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
 			function fs:SetJustifyH() end
 			function fs:SetWordWrap() end
 			function fs:SetTextColor() end
@@ -1448,6 +1451,8 @@ runTest("Init/MessagePane: click-to-whisper, click-to-channel, and SetItemRef ed
 		function w:SetFocus() self.focused = true end
 		function w:ClearFocus() self.focused = false end
 		function w:HasFocus() return self.focused end
+		function w:RegisterEvent() end
+		function w:RegisterForClicks() end
 		function w:SetScript(ev, fn) scripts[ev] = fn end
 		function w:GetScript(ev) return scripts[ev] end
 		function w:CreateTexture()
@@ -1465,6 +1470,7 @@ runTest("Init/MessagePane: click-to-whisper, click-to-channel, and SetItemRef ed
 		function w:CreateFontString()
 			local fs = { text = "" }
 			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
 			function fs:SetJustifyH() end
 			function fs:SetWordWrap() end
 			function fs:SetTextColor() end
@@ -1567,6 +1573,937 @@ runTest("Init/MessagePane: click-to-whisper, click-to-channel, and SetItemRef ed
 	_G.DEFAULT_CHAT_FRAME = savedDefaultChatFrame
 	_G.issecretvalue = savedIsSecret
 	_G.GetNormalizedRealmName = savedGetRealm
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- 7. v0.2.0 Tester Feedback Features
+--------------------------------------------------------------------------------
+runTest("DB Persistence: CopyDefaults and InitializeDB preserve modified or cleared keyword/mention lists", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedUnitName = _G.UnitName
+	local savedIsSecret = _G.issecretvalue
+	local savedDB = _G.OysterChattingDB
+
+	_G.CreateFrame = function()
+		return {
+			RegisterEvent = function() end,
+			SetScript = function() end,
+		}
+	end
+	_G.UIParent = {}
+	_G.UnitName = function() return "Pulleda Hammy" end
+	_G.issecretvalue = function() return false end
+	_G.OysterChattingDB = nil
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		local initChunk, initErr = loadfile("Init.lua")
+		assertNotNil(initChunk, initErr)
+		initChunk("OysterChatting", testNs)
+
+		-- 1. First run: loads default keywords + player mention
+		testNs:InitializeDB()
+		assertEqual(#testNs:GetKeywords(), 3, "initial default keyword count")
+		assertEqual(testNs:GetKeywords()[1], "strat")
+		assertEqual(#testNs:GetMentions(), 1, "initial default mention populated")
+
+		-- Verify DEFAULT_DB wasn't mutated
+		assertEqual(#testNs.DEFAULT_DB.profile.keywords, 3)
+		assertEqual(testNs.DEFAULT_DB.profile.keywords[2], "scholo")
+
+		-- 2. User sets fewer keywords (1 item) -> reload -> must NOT refill "scholo", "enchant"
+		testNs:SetKeywords({ "onyxia" })
+		testNs:InitializeDB()
+		local afterShort = testNs:GetKeywords()
+		assertEqual(#afterShort, 1, "single keyword preserved across reload")
+		assertEqual(afterShort[1], "onyxia")
+
+		-- 3. User clears keywords and mentions completely -> reload -> both stay empty
+		testNs:SetKeywords({})
+		testNs:SetMentions({})
+		testNs:InitializeDB()
+		assertEqual(#testNs:GetKeywords(), 0, "empty keywords preserved across reload")
+		assertEqual(#testNs:GetMentions(), 0, "empty mentions preserved across reload when mentionsInitialized=true")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.UnitName = savedUnitName
+	_G.issecretvalue = savedIsSecret
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Router: routes guild member login/logout notices to Guild while keeping non-guild system messages in Utility", function()
+	local r = Router.New({ playerRealm = "Forever" })
+	local guildRoster = {
+		["cabel senior"] = true,
+		["tankbro"] = true,
+	}
+	local isGuildFn = function(name)
+		return guildRoster[string.lower(name)] == true
+	end
+
+	-- Two-word WoW Forever online hyperlink
+	local onRes = r:Route("CHAT_MSG_SYSTEM", {
+		text = "|Hplayer:Cabel Senior-Forever|h[Cabel Senior]|h has come online.",
+		onlineFormat = "|Hplayer:%s|h[%s]|h has come online.",
+		offlineFormat = "%s has gone offline.",
+		isGuildMemberFn = isGuildFn,
+	})
+	assertNotNil(onRes)
+	assertEqual(onRes.kind, "SOCIAL")
+	assertEqual(onRes.channelId, "GUILD")
+	assertTrue(onRes.isGuildSystemNotice)
+	assertEqual(onRes.guildNoticeStatus, "ONLINE")
+	assertEqual(onRes.guildNoticePlayer, "Cabel Senior")
+	assertTrue(onRes.includeInHome)
+
+	-- Offline plain text
+	local offRes = r:Route("CHAT_MSG_SYSTEM", {
+		text = "Tankbro has gone offline.",
+		onlineFormat = "|Hplayer:%s|h[%s]|h has come online.",
+		offlineFormat = "%s has gone offline.",
+		isGuildMemberFn = isGuildFn,
+	})
+	assertNotNil(offRes)
+	assertEqual(offRes.kind, "SOCIAL")
+	assertEqual(offRes.channelId, "GUILD")
+	assertEqual(offRes.guildNoticeStatus, "OFFLINE")
+
+	-- Respects [G] Home mute
+	r:SetQuickStripExcluded("G", true)
+	local mutedOn = r:Route("CHAT_MSG_SYSTEM", {
+		text = "Tankbro has come online.",
+		isGuildMemberFn = isGuildFn,
+	})
+	assertEqual(mutedOn.channelId, "GUILD")
+	assertFalse(mutedOn.includeInHome, "muted guild excludes guild notice from Home")
+	r:SetQuickStripExcluded("G", false)
+
+	-- Non-guild friend & general system text stay in UTILITY
+	local friendOn = r:Route("CHAT_MSG_SYSTEM", {
+		text = "|Hplayer:Random Friend|h[Random Friend]|h has come online.",
+		isGuildMemberFn = isGuildFn,
+	})
+	assertEqual(friendOn.kind, "UTILITY")
+	assertEqual(friendOn.channelId, "UTILITY")
+
+	local restartMsg = r:Route("CHAT_MSG_SYSTEM", {
+		text = "Server shutdown in 15:00.",
+		isGuildMemberFn = isGuildFn,
+	})
+	assertEqual(restartMsg.kind, "UTILITY")
+
+	-- Secret CHAT_MSG_SYSTEM triggers zero string calls and stays in UTILITY
+	local secretStr = "__SECRET_SYSTEM__"
+	local secretProxy = makeSecretProxy("sys")
+	local origMatch = string.match
+	local matchCalls = 0
+	string.match = function(...)
+		matchCalls = matchCalls + 1
+		return origMatch(...)
+	end
+	local ok, err = pcall(function()
+		local spyNs = {}
+		local chunk, loadErr = loadfile("Core/Router.lua")
+		assertNotNil(chunk, loadErr)
+		local SpiedRouter = chunk("OysterChatting", spyNs)
+		local sr = SpiedRouter.New({
+			isSecretFn = function(v) return v == secretStr or v == secretProxy end,
+		})
+		matchCalls = 0
+		local s1 = sr:Route("CHAT_MSG_SYSTEM", { text = secretStr, isGuildMemberFn = isGuildFn })
+		local s2 = sr:Route("CHAT_MSG_SYSTEM", { text = secretProxy, isGuildMemberFn = isGuildFn })
+		assertEqual(s1.kind, "UTILITY")
+		assertEqual(s2.kind, "UTILITY")
+		assertEqual(matchCalls, 0, "zero string.match calls on secret system text")
+	end)
+	string.match = origMatch
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/UtilityFrame: uses BACKGROUND strata, level 1, low default alpha, and clamps ApplyAppearance", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedChatFont = _G.ChatFontNormal
+
+	local created = nil
+	local function makeUtilWidget()
+		local tex = {
+			color = nil,
+			SetAllPoints = function() end,
+			SetPoint = function() end,
+			SetHeight = function() end,
+			SetColorTexture = function(self, r, g, b, a) self.color = { r, g, b, a } end,
+		}
+		local w = {
+			strata = nil,
+			level = nil,
+			toplevel = nil,
+			alpha = nil,
+			backdropColor = nil,
+			backdropBorder = nil,
+		}
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata(s) self.strata = s end
+		function w:SetFrameLevel(l) self.level = l end
+		function w:SetToplevel(v) self.toplevel = v end
+		function w:SetResizeBounds() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:SetScript() end
+		function w:SetFontObject() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:SetBackdrop(b) self.backdrop = b end
+		function w:SetBackdropColor(r, g, b, a) self.backdropColor = { r, g, b, a } end
+		function w:SetBackdropBorderColor(r, g, b, a) self.backdropBorder = { r, g, b, a } end
+		function w:SetAlpha(a) self.alpha = a end
+		function w:CreateTexture() return { SetAllPoints = tex.SetAllPoints, SetPoint = tex.SetPoint, SetHeight = tex.SetHeight, SetColorTexture = tex.SetColorTexture } end
+		function w:CreateFontString()
+			return { SetPoint = function() end, SetText = function() end, SetTextColor = function() end }
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.ChatFontNormal = {}
+	_G.CreateFrame = function(_, name)
+		local obj = makeUtilWidget()
+		if name == "OysterChattingUtilityFrame" then
+			created = obj
+		end
+		return obj
+	end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		local mfChunk = loadfile("UI/MainFrame.lua")
+		mfChunk("OysterChatting", testNs)
+		local ufChunk = loadfile("UI/UtilityFrame.lua")
+		ufChunk("OysterChatting", testNs)
+
+		local f = testNs.UI.UtilityFrame:Create({ GetUtilityAlpha = function() return 0.40 end })
+		assertNotNil(created)
+		assertEqual(f.strata, "BACKGROUND")
+		assertEqual(f.level, 1)
+		assertFalse(f.toplevel)
+		assertEqual(f.backdropColor[4], 0.40, "default 0.40 backdrop alpha")
+
+		testNs.UI.UtilityFrame:ApplyAppearance(2.5)
+		assertEqual(f.backdropColor[4], 1.0, "clamps alpha > 1")
+		testNs.UI.UtilityFrame:ApplyAppearance(-0.5)
+		assertEqual(f.backdropColor[4], 0.0, "clamps alpha < 0")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.ChatFontNormal = savedChatFont
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Router: separates custom channels from World channels and respects Home toggles", function()
+	local r = Router.New({ autoIncludeCustomInHome = true })
+
+	-- Custom private channel
+	local cust = r:Route("CHAT_MSG_CHANNEL", { channelName = "5. WarlockRaiders" })
+	assertNotNil(cust)
+	assertEqual(cust.kind, "SOCIAL")
+	assertTrue(cust.isCustomChannel)
+	assertEqual(cust.channelId, "CUSTOM:warlockraiders")
+	assertEqual(cust.channelName, "WarlockRaiders")
+	assertTrue(cust.includeInHome, "custom channel auto-included in Home")
+
+	-- Appears in GetActiveHomeChannels
+	local active = r:GetActiveHomeChannels()
+	local foundCustom = false
+	for _, id in ipairs(active) do
+		if id == "CUSTOM:warlockraiders" then
+			foundCustom = true
+		end
+	end
+	assertTrue(foundCustom, "CUSTOM:warlockraiders in active Home channels")
+
+	-- Per-channel override false excludes it from Home while keeping individual channel
+	r:SetCustomChannelInHome("CUSTOM:warlockraiders", false)
+	local custMuted = r:Route("CHAT_MSG_CHANNEL", { channelName = "WarlockRaiders" })
+	assertFalse(custMuted.includeInHome)
+	assertEqual(custMuted.channelId, "CUSTOM:warlockraiders")
+
+	-- Global autoIncludeCustomInHome=false excludes new custom channels
+	local r2 = Router.New({ autoIncludeCustomInHome = false })
+	local cust2 = r2:Route("CHAT_MSG_CHANNEL", { channelName = "HealerChat" })
+	assertEqual(cust2.kind, "SOCIAL")
+	assertFalse(cust2.includeInHome)
+
+	-- World channels including LocalDefense stay in WORLD
+	local worldCases = {
+		"1. General - Duskwood",
+		"2. Trade - Stormwind City",
+		"4. Trade (Services) - City",
+		"LookingForGroup",
+		"LocalDefense - Stormwind City",
+	}
+	for _, chName in ipairs(worldCases) do
+		local wr = r:Route("CHAT_MSG_CHANNEL", { channelName = chName })
+		assertEqual(wr.kind, "WORLD", chName .. " stays WORLD")
+		assertEqual(wr.channelId, "WORLD", chName .. " channelId")
+	end
+end)
+
+runTest("SlashParser + InputBar + Init: resolves /2 and /5 channel names and auto-flips view", function()
+	local p = SlashParser.New()
+	local resolver = function(num)
+		if num == 2 then
+			return { index = 2, name = "Trade - City", shortName = "Trade", isWorld = true, channelId = "WORLD" }
+		elseif num == 5 then
+			return { index = 5, name = "WarlockRaiders", shortName = "WarlockRaiders", isWorld = false, channelId = "CUSTOM:warlockraiders" }
+		end
+		return nil
+	end
+
+	local p2 = p:Parse("/2 WTS Portal", { resolveChannel = resolver })
+	assertNotNil(p2)
+	assertEqual(p2.chatType, "CHANNEL")
+	assertEqual(p2.target, 2)
+	assertEqual(p2.label, "Channel 2 (Trade)")
+	assertTrue(p2.isWorldChannel)
+	assertEqual(p2.remainder, "WTS Portal")
+
+	local p5 = p:Parse("/5 summons ready", { resolveChannel = resolver })
+	assertNotNil(p5)
+	assertEqual(p5.chatType, "CHANNEL")
+	assertEqual(p5.target, 5)
+	assertEqual(p5.channelId, "CUSTOM:warlockraiders")
+	assertEqual(p5.label, "Channel 5 (WarlockRaiders)")
+	assertFalse(p5.isWorldChannel)
+
+	-- End-to-end with InputBar + Init view flipping and pill text
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedChatFont = _G.ChatFontNormal
+	local savedIsSecret = _G.issecretvalue
+	local savedGetChanList = _G.GetChannelList
+	local savedGetChanName = _G.GetChannelName
+	local savedDB = _G.OysterChattingDB
+
+	local function makeUIWidget()
+		local scripts = {}
+		local w = { text = "", cursor = 0, focused = false }
+		function w:SetAllPoints() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetHeight() end
+		function w:SetWidth() end
+		function w:SetSize() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFrameStrata() end
+		function w:SetClampedToScreen() end
+		function w:SetFontObject() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:Clear() end
+		function w:AddMessage() end
+		function w:Show() end
+		function w:Hide() end
+		function w:IsShown() return true end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetCursorPosition(pos) self.cursor = pos end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:RegisterEvent() end
+		function w:RegisterForClicks() end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return { SetAllPoints = function() end, SetColorTexture = function() end, SetSize = function() end, SetPoint = function() end, SetTexture = function() end, SetTexCoord = function() end, SetDesaturated = function() end, SetVertexColor = function() end }
+		end
+		function w:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 90 end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.ChatFontNormal = {}
+	_G.issecretvalue = function() return false end
+	_G.OysterChattingDB = nil
+	_G.GetChannelList = function()
+		return 2, "Trade - City", false, 5, "WarlockRaiders", false
+	end
+	_G.GetChannelName = function(n)
+		if n == 2 then return 2, "Trade - City" end
+		if n == 5 then return 5, "WarlockRaiders" end
+		return 0, nil
+	end
+	_G.CreateFrame = function() return makeUIWidget() end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
+		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.messagePane = testNs.UI.MessagePane:Create(makeUIWidget(), testNs)
+		testNs.inputBar = testNs.UI.InputBar:Create(makeUIWidget(), testNs)
+		testNs:RefreshJoinedChannels()
+		testNs.selectedView = "HOME"
+		testNs.worldDrawerOpen = false
+
+		-- Type "/2 "
+		testNs.inputBar.editBox:SetText("/2 ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertTrue(testNs.worldDrawerOpen, "typing /2 opens World / Trade drawer")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Channel 2 (Trade)] >")
+
+		-- Type "/5 " -> closes World drawer and selects WarlockRaiders custom channel
+		testNs.inputBar.editBox:SetText("/5 ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertFalse(testNs.worldDrawerOpen, "typing /5 closes World / Trade drawer")
+		assertEqual(testNs.selectedView, "CUSTOM:warlockraiders")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Channel 5 (WarlockRaiders)] >")
+
+		-- Type "/2 " then "/g " -> closes World drawer back to social chat
+		testNs.inputBar.editBox:SetText("/2 ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertTrue(testNs.worldDrawerOpen)
+		testNs.inputBar.editBox:SetText("/g ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertFalse(testNs.worldDrawerOpen, "typing /g closes World drawer")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Guild] >")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.ChatFontNormal = savedChatFont
+	_G.issecretvalue = savedIsSecret
+	_G.GetChannelList = savedGetChanList
+	_G.GetChannelName = savedGetChanName
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Init + MainFrame: custom groupings, hidden channels, right-click menu, Blizzard Channels, and collapsible sidebar", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedGetChanList = _G.GetChannelList
+	local savedToggleChannelFrame = _G.ToggleChannelFrame
+	local savedDB = _G.OysterChattingDB
+
+	local toggleChannelCalls = 0
+	local inCombat = false
+
+	local function makeCollapsibleWidget(name)
+		local w = { name = name, shown = true, anchors = {} }
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:ClearAllPoints() self.anchors = {} end
+		function w:SetPoint(...) table.insert(self.anchors, { ... }) end
+		function w:EnableMouse() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:RegisterEvent() end
+		function w:SetScript() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(self) self.shown = true end,
+				Hide = function(self) self.shown = false end,
+				IsShown = function(self) return self.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetColorTexture = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function() return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end } end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.OysterChattingDB = nil
+	_G.GetChannelList = function()
+		return 5, "WarlockRaiders", false
+	end
+	_G.ToggleChannelFrame = function()
+		toggleChannelCalls = toggleChannelCalls + 1
+	end
+	_G.CreateFrame = function(_, name)
+		return makeCollapsibleWidget(name)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			UI = {},
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs:RefreshJoinedChannels()
+
+		-- 1. Create Custom Channel Grouping "Raids"
+		local grp = testNs:SaveCustomGroup(nil, "Raids", {
+			RAID = true,
+			PARTY = true,
+			["CUSTOM:warlockraiders"] = true,
+		})
+		assertNotNil(grp)
+		assertEqual(grp.name, "Raids")
+
+		-- Seed history across member channels + non-member channel
+		testNs.history:Add("PARTY", { ts = 10, author = "Healer", text = "p1", event = "CHAT_MSG_PARTY" })
+		testNs.history:Add("CUSTOM:warlockraiders", { ts = 20, author = "Lock", text = "banish moon", event = "CHAT_MSG_CHANNEL" })
+		testNs.history:Add("RAID", { ts = 30, author = "RL", text = "pulling", event = "CHAT_MSG_RAID" })
+		testNs.history:Add("GUILD", { ts = 25, author = "G1", text = "not in raids group", event = "CHAT_MSG_GUILD" })
+
+		testNs.selectedView = grp.id
+		local entries, title = testNs:GetCurrentViewEntries()
+		assertEqual(#entries, 3, "Raids group merges only member channels")
+		assertEqual(entries[1].text, "p1")
+		assertEqual(entries[2].text, "banish moon")
+		assertEqual(entries[3].text, "pulling")
+		assertTrue(string.find(title, "+ Raids", 1, true) ~= nil)
+
+		assertTrue(testNs:IsViewShowingRoute(grp.id, { channelId = "RAID" }))
+		assertTrue(testNs:IsViewShowingRoute(grp.id, { channelId = "CUSTOM:warlockraiders" }))
+		assertFalse(testNs:IsViewShowingRoute(grp.id, { channelId = "GUILD" }))
+
+		-- 2. Hide / Unhide channels in sidebar (cannot hide HOME)
+		assertFalse(testNs:SetChannelHidden("HOME", true), "HOME cannot be hidden")
+		assertTrue(testNs:SetChannelHidden("SAY_YELL", true))
+		local sidebarList = testNs:GetSidebarChannels()
+		local hasSayYell, hasRaids, hasWarlock = false, false, false
+		for _, item in ipairs(sidebarList) do
+			if item.id == "SAY_YELL" then hasSayYell = true end
+			if item.id == grp.id then hasRaids = true end
+			if item.id == "CUSTOM:warlockraiders" then hasWarlock = true end
+		end
+		assertFalse(hasSayYell, "SAY_YELL hidden from sidebar")
+		assertTrue(hasRaids, "Raids group shown in sidebar")
+		assertTrue(hasWarlock, "WarlockRaiders shown in sidebar")
+
+		-- 3. Right-click context menu items for Custom channel & Group
+		local custMenu = testNs:BuildChannelContextMenuItems({ id = "CUSTOM:warlockraiders", kind = "CUSTOM", label = "WarlockRaiders", channelIndex = 5 })
+		local foundHomeToggle, foundShowHidden = false, false
+		for _, m in ipairs(custMenu) do
+			if m.text == "Show in Home Feed" then foundHomeToggle = true end
+			if m.text and string.find(m.text, "Show Hidden:", 1, true) then foundShowHidden = true end
+		end
+		assertTrue(foundHomeToggle)
+		assertTrue(foundShowHidden)
+
+		testNs:UnhideAllChannels()
+		assertEqual(#testNs:GetHiddenChannels(), 0)
+
+		-- 4. Blizzard Channels button opens ToggleChannelFrame out of combat & blocks in combat
+		inCombat = true
+		assertFalse(testNs:OpenBlizzardChannelsFrame())
+		assertEqual(toggleChannelCalls, 0)
+		inCombat = false
+		assertTrue(testNs:OpenBlizzardChannelsFrame())
+		assertEqual(toggleChannelCalls, 1)
+
+		-- 5. Collapsible sidebar hides sidebar + divider, re-anchors rightContainer, persists DB
+		assertTrue(testNs:ToggleSidebarCollapsed())
+		assertTrue(testNs:IsSidebarCollapsed())
+		assertFalse(testNs.mainFrame.sidebarContainer:IsShown())
+		assertFalse(testNs.mainFrame.divider:IsShown())
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), ">")
+		assertEqual(testNs.mainFrame.rightContainer.anchors[1][2], testNs.mainFrame.body)
+
+		assertFalse(testNs:ToggleSidebarCollapsed())
+		assertFalse(testNs:IsSidebarCollapsed())
+		assertTrue(testNs.mainFrame.sidebarContainer:IsShown())
+		assertTrue(testNs.mainFrame.divider:IsShown())
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), "<")
+		assertEqual(testNs.mainFrame.rightContainer.anchors[1][2], testNs.mainFrame.divider)
+
+		-- 6. FormatEntry formats GUILD_NOTICE and custom channels with clickable tags
+		local fmtNotice = testNs.FormatEntry({
+			ts = 0,
+			author = nil,
+			text = "Cabel Senior has come online.",
+			event = "CHAT_MSG_SYSTEM",
+			sourceChannel = "GUILD_NOTICE",
+		})
+		assertTrue(string.find(fmtNotice, "|Hoysterchan:GUILD::Guild|h[G]|h Cabel Senior has come online.", 1, true) ~= nil, "guild notice format")
+
+		local fmtCustom = testNs.FormatEntry({
+			ts = 0,
+			author = "Lock",
+			text = "banish skull",
+			event = "CHAT_MSG_CHANNEL",
+			channelName = "WarlockRaiders",
+			channelIndex = 5,
+		})
+		assertTrue(string.find(fmtCustom, "|Hoysterchan:CHANNEL:5:WarlockRaiders|h[WarlockRaiders]|h", 1, true) ~= nil, "custom channel tag format")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.GetChannelList = savedGetChanList
+	_G.ToggleChannelFrame = savedToggleChannelFrame
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, GroupPopup, and slash commands", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedGetChanList = _G.GetChannelList
+	local savedToggleChannelFrame = _G.ToggleChannelFrame
+	local savedChatFont = _G.ChatFontNormal
+	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
+	local savedSlashCmdList = _G.SlashCmdList
+	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
+	local savedDB = _G.OysterChattingDB
+
+	local toggleChannelCalls = 0
+	local function makeSidebarConfigWidget(wType, name)
+		local scripts = {}
+		local w = {
+			wType = wType,
+			name = name,
+			shown = true,
+			checked = false,
+			text = "",
+		}
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetResizeBounds() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:RegisterEvent() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetTextInsets() end
+		function w:SetFocus() end
+		function w:ClearFocus() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetChecked(v) self.checked = v and true or false end
+		function w:GetChecked() return self.checked end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(self) self.shown = true end,
+				Hide = function(self) self.shown = false end,
+				IsShown = function(self) return self.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function() return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end } end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.DEFAULT_CHAT_FRAME = { AddMessage = function() end }
+	_G.SlashCmdList = {}
+	_G.SLASH_OYSTERCHATTING1 = nil
+	_G.OysterChattingDB = nil
+	_G.GetChannelList = function()
+		return 5, "WarlockRaiders", false
+	end
+	_G.ToggleChannelFrame = function()
+		toggleChannelCalls = toggleChannelCalls + 1
+	end
+	_G.CreateFrame = function(t, n)
+		return makeSidebarConfigWidget(t, n)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			UI = {},
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
+		loadfile("Config.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(makeSidebarConfigWidget("Frame", "SB"), testNs)
+		testNs.Config:RegisterSlashCommands(testNs)
+		testNs:RefreshJoinedChannels()
+
+		-- Click Blizzard Channels button and '+' Add Grouping button in sidebar
+		testNs.sidebar.blizzChBtn:GetScript("OnClick")(testNs.sidebar.blizzChBtn, "LeftButton")
+		assertEqual(toggleChannelCalls, 1, "sidebar Ch button opens Blizzard Channels")
+
+		testNs.sidebar.addGroupBtn:GetScript("OnClick")(testNs.sidebar.addGroupBtn, "LeftButton")
+		assertNotNil(testNs.Config.groupPopup, "groupPopup created")
+		assertTrue(testNs.Config.groupPopup:IsShown())
+
+		-- GroupPopup validation: empty name rejected
+		testNs.Config.groupPopup.nameBox:SetText("   ")
+		testNs.Config.groupPopup.saveBtn:GetScript("OnClick")(testNs.Config.groupPopup.saveBtn)
+		assertTrue(testNs.Config.groupPopup:IsShown(), "empty name keeps popup open with error")
+		assertTrue(testNs.Config.groupPopup.errText:GetText() ~= "")
+
+		-- Enter valid name + check Raid & WarlockRaiders -> Save closes popup and creates group
+		testNs.Config.groupPopup.nameBox:SetText("Raids")
+		for _, cb in ipairs(testNs.Config.groupPopup.channelCheckPool) do
+			if cb:IsShown() and (cb.channelKey == "RAID" or cb.channelKey == "CUSTOM:warlockraiders") then
+				cb:SetChecked(true)
+			end
+		end
+		testNs.Config.groupPopup.saveBtn:GetScript("OnClick")(testNs.Config.groupPopup.saveBtn)
+		assertFalse(testNs.Config.groupPopup:IsShown(), "valid save closes popup")
+		assertEqual(#testNs:GetCustomGroups(), 1)
+		assertEqual(testNs:GetCustomGroups()[1].name, "Raids")
+
+		-- Right-clicking a sidebar row opens the Classic context menu populated with items
+		local warlockRow = nil
+		for _, row in ipairs(testNs.sidebar.channelRows) do
+			if row:IsShown() and row.channelId == "CUSTOM:warlockraiders" then
+				warlockRow = row
+				break
+			end
+		end
+		assertNotNil(warlockRow, "custom channel row rendered in sidebar")
+		warlockRow:GetScript("OnClick")(warlockRow, "RightButton")
+		assertNotNil(testNs.sidebar.contextMenu, "context menu created")
+		assertTrue(testNs.sidebar.contextMenu:IsShown(), "context menu opens on right click")
+
+		-- Slash commands /oyster utilityalpha and /oyster sidebar work
+		testNs.Config:HandleSlashCommand("utilityalpha 55")
+		assertEqual(math.floor(testNs:GetUtilityAlpha() * 100 + 0.5), 55)
+		testNs.Config:HandleSlashCommand("sidebar")
+		assertTrue(testNs:IsSidebarCollapsed())
+		testNs.Config:HandleSlashCommand("channels")
+		assertEqual(toggleChannelCalls, 2)
+
+		-- Friendly Show Hidden labels for PARTY_RAID and custom GROUP:*
+		local createdGroupId = testNs:GetCustomGroups()[1].id
+		testNs:SetChannelHidden("PARTY_RAID", true)
+		testNs:SetChannelHidden(createdGroupId, true)
+		local homeMenu = testNs:BuildChannelContextMenuItems({ id = "HOME", kind = "HOME", label = "Home" })
+		local sawPartyHidden, sawRaidsHidden, sawAutoCustom = false, false, false
+		for _, item in ipairs(homeMenu) do
+			if item.text == "Show Hidden: Party / Raid" then sawPartyHidden = true end
+			if item.text == "Show Hidden: Raids" then sawRaidsHidden = true end
+			if item.text == "Auto-Include Custom Channels" then sawAutoCustom = true end
+		end
+		assertTrue(sawAutoCustom, "HOME menu includes Auto-Include Custom Channels toggle")
+		assertTrue(sawPartyHidden, "friendly label Show Hidden: Party / Raid")
+		assertTrue(sawRaidsHidden, "friendly label Show Hidden: Raids")
+		testNs:UnhideAllChannels()
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.GetChannelList = savedGetChanList
+	_G.ToggleChannelFrame = savedToggleChannelFrame
+	_G.ChatFontNormal = savedChatFont
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
+	_G.SlashCmdList = savedSlashCmdList
+	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
+	_G.OysterChattingDB = savedDB
 
 	if not ok then
 		error(err, 2)

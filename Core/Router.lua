@@ -58,6 +58,8 @@ local tostring = tostring
 local string_sub = string.sub
 local string_lower = string.lower
 local string_find = string.find
+local string_match = string.match
+local string_gsub = string.gsub
 local table_insert = table.insert
 
 local function checkSecret(isSecretFn, val)
@@ -96,6 +98,22 @@ local function copyBoolMap(src, defaults)
 	return out
 end
 
+local function trim(str)
+	return string_match(str, "^%s*(.-)%s*$") or ""
+end
+
+local function copyTriStateMap(src)
+	local out = {}
+	if type(src) == "table" then
+		for k, v in pairs(src) do
+			if type(k) == "string" and (v == true or v == false) then
+				out[k] = v
+			end
+		end
+	end
+	return out
+end
+
 local function normalizeAuthorName(name, playerRealm)
 	if type(name) ~= "string" or name == "" then
 		return nil
@@ -109,22 +127,222 @@ local function normalizeAuthorName(name, playerRealm)
 	return name
 end
 
-local function classifyWorldChannel(channelName)
-	if type(channelName) ~= "string" or channelName == "" then
-		return "CHANNEL"
+local function formatStringToPattern(fmt)
+	if type(fmt) ~= "string" or fmt == "" then
+		return nil
 	end
-	local lower = string_lower(channelName)
+	local escaped = string_gsub(fmt, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+	escaped = string_gsub(escaped, "%%%%%d+%%%$s", "(.-)")
+	escaped = string_gsub(escaped, "%%%%s", "(.-)")
+	return "^" .. escaped .. "$"
+end
+
+local function cleanExtractedPlayer(raw, playerRealm)
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local linkBracket = string_match(raw, "|Hplayer:[^|]*|h%[(.-)%]|h")
+	local val = linkBracket or raw
+	local beforeColon = string_match(val, "^([^:]+)")
+	if beforeColon then
+		val = beforeColon
+	end
+	val = string_gsub(val, "^%[", "")
+	val = string_gsub(val, "%]$", "")
+	val = trim(val)
+	if val == "" then
+		return nil
+	end
+	return normalizeAuthorName(val, playerRealm)
+end
+
+local WORLD_OTHER_CHANNELS = {
+	["localdefense"] = true,
+	["worlddefense"] = true,
+	["guildrecruitment"] = true,
+	["newcomer chat"] = true,
+}
+
+--- Strip leading WoW channel numbers (e.g. "5. WarlockRaiders" -> "WarlockRaiders") and trim.
+function Router.NormalizeCustomChannelName(rawName, isSecretFn)
+	if checkSecret(isSecretFn, rawName) or type(rawName) ~= "string" then
+		return nil
+	end
+	local clean = string_gsub(rawName, "^%d+%.%s*", "")
+	clean = trim(clean)
+	if clean == "" then
+		return nil
+	end
+	return clean
+end
+
+--- Build the canonical sidebar/history key for a custom channel ("CUSTOM:<lowercase>").
+function Router.MakeCustomChannelId(rawName, isSecretFn)
+	local clean = Router.NormalizeCustomChannelName(rawName, isSecretFn)
+	if not clean then
+		return nil
+	end
+	return "CUSTOM:" .. string_lower(clean)
+end
+
+--- Classify a raw WoW channel name as World/Trade vs Custom/Private.
+function Router.ClassifyChannel(rawName, isSecretFn)
+	if checkSecret(isSecretFn, rawName) or type(rawName) ~= "string" then
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "CHANNEL",
+			shortName = nil,
+			cleanName = nil,
+			channelId = "WORLD",
+		}
+	end
+	local cleanName = Router.NormalizeCustomChannelName(rawName, isSecretFn)
+	if not cleanName then
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "CHANNEL",
+			shortName = nil,
+			cleanName = nil,
+			channelId = "WORLD",
+		}
+	end
+
+	local lower = string_lower(cleanName)
+	local base = trim(string_match(lower, "^(.-)%s+%-%s+") or lower)
+
 	-- Check Services before Trade because Retail/Forever names it "Trade (Services) - City"
 	if string_find(lower, "services", 1, true) then
-		return "SERVICES"
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "SERVICES",
+			shortName = "Services",
+			cleanName = cleanName,
+			channelId = "WORLD",
+		}
 	elseif string_find(lower, "trade", 1, true) then
-		return "TRADE"
-	elseif string_find(lower, "lookingforgroup", 1, true) or string_find(lower, "lfg", 1, true) then
-		return "LFG"
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "TRADE",
+			shortName = "Trade",
+			cleanName = cleanName,
+			channelId = "WORLD",
+		}
+	elseif string_find(lower, "lookingforgroup", 1, true) or base == "lfg" or string_find(lower, "lfg", 1, true) then
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "LFG",
+			shortName = "LFG",
+			cleanName = cleanName,
+			channelId = "WORLD",
+		}
 	elseif string_find(lower, "general", 1, true) then
-		return "GENERAL"
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "GENERAL",
+			shortName = "General",
+			cleanName = cleanName,
+			channelId = "WORLD",
+		}
+	elseif WORLD_OTHER_CHANNELS[base] or string_find(lower, "localdefense", 1, true)
+		or string_find(lower, "worlddefense", 1, true)
+		or string_find(lower, "guildrecruitment", 1, true)
+		or string_find(lower, "newcomer chat", 1, true)
+	then
+		local short = trim(string_match(cleanName, "^(.-)%s+%-%s+") or cleanName)
+		return {
+			isWorld = true,
+			isCustom = false,
+			worldCategory = "WORLD_OTHER",
+			shortName = short ~= "" and short or cleanName,
+			cleanName = cleanName,
+			channelId = "WORLD",
+		}
 	end
-	return "CHANNEL"
+
+	return {
+		isWorld = false,
+		isCustom = true,
+		worldCategory = nil,
+		shortName = cleanName,
+		cleanName = cleanName,
+		channelId = "CUSTOM:" .. lower,
+	}
+end
+
+--- Extract player name and ONLINE/OFFLINE status from a CHAT_MSG_SYSTEM string (secret-safe).
+function Router.ExtractOnlineOfflinePlayer(text, onlineFormat, offlineFormat, playerRealm, isSecretFn)
+	if checkSecret(isSecretFn, text) or type(text) ~= "string" or text == "" then
+		return nil, nil
+	end
+
+	local onlineFmt = (not checkSecret(isSecretFn, onlineFormat) and type(onlineFormat) == "string") and onlineFormat
+		or (_G and not checkSecret(isSecretFn, _G.ERR_FRIEND_ONLINE_SS) and _G.ERR_FRIEND_ONLINE_SS)
+	local offlineFmt = (not checkSecret(isSecretFn, offlineFormat) and type(offlineFormat) == "string") and offlineFormat
+		or (_G and not checkSecret(isSecretFn, _G.ERR_FRIEND_OFFLINE_S) and _G.ERR_FRIEND_OFFLINE_S)
+
+	local patOnline = formatStringToPattern(onlineFmt)
+	if patOnline then
+		local c1, c2 = string_match(text, patOnline)
+		if c1 then
+			local picked = (c2 and c2 ~= "") and c2 or c1
+			local name = cleanExtractedPlayer(picked, playerRealm)
+			if name then
+				return name, "ONLINE"
+			end
+		end
+	end
+
+	local l1, l2 = string_match(text, "^|Hplayer:([^|:]+)[^|]*|h%[([^%]]+)%]|h has come online%.?$")
+	if l1 or l2 then
+		local name = cleanExtractedPlayer((l2 and l2 ~= "") and l2 or l1, playerRealm)
+		if name then
+			return name, "ONLINE"
+		end
+	end
+
+	local rawOnline = string_match(text, "^(.+) has come online%.?$")
+	if rawOnline then
+		local name = cleanExtractedPlayer(rawOnline, playerRealm)
+		if name then
+			return name, "ONLINE"
+		end
+	end
+
+	local patOffline = formatStringToPattern(offlineFmt)
+	if patOffline then
+		local o1, o2 = string_match(text, patOffline)
+		if o1 then
+			local picked = (o2 and o2 ~= "") and o2 or o1
+			local name = cleanExtractedPlayer(picked, playerRealm)
+			if name then
+				return name, "OFFLINE"
+			end
+		end
+	end
+
+	local lo1, lo2 = string_match(text, "^|Hplayer:([^|:]+)[^|]*|h%[([^%]]+)%]|h has gone offline%.?$")
+	if lo1 or lo2 then
+		local name = cleanExtractedPlayer((lo2 and lo2 ~= "") and lo2 or lo1, playerRealm)
+		if name then
+			return name, "OFFLINE"
+		end
+	end
+
+	local rawOffline = string_match(text, "^(.+) has gone offline%.?$")
+	if rawOffline then
+		local name = cleanExtractedPlayer(rawOffline, playerRealm)
+		if name then
+			return name, "OFFLINE"
+		end
+	end
+
+	return nil, nil
 end
 
 --- Create a new chat event router.
@@ -133,11 +351,77 @@ function Router.New(opts)
 	local instance = {
 		homeChannels = copyBoolMap(opts.homeChannels, Router.DEFAULT_HOME_CHANNELS),
 		excluded = copyBoolMap(opts.excluded, nil),
+		autoIncludeCustomInHome = (opts.autoIncludeCustomInHome ~= false),
+		customChannelHome = copyTriStateMap(opts.customChannelHome),
+		knownCustomChannels = {},
+		knownCustomSet = {},
+		guildNotificationsInGuildChat = (opts.guildNotificationsInGuildChat ~= false),
 		playerRealm = type(opts.playerRealm) == "string" and opts.playerRealm or nil,
 		isSecretFn = opts.isSecretFn,
 	}
 	setmetatable(instance, Router)
+	if type(opts.knownCustomChannels) == "table" then
+		instance:SetKnownCustomChannels(opts.knownCustomChannels)
+	end
 	return instance
+end
+
+function Router:SetAutoIncludeCustomInHome(enabled)
+	self.autoIncludeCustomInHome = enabled and true or false
+end
+
+function Router:SetCustomChannelHomeMap(tbl)
+	self.customChannelHome = copyTriStateMap(tbl)
+end
+
+function Router:SetCustomChannelInHome(channelId, enabledOrNil)
+	if checkSecret(self.isSecretFn, channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	if enabledOrNil == nil then
+		self.customChannelHome[channelId] = nil
+	elseif enabledOrNil then
+		self.customChannelHome[channelId] = true
+	else
+		self.customChannelHome[channelId] = false
+	end
+	return true
+end
+
+function Router:IsCustomChannelInHome(channelId)
+	if checkSecret(self.isSecretFn, channelId) or type(channelId) ~= "string" then
+		return false
+	end
+	local override = self.customChannelHome[channelId]
+	if override ~= nil then
+		return override == true
+	end
+	return self.autoIncludeCustomInHome == true
+end
+
+function Router:RegisterCustomChannel(channelId)
+	if checkSecret(self.isSecretFn, channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	if not self.knownCustomSet[channelId] then
+		self.knownCustomSet[channelId] = true
+		table_insert(self.knownCustomChannels, channelId)
+	end
+	return true
+end
+
+function Router:SetKnownCustomChannels(list)
+	self.knownCustomChannels = {}
+	self.knownCustomSet = {}
+	if type(list) == "table" then
+		for _, id in ipairs(list) do
+			self:RegisterCustomChannel(id)
+		end
+	end
+end
+
+function Router:SetGuildNotificationsInGuildChat(enabled)
+	self.guildNotificationsInGuildChat = enabled and true or false
 end
 
 function Router:SetHomeChannels(tbl)
@@ -211,9 +495,23 @@ end
 
 function Router:GetActiveHomeChannels()
 	local active = {}
+	local seen = {}
 	for _, channelId in ipairs(Router.HOME_CHANNEL_ORDER) do
 		if self.homeChannels[channelId] and not self.excluded[channelId] then
+			seen[channelId] = true
 			table_insert(active, channelId)
+		end
+	end
+	for _, customId in ipairs(self.knownCustomChannels) do
+		if not seen[customId] and self:IsCustomChannelInHome(customId) and not self.excluded[customId] then
+			seen[customId] = true
+			table_insert(active, customId)
+		end
+	end
+	for customId, enabled in pairs(self.customChannelHome) do
+		if enabled == true and not seen[customId] and not self.excluded[customId] then
+			seen[customId] = true
+			table_insert(active, customId)
 		end
 	end
 	return active
@@ -329,22 +627,84 @@ function Router:Route(event, meta)
 
 	if event == "CHAT_MSG_CHANNEL" then
 		local rawChannelName = meta.channelName
-		local safeChannelName = nil
-		local worldCategory = "CHANNEL"
-		if not checkSecret(self.isSecretFn, rawChannelName) and type(rawChannelName) == "string" then
-			safeChannelName = rawChannelName
-			worldCategory = classifyWorldChannel(rawChannelName)
+		if checkSecret(self.isSecretFn, rawChannelName) or type(rawChannelName) ~= "string" or rawChannelName == "" then
+			return {
+				event = event,
+				kind = "WORLD",
+				channelId = "WORLD",
+				sidebarId = "WORLD",
+				targets = { "WORLD" },
+				includeInHome = false,
+				channelName = nil,
+				worldCategory = "CHANNEL",
+			}
+		end
+
+		local cls = Router.ClassifyChannel(rawChannelName, self.isSecretFn)
+		if cls.isWorld then
+			return {
+				event = event,
+				kind = "WORLD",
+				channelId = "WORLD",
+				sidebarId = "WORLD",
+				targets = { "WORLD" },
+				includeInHome = false,
+				channelName = cls.cleanName,
+				worldCategory = cls.worldCategory,
+			}
+		end
+
+		self:RegisterCustomChannel(cls.channelId)
+		local isHomeEligible = self:IsCustomChannelInHome(cls.channelId)
+		local isExcluded = self.excluded[cls.channelId] == true
+		local includeInHome = isHomeEligible and not isExcluded
+		local targets = { cls.channelId }
+		if includeInHome then
+			table_insert(targets, "HOME")
 		end
 		return {
 			event = event,
-			kind = "WORLD",
-			channelId = "WORLD",
-			sidebarId = "WORLD",
-			targets = { "WORLD" },
-			includeInHome = false,
-			channelName = safeChannelName,
-			worldCategory = worldCategory,
+			kind = "SOCIAL",
+			isCustomChannel = true,
+			channelId = cls.channelId,
+			sidebarId = cls.channelId,
+			channelName = cls.cleanName,
+			targets = targets,
+			includeInHome = includeInHome,
+			strippedFromHome = isHomeEligible and isExcluded,
 		}
+	end
+
+	if event == "CHAT_MSG_SYSTEM" and self.guildNotificationsInGuildChat and meta.text ~= nil and type(meta.isGuildMemberFn) == "function" then
+		local memberName, status = Router.ExtractOnlineOfflinePlayer(
+			meta.text,
+			meta.onlineFormat,
+			meta.offlineFormat,
+			self.playerRealm,
+			self.isSecretFn
+		)
+		if memberName and meta.isGuildMemberFn(memberName) then
+			local isHomeEligible = self.homeChannels["GUILD"] == true
+			local isExcluded = self.excluded["GUILD"] == true
+			local includeInHome = isHomeEligible and not isExcluded
+			local targets = { "GUILD" }
+			if includeInHome then
+				table_insert(targets, "HOME")
+			end
+			return {
+				event = event,
+				kind = "SOCIAL",
+				channelId = "GUILD",
+				sidebarId = "GUILD",
+				targets = targets,
+				includeInHome = includeInHome,
+				strippedFromHome = isHomeEligible and isExcluded,
+				isGuildSystemNotice = true,
+				guildNoticeStatus = status,
+				guildNoticePlayer = memberName,
+				sourceChannel = "GUILD_NOTICE",
+			}
+		end
 	end
 
 	if UTILITY_EVENTS[event] then
