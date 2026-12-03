@@ -197,7 +197,7 @@ function Toast:CreateToastCard(index)
 			self:DismissCard(c, true)
 			return
 		end
-		if self.inCombat or (InCombatLockdown and InCombatLockdown()) then
+		if (self.inCombat or (InCombatLockdown and InCombatLockdown())) and not self:CanInteractInCombat() then
 			return
 		end
 		local targetChannelId = c.targetChannelId
@@ -215,7 +215,7 @@ function Toast:CreateToastCard(index)
 		end
 	end)
 
-	card:EnableMouse(not self.inCombat)
+	card:EnableMouse((not self.inCombat) or self:CanInteractInCombat())
 	card:Hide()
 	return card
 end
@@ -324,8 +324,9 @@ function Toast:ShowToast(payload)
 	card.targetChannelId = (not isSecret(self.addon, payload.channelId) and type(payload.channelId) == "string") and payload.channelId or "HOME"
 
 	local inCombat = self.inCombat or (InCombatLockdown and InCombatLockdown() or false)
-	card:EnableMouse(not inCombat)
-	card.hintText:SetText(inCombat and "In Combat" or "Click to reply")
+	local canClick = (not inCombat) or self:CanInteractInCombat()
+	card:EnableMouse(canClick)
+	card.hintText:SetText(canClick and "Click to reply" or "In Combat")
 
 	self:RemoveFromActiveOrder(card)
 	table.insert(self.activeOrder, card)
@@ -383,29 +384,31 @@ function Toast:ResetPosition()
 	return true
 end
 
-function Toast:OnCombatStart()
-	self.inCombat = true
-	self:SetUnlocked(false)
+function Toast:CanInteractInCombat()
+	return self.addon and self.addon.IsAllowCombatInteractions and self.addon:IsAllowCombatInteractions() == true
+end
+
+function Toast:SyncCombatMouse()
+	local inCombat = self.inCombat or (InCombatLockdown and InCombatLockdown() or false)
+	local canClick = (not inCombat) or self:CanInteractInCombat()
 	for i = 1, #self.pool do
 		local card = self.pool[i]
 		if card then
-			card:EnableMouse(false)
+			card:EnableMouse(canClick)
 			if card:IsShown() and card.hintText then
-				card.hintText:SetText("In Combat")
+				card.hintText:SetText(canClick and "Click to reply" or "In Combat")
 			end
 		end
 	end
 end
 
+function Toast:OnCombatStart()
+	self.inCombat = true
+	self:SetUnlocked(false)
+	self:SyncCombatMouse()
+end
+
 function Toast:OnCombatEnd()
 	self.inCombat = false
-	for i = 1, #self.pool do
-		local card = self.pool[i]
-		if card and card:IsShown() then
-			card:EnableMouse(true)
-			if card.hintText then
-				card.hintText:SetText("Click to reply")
-			end
-		end
-	end
+	self:SyncCombatMouse()
 end

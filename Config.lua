@@ -372,9 +372,29 @@ function Config:HandleSlashCommand(msg)
 			addon:OpenBlizzardChannelsFrame()
 		end
 	elseif action == "sidebar" then
-		if addon.ToggleSidebarCollapsed then
+		local modeArg = string_lower(rest or "")
+		if (modeArg == "compact" or modeArg == "icon" or modeArg == "mini") and addon.SetSidebarMode then
+			addon:SetSidebarMode("compact")
+			printMsg("Sidebar set to compact icon strip.")
+		elseif (modeArg == "expand" or modeArg == "expanded") and addon.SetSidebarMode then
+			addon:SetSidebarMode("expanded")
+			printMsg("Sidebar expanded.")
+		elseif (modeArg == "collapse" or modeArg == "collapsed") and addon.SetSidebarMode then
+			addon:SetSidebarMode("collapsed")
+			printMsg("Sidebar collapsed.")
+		elseif addon.ToggleSidebarCollapsed then
 			local collapsed = addon:ToggleSidebarCollapsed()
 			printMsg("Sidebar " .. (collapsed and "collapsed." or "expanded."))
+		end
+	elseif action == "minimap" then
+		if addon.SetMinimapButtonShown and addon.IsMinimapButtonShown then
+			local shown = addon:SetMinimapButtonShown(not addon:IsMinimapButtonShown())
+			self:RefreshPanel()
+			if shown then
+				printMsg("Minimap button shown.")
+			else
+				printMsg("Minimap button hidden. Type /oyster minimap to restore.")
+			end
 		end
 	elseif action == "group" or action == "groups" then
 		if addon.OpenGroupPopup then
@@ -395,7 +415,7 @@ function Config:HandleSlashCommand(msg)
 			Settings.OpenToCategory(self.categoryID)
 		end
 	else
-		printMsg("Commands: /oyster show | hide | reset | keywords [...] | channels | sidebar | group | utilityalpha <0-100> | defaultchat | toast [unlock] | config")
+		printMsg("Commands: /oyster show | hide | reset | minimap | keywords [...] | channels | sidebar | group | utilityalpha <0-100> | defaultchat | toast [unlock] | config")
 	end
 end
 
@@ -431,6 +451,12 @@ function Config:RefreshPanel()
 	end
 	if c.autoCustomHomeCheck and addon.IsAutoIncludeCustomChannelsInHome then
 		c.autoCustomHomeCheck:SetChecked(addon:IsAutoIncludeCustomChannelsInHome())
+	end
+	if c.minimapCheck and addon.IsMinimapButtonShown then
+		c.minimapCheck:SetChecked(addon:IsMinimapButtonShown())
+	end
+	if c.combatClickCheck and addon.IsAllowCombatInteractions then
+		c.combatClickCheck:SetChecked(addon:IsAllowCombatInteractions())
 	end
 	if c.dmDismissBox then
 		c.dmDismissBox:SetText(tostring(addon:GetDMAutoDismissSeconds()))
@@ -486,7 +512,7 @@ function Config:RegisterSettingsPanel(addon)
 
 	-- Home Feed Channels
 	local homeHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	homeHeader:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -14)
+	homeHeader:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -10)
 	homeHeader:SetText("Home Feed Channels")
 
 	local prevCb = nil
@@ -497,7 +523,7 @@ function Config:RegisterSettingsPanel(addon)
 		if prevCb then
 			cb:SetPoint("LEFT", prevCb, "RIGHT", 58, 0)
 		else
-			cb:SetPoint("TOPLEFT", homeHeader, "BOTTOMLEFT", -2, -6)
+			cb:SetPoint("TOPLEFT", homeHeader, "BOTTOMLEFT", -2, -4)
 		end
 		controls.homeChecks[opt.key] = cb
 		prevCb = cb
@@ -505,19 +531,19 @@ function Config:RegisterSettingsPanel(addon)
 
 	-- General Options
 	local genHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	genHeader:SetPoint("TOPLEFT", controls.homeChecks.GUILD, "BOTTOMLEFT", 2, -14)
+	genHeader:SetPoint("TOPLEFT", controls.homeChecks.GUILD, "BOTTOMLEFT", 2, -10)
 	genHeader:SetText("General & Suppression")
 
 	local suppressCheck = createCheckbox(panel, "Suppress Blizzard default ChatFrame1 (Edit Mode-safe)", function(checked)
 		addon:SetSuppressDefaultChat(checked)
 	end)
-	suppressCheck:SetPoint("TOPLEFT", genHeader, "BOTTOMLEFT", -2, -6)
+	suppressCheck:SetPoint("TOPLEFT", genHeader, "BOTTOMLEFT", -2, -4)
 	controls.suppressCheck = suppressCheck
 
 	local watchCheck = createCheckbox(panel, "Enable World / Trade keyword watcher", function(checked)
 		addon:SetKeywordWatchEnabled(checked)
 	end)
-	watchCheck:SetPoint("TOPLEFT", suppressCheck, "BOTTOMLEFT", 0, -2)
+	watchCheck:SetPoint("TOPLEFT", suppressCheck, "BOTTOMLEFT", 0, 2)
 	controls.watchCheck = watchCheck
 
 	local guildNoticesCheck = createCheckbox(panel, "Show guild login/logout notices in Guild chat", function(checked)
@@ -525,7 +551,7 @@ function Config:RegisterSettingsPanel(addon)
 			addon:SetGuildNotificationsInGuildChat(checked)
 		end
 	end)
-	guildNoticesCheck:SetPoint("TOPLEFT", watchCheck, "BOTTOMLEFT", 0, -2)
+	guildNoticesCheck:SetPoint("TOPLEFT", watchCheck, "BOTTOMLEFT", 0, 2)
 	controls.guildNoticesCheck = guildNoticesCheck
 
 	local autoCustomHomeCheck = createCheckbox(panel, "Auto-include joined custom channels in Home", function(checked)
@@ -533,16 +559,32 @@ function Config:RegisterSettingsPanel(addon)
 			addon:SetAutoIncludeCustomChannelsInHome(checked)
 		end
 	end)
-	autoCustomHomeCheck:SetPoint("TOPLEFT", guildNoticesCheck, "BOTTOMLEFT", 0, -2)
+	autoCustomHomeCheck:SetPoint("TOPLEFT", guildNoticesCheck, "BOTTOMLEFT", 0, 2)
 	controls.autoCustomHomeCheck = autoCustomHomeCheck
+
+	local minimapCheck = createCheckbox(panel, "Show minimap button", function(checked)
+		if addon.SetMinimapButtonShown then
+			addon:SetMinimapButtonShown(checked)
+		end
+	end)
+	minimapCheck:SetPoint("TOPLEFT", autoCustomHomeCheck, "BOTTOMLEFT", 0, 2)
+	controls.minimapCheck = minimapCheck
+
+	local combatClickCheck = createCheckbox(panel, "Allow clicking toasts & chat links to focus chat in combat", function(checked)
+		if addon.SetAllowCombatInteractions then
+			addon:SetAllowCombatInteractions(checked)
+		end
+	end)
+	combatClickCheck:SetPoint("TOPLEFT", minimapCheck, "BOTTOMLEFT", 0, 2)
+	controls.combatClickCheck = combatClickCheck
 
 	-- Numeric Settings
 	local timingHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	timingHeader:SetPoint("TOPLEFT", autoCustomHomeCheck, "BOTTOMLEFT", 2, -12)
+	timingHeader:SetPoint("TOPLEFT", combatClickCheck, "BOTTOMLEFT", 2, -10)
 	timingHeader:SetText("Timers, Opacity & History")
 
 	local dmLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	dmLabel:SetPoint("TOPLEFT", timingHeader, "BOTTOMLEFT", 0, -10)
+	dmLabel:SetPoint("TOPLEFT", timingHeader, "BOTTOMLEFT", 0, -8)
 	dmLabel:SetText("DM Auto-Dismiss (sec, 0=off):")
 
 	local dmBox = createEditBox(panel, 64, 22, true)
@@ -568,7 +610,7 @@ function Config:RegisterSettingsPanel(addon)
 	controls.toastDurationBox = toastBox
 
 	local histLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	histLabel:SetPoint("TOPLEFT", dmLabel, "BOTTOMLEFT", 0, -14)
+	histLabel:SetPoint("TOPLEFT", dmLabel, "BOTTOMLEFT", 0, -10)
 	histLabel:SetText("Max History / Channel (10-200):")
 
 	local histBox = createEditBox(panel, 64, 22, true)
@@ -610,11 +652,11 @@ function Config:RegisterSettingsPanel(addon)
 
 	-- Keywords & Mentions
 	local kwHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	kwHeader:SetPoint("TOPLEFT", histLabel, "BOTTOMLEFT", 0, -16)
+	kwHeader:SetPoint("TOPLEFT", histLabel, "BOTTOMLEFT", 0, -12)
 	kwHeader:SetText("Keywords & Mention Triggers (comma-separated)")
 
 	local kwLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	kwLabel:SetPoint("TOPLEFT", kwHeader, "BOTTOMLEFT", 0, -10)
+	kwLabel:SetPoint("TOPLEFT", kwHeader, "BOTTOMLEFT", 0, -8)
 	kwLabel:SetText("World Keywords:")
 
 	local kwBox = createEditBox(panel, 300, 22, false)
@@ -627,7 +669,7 @@ function Config:RegisterSettingsPanel(addon)
 	controls.keywordsBox = kwBox
 
 	local menLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	menLabel:SetPoint("TOPLEFT", kwLabel, "BOTTOMLEFT", 0, -14)
+	menLabel:SetPoint("TOPLEFT", kwLabel, "BOTTOMLEFT", 0, -10)
 	menLabel:SetText("Mention Names:")
 
 	local menBox = createEditBox(panel, 300, 22, false)
@@ -649,7 +691,7 @@ function Config:RegisterSettingsPanel(addon)
 
 	-- Actions
 	local actHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	actHeader:SetPoint("TOPLEFT", menLabel, "BOTTOMLEFT", 0, -20)
+	actHeader:SetPoint("TOPLEFT", menLabel, "BOTTOMLEFT", 0, -14)
 	actHeader:SetText("Window & Toast Controls")
 
 	local anchorBtn = createClassicButton(panel, "Toggle Toast Anchor", 136, 22, function()
@@ -657,7 +699,7 @@ function Config:RegisterSettingsPanel(addon)
 			printMsg("Cannot unlock toast anchor during combat.")
 		end
 	end)
-	anchorBtn:SetPoint("TOPLEFT", actHeader, "BOTTOMLEFT", 0, -8)
+	anchorBtn:SetPoint("TOPLEFT", actHeader, "BOTTOMLEFT", 0, -6)
 
 	local testToastBtn = createClassicButton(panel, "Test Toast", 96, 22, function()
 		if addon.toast then
@@ -961,6 +1003,164 @@ function Config:ShowCopyPopup(titleText, plainText)
 	f.editBox:SetFocus()
 end
 
+local function createIconGrid(parent, cols, btnSize, pitch, onSelect)
+	local buttons = {}
+	local selectedTex = nil
+	local icons = ns.CHANNEL_ICONS or {}
+
+	local function refreshHighlight()
+		for _, b in ipairs(buttons) do
+			if b.iconTexture == selectedTex then
+				b:SetBackdropColor(0.28, 0.22, 0.10, 0.98)
+				b:SetBackdropBorderColor(1.0, 0.84, 0.25, 1.0)
+			else
+				b:SetBackdropColor(0.10, 0.11, 0.15, 0.92)
+				b:SetBackdropBorderColor(0.35, 0.30, 0.18, 0.65)
+			end
+		end
+	end
+
+	for i, iconDef in ipairs(icons) do
+		local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+		btn:SetSize(btnSize, btnSize)
+		btn:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 10,
+			edgeSize = 8,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		local col = (i - 1) % cols
+		local row = math.floor((i - 1) / cols)
+		btn:SetPoint("TOPLEFT", parent, "TOPLEFT", col * pitch, -row * pitch)
+
+		local tex = btn:CreateTexture(nil, "ARTWORK")
+		tex:SetPoint("TOPLEFT", btn, "TOPLEFT", 3, -3)
+		tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -3, 3)
+		tex:SetTexture(iconDef.texture)
+		if not string_find(iconDef.texture, "UI-RaidTargetingIcon", 1, true) and tex.SetTexCoord then
+			tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		end
+
+		btn.iconTexture = iconDef.texture
+		btn.iconName = iconDef.name
+		btn:SetScript("OnClick", function(b)
+			selectedTex = b.iconTexture
+			refreshHighlight()
+			if onSelect then
+				onSelect(b.iconTexture, b.iconName)
+			end
+		end)
+		btn:SetScript("OnEnter", function(b)
+			b:SetBackdropColor(0.22, 0.22, 0.28, 0.96)
+			if GameTooltip and GameTooltip.SetOwner then
+				GameTooltip:SetOwner(b, "ANCHOR_TOP")
+				GameTooltip:AddLine(b.iconName or "Icon", 1, 0.84, 0.35)
+				GameTooltip:Show()
+			end
+		end)
+		btn:SetScript("OnLeave", function()
+			refreshHighlight()
+			if GameTooltip and GameTooltip.Hide then
+				GameTooltip:Hide()
+			end
+		end)
+		table_insert(buttons, btn)
+	end
+
+	return {
+		buttons = buttons,
+		SetSelected = function(_, texture)
+			selectedTex = texture
+			refreshHighlight()
+		end,
+	}
+end
+
+function Config:ShowIconPickerPopup(channelId, label)
+	local addon = self.addon
+	if not addon or not channelId then
+		return
+	end
+
+	if not self.iconPickerPopup then
+		local popup = CreateFrame("Frame", "OysterChattingIconPickerPopup", UIParent, "BackdropTemplate")
+		popup:SetSize(240, 236)
+		popup:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+		popup:SetFrameStrata("DIALOG")
+		popup:SetMovable(true)
+		popup:SetClampedToScreen(true)
+		popup:EnableMouse(true)
+		popup:RegisterForDrag("LeftButton")
+		popup:SetScript("OnDragStart", function(f)
+			if not (InCombatLockdown and InCombatLockdown()) then
+				f:StartMoving()
+			end
+		end)
+		popup:SetScript("OnDragStop", function(f)
+			f:StopMovingOrSizing()
+		end)
+
+		if ns.UI and ns.UI.ApplyClassicBackdrop then
+			ns.UI.ApplyClassicBackdrop(popup, 0.95, 0.95)
+		end
+
+		if UISpecialFrames then
+			table_insert(UISpecialFrames, "OysterChattingIconPickerPopup")
+		end
+
+		local title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		title:SetPoint("TOPLEFT", popup, "TOPLEFT", 12, -12)
+		title:SetPoint("RIGHT", popup, "RIGHT", -34, 0)
+		title:SetJustifyH("LEFT")
+		title:SetText("Choose Channel Icon")
+		title:SetTextColor(1, 0.84, 0.35)
+		popup.title = title
+
+		local closeBtn = createClassicButton(popup, "x", 20, 18, function()
+			popup:Hide()
+		end)
+		closeBtn:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -8, -8)
+
+		local gridHolder = CreateFrame("Frame", nil, popup)
+		gridHolder:SetPoint("TOPLEFT", popup, "TOPLEFT", 22, -36)
+		gridHolder:SetSize(196, 140)
+		popup.gridHolder = gridHolder
+
+		popup.iconGrid = createIconGrid(gridHolder, 6, 26, 34, function(texture)
+			if popup.targetChannelId and addon.SetChannelIcon then
+				addon:SetChannelIcon(popup.targetChannelId, texture)
+			end
+			popup:Hide()
+		end)
+
+		local resetBtn = createClassicButton(popup, "Reset Default", 104, 22, function()
+			if popup.targetChannelId and addon.SetChannelIcon then
+				addon:SetChannelIcon(popup.targetChannelId, nil)
+			end
+			popup:Hide()
+		end)
+		resetBtn:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 12, 12)
+		popup.resetBtn = resetBtn
+
+		local cancelBtn = createClassicButton(popup, "Cancel", 86, 22, function()
+			popup:Hide()
+		end)
+		cancelBtn:SetPoint("BOTTOMRIGHT", popup, "BOTTOMRIGHT", -12, 12)
+		popup.cancelBtn = cancelBtn
+
+		self.iconPickerPopup = popup
+	end
+
+	local popup = self.iconPickerPopup
+	popup.targetChannelId = channelId
+	popup.title:SetText("Icon: " .. (label or channelId))
+	local currentIcon = addon.GetChannelIcon and addon:GetChannelIcon(channelId) or nil
+	popup.iconGrid:SetSelected(currentIcon)
+	popup:Show()
+end
+
 function Config:ShowGroupPopup(groupId, preselectChannelId)
 	local addon = self.addon
 	if not addon then
@@ -1012,8 +1212,20 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 		nameBox:SetPoint("TOPLEFT", nameLabel, "BOTTOMLEFT", 0, -4)
 		popup.nameBox = nameBox
 
+		local iconLabel = popup:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		iconLabel:SetPoint("TOPLEFT", nameBox, "BOTTOMLEFT", 0, -10)
+		iconLabel:SetText("Group Icon:")
+
+		local iconHolder = CreateFrame("Frame", nil, popup)
+		iconHolder:SetPoint("TOPLEFT", iconLabel, "BOTTOMLEFT", 0, -4)
+		iconHolder:SetSize(336, 54)
+		popup.iconHolder = iconHolder
+		popup.iconGrid = createIconGrid(iconHolder, 12, 24, 28, function(texture)
+			popup.selectedIcon = texture
+		end)
+
 		local chLabel = popup:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		chLabel:SetPoint("TOPLEFT", nameBox, "BOTTOMLEFT", 0, -12)
+		chLabel:SetPoint("TOPLEFT", iconHolder, "BOTTOMLEFT", 0, -8)
 		chLabel:SetText("Include Channels:")
 		popup.chLabel = chLabel
 
@@ -1055,7 +1267,7 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 				return
 			end
 			if addon.SaveCustomGroup then
-				addon:SaveCustomGroup(popup.editingGroupId, cleanName, selectedMap)
+				addon:SaveCustomGroup(popup.editingGroupId, cleanName, selectedMap, popup.selectedIcon)
 			end
 			popup:Hide()
 		end
@@ -1095,11 +1307,18 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 	if existingGroup then
 		popup.title:SetText("Edit Channel Grouping")
 		popup.nameBox:SetText(existingGroup.name or "")
+		popup.selectedIcon = (existingGroup.icon and existingGroup.icon ~= "")
+			and existingGroup.icon
+			or (ns.DEFAULT_CHANNEL_ICONS and ns.DEFAULT_CHANNEL_ICONS.GROUP)
 		popup.deleteBtn:Show()
 	else
 		popup.title:SetText("Create Channel Grouping")
 		popup.nameBox:SetText("")
+		popup.selectedIcon = ns.DEFAULT_CHANNEL_ICONS and ns.DEFAULT_CHANNEL_ICONS.GROUP or nil
 		popup.deleteBtn:Hide()
+	end
+	if popup.iconGrid then
+		popup.iconGrid:SetSelected(popup.selectedIcon)
 	end
 
 	local checkedSet = {}
@@ -1178,7 +1397,7 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 	local numRows = math.max(1, math.ceil(#options / 2))
 	local gridHeight = numRows * 24 + 6
 	popup.checksHolder:SetHeight(gridHeight)
-	popup:SetHeight(156 + gridHeight)
+	popup:SetHeight(236 + gridHeight)
 	popup:Show()
 	popup.nameBox:SetFocus()
 end

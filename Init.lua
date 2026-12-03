@@ -161,6 +161,7 @@ local ATOMIC_TABLE_KEYS = {
 	excludedChannels = true,
 	unreadDMs = true,
 	pinnedDMs = true,
+	channelIcons = true,
 }
 
 local function deepCopy(val)
@@ -206,9 +207,13 @@ local DEFAULT_DB = {
 		guildNotificationsInGuildChat = true,
 		utilityAlpha = 0.40,
 		sidebarCollapsed = false,
+		sidebarMode = nil,
+		allowCombatInteractions = false,
 		dmAutoDismissSeconds = 300,
 		unreadDMs = {},
 		pinnedDMs = {},
+		channelIcons = {},
+		minimap = { hide = false, minimapPos = 220 },
 		maxHistoryPerChannel = 50,
 		keywordWatchEnabled = true,
 		keywords = { "strat", "scholo", "enchant" },
@@ -220,6 +225,185 @@ local DEFAULT_DB = {
 	},
 	history = {},
 }
+
+ns.CHANNEL_ICONS = {
+	{ name = "Star", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1" },
+	{ name = "Circle", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_2" },
+	{ name = "Diamond", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3" },
+	{ name = "Triangle", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_4" },
+	{ name = "Moon", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_5" },
+	{ name = "Square", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_6" },
+	{ name = "Cross", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_7" },
+	{ name = "Skull", texture = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8" },
+	{ name = "Shell", texture = "Interface\\Icons\\INV_Misc_Shell_03" },
+	{ name = "Guild Tabard", texture = "Interface\\Icons\\INV_Shirt_GuildTabard_01" },
+	{ name = "Swords", texture = "Interface\\Icons\\Ability_DualWield" },
+	{ name = "Note", texture = "Interface\\Icons\\INV_Misc_Note_01" },
+	{ name = "Group", texture = "Interface\\Icons\\INV_Misc_GroupLooking" },
+	{ name = "Coin", texture = "Interface\\Icons\\INV_Misc_Coin_02" },
+	{ name = "Spyglass", texture = "Interface\\Icons\\INV_Misc_Spyglass_03" },
+	{ name = "Shield", texture = "Interface\\Icons\\Spell_Holy_PowerWordShield" },
+	{ name = "Heal", texture = "Interface\\Icons\\Spell_Holy_FlashHeal" },
+	{ name = "Target", texture = "Interface\\Icons\\Ability_Hunter_SniperShot" },
+	{ name = "Book", texture = "Interface\\Icons\\INV_Misc_Book_09" },
+	{ name = "Bag", texture = "Interface\\Icons\\INV_Misc_Bag_08" },
+	{ name = "Engineering", texture = "Interface\\Icons\\Trade_Engineering" },
+	{ name = "Gem", texture = "Interface\\Icons\\INV_Misc_Gem_Diamond_02" },
+	{ name = "Lightning", texture = "Interface\\Icons\\Spell_Nature_Lightning" },
+	{ name = "Map", texture = "Interface\\Icons\\INV_Misc_Map_01" },
+}
+
+ns.DEFAULT_CHANNEL_ICONS = {
+	HOME = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1",
+	GUILD = "Interface\\Icons\\INV_Shirt_GuildTabard_01",
+	PARTY_RAID = "Interface\\Icons\\Ability_DualWield",
+	SAY_YELL = "Interface\\Icons\\INV_Misc_Note_01",
+	GROUP = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3",
+	CUSTOM = "Interface\\Icons\\INV_Misc_GroupLooking",
+}
+
+--- Format an icon texture path as a WoW inline |T...|t escape tag.
+function ns.FormatIconTag(texture, size)
+	if ns.IsSecret(texture) or type(texture) ~= "string" or texture == "" then
+		return ""
+	end
+	local s = (type(size) == "number" and size > 0) and math.floor(size) or 12
+	if string.find(texture, "UI-RaidTargetingIcon", 1, true) then
+		return "|T" .. texture .. ":" .. s .. ":" .. s .. "|t"
+	end
+	return "|T" .. texture .. ":" .. s .. ":" .. s .. ":0:0:64:64:4:60:4:60|t"
+end
+
+function ns:GetChannelIcon(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return ns.DEFAULT_CHANNEL_ICONS.CUSTOM
+	end
+	if string.sub(channelId, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(channelId)
+		if grp and not ns.IsSecret(grp.icon) and type(grp.icon) == "string" and grp.icon ~= "" then
+			return grp.icon
+		end
+		local saved = self.db and self.db.profile and self.db.profile.channelIcons and self.db.profile.channelIcons[channelId]
+		if not ns.IsSecret(saved) and type(saved) == "string" and saved ~= "" then
+			return saved
+		end
+		return ns.DEFAULT_CHANNEL_ICONS.GROUP
+	elseif string.sub(channelId, 1, 7) == "CUSTOM:" then
+		local saved = self.db and self.db.profile and self.db.profile.channelIcons and self.db.profile.channelIcons[channelId]
+		if not ns.IsSecret(saved) and type(saved) == "string" and saved ~= "" then
+			return saved
+		end
+		return ns.DEFAULT_CHANNEL_ICONS.CUSTOM
+	end
+	local saved = self.db and self.db.profile and self.db.profile.channelIcons and self.db.profile.channelIcons[channelId]
+	if not ns.IsSecret(saved) and type(saved) == "string" and saved ~= "" then
+		return saved
+	end
+	return ns.DEFAULT_CHANNEL_ICONS[channelId] or ns.DEFAULT_CHANNEL_ICONS.CUSTOM
+end
+
+function ns:HasCustomChannelIcon(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	if string.sub(channelId, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(channelId)
+		if grp and not ns.IsSecret(grp.icon) and type(grp.icon) == "string" and grp.icon ~= "" then
+			return true
+		end
+	end
+	local saved = self.db and self.db.profile and self.db.profile.channelIcons and self.db.profile.channelIcons[channelId]
+	return not ns.IsSecret(saved) and type(saved) == "string" and saved ~= ""
+end
+
+function ns:SetChannelIcon(channelId, textureOrNil)
+	if not self.db or not self.db.profile or ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	if ns.IsSecret(textureOrNil) then
+		return false
+	end
+	local cleanTex = (type(textureOrNil) == "string" and textureOrNil ~= "") and textureOrNil or nil
+	if string.sub(channelId, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(channelId)
+		if grp then
+			grp.icon = cleanTex
+		end
+	else
+		self.db.profile.channelIcons = self.db.profile.channelIcons or {}
+		self.db.profile.channelIcons[channelId] = cleanTex
+	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
+	return true
+end
+
+function ns:OpenIconPickerPopup(channelId, label)
+	if ns.Config and ns.Config.ShowIconPickerPopup then
+		ns.Config:ShowIconPickerPopup(channelId, label)
+	end
+end
+
+function ns:IsAllowCombatInteractions()
+	if self.db and self.db.profile and self.db.profile.allowCombatInteractions ~= nil then
+		return self.db.profile.allowCombatInteractions == true
+	end
+	return false
+end
+
+function ns:SetAllowCombatInteractions(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.allowCombatInteractions = flag
+	end
+	if self.toast and self.toast.SyncCombatMouse then
+		self.toast:SyncCombatMouse()
+	end
+	return flag
+end
+
+function ns:IsMinimapButtonShown()
+	if self.db and self.db.profile and type(self.db.profile.minimap) == "table" then
+		return self.db.profile.minimap.hide ~= true
+	end
+	return true
+end
+
+function ns:SetMinimapButtonShown(shown)
+	local flag = shown and true or false
+	if self.db and self.db.profile then
+		self.db.profile.minimap = self.db.profile.minimap or { hide = false, minimapPos = 220 }
+		self.db.profile.minimap.hide = not flag
+	end
+	if self.minimapButton and self.minimapButton.SetShown then
+		self.minimapButton:SetShown(flag)
+	end
+	return flag
+end
+
+function ns:OpenConfig()
+	if InCombatLockdown and InCombatLockdown() then
+		if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+			DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChatting]|r Cannot open Settings while in combat.")
+		end
+		return false
+	end
+	if Settings and Settings.OpenToCategory and ns.Config and ns.Config.categoryID then
+		Settings.OpenToCategory(ns.Config.categoryID)
+		return true
+	end
+	return false
+end
+
+function ns:ToggleWindows()
+	if self.mainFrame and self.mainFrame.IsShown and self.mainFrame:IsShown() then
+		self:HideWindows()
+		return false
+	end
+	self:ShowWindows()
+	return true
+end
 
 ns.CopyDefaults = copyDefaults
 ns.DEFAULT_DB = DEFAULT_DB
@@ -265,15 +449,38 @@ function ns:GetChatColor(event, channelIndex, worldCategory)
 	return { r = 1, g = 1, b = 1 }
 end
 
+local function isKString(s)
+	return type(s) == "string" and string.find(s, "|K", 1, true) ~= nil
+end
+
+local function stripBattleTagNumber(btag)
+	if type(btag) ~= "string" then
+		return nil
+	end
+	if isKString(btag) then
+		return btag
+	end
+	local clean = string.gsub(btag, "#%d+$", "")
+	return clean ~= "" and clean or btag
+end
+
 function ns:ResolveBNetName(bnetID, fallbackAuthor)
 	if not ns.IsSecret(bnetID) and bnetID ~= nil and C_BattleNet and C_BattleNet.GetAccountInfoByID then
 		local ok, info = pcall(C_BattleNet.GetAccountInfoByID, bnetID)
 		if ok and type(info) == "table" and not ns.IsSecret(info) then
-			if not ns.IsSecret(info.accountName) and type(info.accountName) == "string" and info.accountName ~= "" then
-				return info.accountName
+			local accName = (not ns.IsSecret(info.accountName) and type(info.accountName) == "string" and info.accountName ~= "") and info.accountName or nil
+			local bTag = (not ns.IsSecret(info.battleTag) and type(info.battleTag) == "string" and info.battleTag ~= "") and info.battleTag or nil
+			if accName and not isKString(accName) then
+				return accName
 			end
-			if not ns.IsSecret(info.battleTag) and type(info.battleTag) == "string" and info.battleTag ~= "" then
-				return info.battleTag
+			if bTag and not isKString(bTag) then
+				return stripBattleTagNumber(bTag)
+			end
+			if accName then
+				return accName
+			end
+			if bTag then
+				return bTag
 			end
 		end
 	end
@@ -284,6 +491,97 @@ function ns:ResolveBNetName(bnetID, fallbackAuthor)
 		return "BNet #" .. tostring(bnetID)
 	end
 	return "Battle.net Friend"
+end
+
+function ns:ResolveBNetTarget(tellTarget)
+	if ns.IsSecret(tellTarget) then
+		return nil
+	end
+	local token = (type(tellTarget) == "string" and tellTarget ~= "") and tellTarget or nil
+	if token then
+		if BNet_GetBNetIDAccount then
+			local okId, bnetID = pcall(BNet_GetBNetIDAccount, token)
+			if okId and not ns.IsSecret(bnetID) and (type(bnetID) == "number" or (type(bnetID) == "string" and bnetID ~= "")) then
+				return {
+					bnetID = bnetID,
+					displayName = self:ResolveBNetName(bnetID, token),
+				}
+			end
+		end
+
+		local tokenK = isKString(token)
+		local lowerToken = (not tokenK) and string.lower(token) or nil
+		local function matchesToken(cand)
+			if ns.IsSecret(cand) or type(cand) ~= "string" or cand == "" then
+				return false
+			end
+			if cand == token then
+				return true
+			end
+			if lowerToken and not isKString(cand) and string.lower(cand) == lowerToken then
+				return true
+			end
+			return false
+		end
+
+		if BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendAccountInfo then
+			local okNum, numBN = pcall(BNGetNumFriends)
+			if okNum and not ns.IsSecret(numBN) and type(numBN) == "number" and numBN > 0 then
+				for i = 1, numBN do
+					local okInfo, info = pcall(C_BattleNet.GetFriendAccountInfo, i)
+					if okInfo and type(info) == "table" and not ns.IsSecret(info) then
+						local bnetID = not ns.IsSecret(info.bnetAccountID) and info.bnetAccountID or nil
+						if type(bnetID) == "number" or (type(bnetID) == "string" and bnetID ~= "") then
+							local accName = (not ns.IsSecret(info.accountName) and type(info.accountName) == "string" and info.accountName ~= "") and info.accountName or nil
+							local bTag = (not ns.IsSecret(info.battleTag) and type(info.battleTag) == "string" and info.battleTag ~= "") and info.battleTag or nil
+							local bTagShort = bTag and stripBattleTagNumber(bTag) or nil
+							local charName = nil
+							local gInfo = info.gameAccountInfo
+							if type(gInfo) == "table" and not ns.IsSecret(gInfo) and not ns.IsSecret(gInfo.characterName) and type(gInfo.characterName) == "string" and gInfo.characterName ~= "" then
+								charName = gInfo.characterName
+							end
+							if matchesToken(accName)
+								or matchesToken(bTag)
+								or matchesToken(bTagShort)
+								or matchesToken(charName)
+								or matchesToken(tostring(bnetID))
+							then
+								return {
+									bnetID = bnetID,
+									displayName = self:ResolveBNetName(bnetID, token),
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if self.sidebar and self.sidebar.activeDMs then
+			for _, dm in pairs(self.sidebar.activeDMs) do
+				if dm and dm.isBNet and not ns.IsSecret(dm.bnetID) and dm.bnetID ~= nil then
+					if matchesToken(dm.displayName) or matchesToken(tostring(dm.bnetID)) then
+						return {
+							bnetID = dm.bnetID,
+							displayName = dm.displayName or self:ResolveBNetName(dm.bnetID, token),
+						}
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local lastReply = self.GetLastReply and self:GetLastReply() or nil
+	if type(lastReply) == "table" and not ns.IsSecret(lastReply) and lastReply.chatType == "BN_WHISPER"
+		and not ns.IsSecret(lastReply.bnetID) and lastReply.bnetID ~= nil
+	then
+		return {
+			bnetID = lastReply.bnetID,
+			displayName = (not ns.IsSecret(lastReply.target) and lastReply.target) or self:ResolveBNetName(lastReply.bnetID),
+		}
+	end
+	return nil
 end
 
 function ns.FormatEntry(entry)
@@ -1102,9 +1400,21 @@ function ns:HandleHyperlinkClick(link, text, button)
 		return false
 	end
 
+	local isShiftLink = (IsModifiedClick and IsModifiedClick("CHATLINK"))
+		or (button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown())
+	if isShiftLink and self.inputBar and self.inputBar.InsertLink then
+		local linkToInsert = (not ns.IsSecret(text) and type(text) == "string" and text ~= "") and text or link
+		if self.inputBar:InsertLink(linkToInsert) then
+			return true
+		end
+	end
+
+	local inCombat = InCombatLockdown and InCombatLockdown()
+	local canFocus = (not inCombat) or (self.IsAllowCombatInteractions and self:IsAllowCombatInteractions())
+
 	local chanType, chanTarget, chanLabel = string.match(link, "^oysterchan:([^:]+):([^:]*):(.+)$")
 	if chanType then
-		if self.inputBar and not (InCombatLockdown and InCombatLockdown()) then
+		if self.inputBar and canFocus then
 			if chanType == "CHANNEL" then
 				local num = tonumber(chanTarget)
 				if num then
@@ -1136,7 +1446,7 @@ function ns:HandleHyperlinkClick(link, text, button)
 
 	local bnIdStr, bnName = string.match(link, "^oysterbn:([^:]+):(.+)$")
 	if bnIdStr then
-		if self.inputBar and not (InCombatLockdown and InCombatLockdown()) then
+		if self.inputBar and canFocus then
 			self.inputBar:SetTarget("BN_WHISPER", bnName, tonumber(bnIdStr) or bnIdStr, bnName .. " (BN)", true)
 		end
 		return true
@@ -1148,7 +1458,7 @@ function ns:HandleHyperlinkClick(link, text, button)
 			or (IsShiftKeyDown and IsShiftKeyDown())
 			or (IsControlKeyDown and IsControlKeyDown())
 			or (IsAltKeyDown and IsAltKeyDown())
-		if button == "LeftButton" and not modified and self.inputBar and not (InCombatLockdown and InCombatLockdown()) then
+		if button == "LeftButton" and not modified and self.inputBar and canFocus then
 			local realm = self.router and self.router.playerRealm or ""
 			local cleanName = stripPlayerRealm(rawPlayer, realm) or rawPlayer
 			self.inputBar:SetTarget("WHISPER", cleanName, nil, cleanName, true)
@@ -1746,26 +2056,65 @@ function ns:UnhideAllChannels()
 	end
 end
 
-function ns:IsSidebarCollapsed()
-	if self.db and self.db.profile and self.db.profile.sidebarCollapsed ~= nil then
-		return self.db.profile.sidebarCollapsed == true
+function ns:GetSidebarMode()
+	if self.db and self.db.profile then
+		local mode = self.db.profile.sidebarMode
+		if mode == "expanded" or mode == "collapsed" or mode == "compact" then
+			return mode
+		end
+		if self.db.profile.sidebarCollapsed == true then
+			return "collapsed"
+		end
 	end
-	return false
+	return "expanded"
+end
+
+function ns:SetSidebarMode(mode)
+	local valid = (mode == "collapsed" or mode == "compact") and mode or "expanded"
+	if self.db and self.db.profile then
+		self.db.profile.sidebarMode = valid
+		self.db.profile.sidebarCollapsed = (valid == "collapsed")
+	end
+	if ns.UI.MainFrame then
+		if ns.UI.MainFrame.SetSidebarMode then
+			ns.UI.MainFrame:SetSidebarMode(valid)
+		elseif ns.UI.MainFrame.SetSidebarCollapsed then
+			ns.UI.MainFrame:SetSidebarCollapsed(valid == "collapsed")
+		end
+	end
+	if self.sidebar and self.sidebar.SetCompactMode then
+		self.sidebar:SetCompactMode(valid == "compact")
+	end
+	self:UpdateCollapsedUnreadIndicator()
+	return valid
+end
+
+function ns:IsSidebarCollapsed()
+	return self:GetSidebarMode() == "collapsed"
 end
 
 function ns:SetSidebarCollapsed(collapsed)
-	local flag = collapsed and true or false
-	if self.db and self.db.profile then
-		self.db.profile.sidebarCollapsed = flag
-	end
-	if ns.UI.MainFrame and ns.UI.MainFrame.SetSidebarCollapsed then
-		ns.UI.MainFrame:SetSidebarCollapsed(flag)
-	end
-	return flag
+	local mode = collapsed and "collapsed" or "expanded"
+	self:SetSidebarMode(mode)
+	return collapsed and true or false
 end
 
 function ns:ToggleSidebarCollapsed()
-	return self:SetSidebarCollapsed(not self:IsSidebarCollapsed())
+	local current = self:GetSidebarMode()
+	if current == "collapsed" or current == "compact" then
+		self:SetSidebarMode("expanded")
+	else
+		self:SetSidebarMode("collapsed")
+	end
+	return self:IsSidebarCollapsed()
+end
+
+function ns:ToggleSidebarCompact()
+	local current = self:GetSidebarMode()
+	if current == "compact" then
+		return self:SetSidebarMode("expanded")
+	end
+	return self:SetSidebarMode("compact")
 end
 
 function ns:OpenBlizzardChannelsFrame()
@@ -1804,7 +2153,7 @@ function ns:GetCustomGroup(groupId)
 	return nil
 end
 
-function ns:SaveCustomGroup(groupId, name, channelsMap)
+function ns:SaveCustomGroup(groupId, name, channelsMap, icon)
 	if not self.db or not self.db.profile or ns.IsSecret(name) or type(name) ~= "string" then
 		return nil
 	end
@@ -1822,6 +2171,9 @@ function ns:SaveCustomGroup(groupId, name, channelsMap)
 		return nil
 	end
 
+	local hasIconArg = (icon ~= nil)
+	local cleanIcon = (not ns.IsSecret(icon) and type(icon) == "string" and icon ~= "") and icon or nil
+
 	self.db.profile.customGroups = self.db.profile.customGroups or {}
 	local groups = self.db.profile.customGroups
 	local saved = nil
@@ -1830,6 +2182,9 @@ function ns:SaveCustomGroup(groupId, name, channelsMap)
 			if grp.id == groupId then
 				grp.name = cleanName
 				grp.channels = cleanChannels
+				if hasIconArg then
+					grp.icon = cleanIcon
+				end
 				saved = grp
 				break
 			end
@@ -1848,6 +2203,7 @@ function ns:SaveCustomGroup(groupId, name, channelsMap)
 			id = newId,
 			name = cleanName,
 			channels = cleanChannels,
+			icon = cleanIcon,
 		}
 		table.insert(groups, saved)
 	end
@@ -1956,7 +2312,14 @@ end
 
 function ns:GetSidebarChannels()
 	local list = {
-		{ id = "HOME", kind = "HOME", prefix = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t", label = "Home" },
+		{
+			id = "HOME",
+			kind = "HOME",
+			prefix = ns.FormatIconTag(self:GetChannelIcon("HOME"), 12),
+			label = "Home",
+			icon = self:GetChannelIcon("HOME"),
+			hasCustomIcon = self:HasCustomChannelIcon("HOME"),
+		},
 	}
 	local builtins = {
 		{ id = "GUILD", kind = "STATIC", prefix = "#", label = "Guild" },
@@ -1965,6 +2328,8 @@ function ns:GetSidebarChannels()
 	}
 	for _, def in ipairs(builtins) do
 		if not self:IsChannelHidden(def.id) then
+			def.icon = self:GetChannelIcon(def.id)
+			def.hasCustomIcon = self:HasCustomChannelIcon(def.id)
 			table.insert(list, def)
 		end
 	end
@@ -1975,6 +2340,8 @@ function ns:GetSidebarChannels()
 				kind = "GROUP",
 				prefix = "+",
 				label = grp.name or grp.id,
+				icon = self:GetChannelIcon(grp.id),
+				hasCustomIcon = self:HasCustomChannelIcon(grp.id),
 			})
 		end
 	end
@@ -1988,6 +2355,8 @@ function ns:GetSidebarChannels()
 				channelIndex = info.index,
 				rawName = info.rawName,
 				isInHome = self:IsCustomChannelInHome(info.id),
+				icon = self:GetChannelIcon(info.id),
+				hasCustomIcon = self:HasCustomChannelIcon(info.id),
 			})
 		end
 	end
@@ -2091,6 +2460,15 @@ function ns:BuildChannelContextMenuItems(channelDef)
 		table.insert(items, { text = "Channels", isTitle = true })
 	end
 
+	if kind == "HOME" or kind == "STATIC" or kind == "GROUP" or kind == "CUSTOM" then
+		table.insert(items, {
+			text = "Change Icon...",
+			onClick = function()
+				self:OpenIconPickerPopup(id, def.label or id)
+			end,
+		})
+	end
+
 	table.insert(items, { isSeparator = true })
 	table.insert(items, {
 		text = "New Channel Grouping...",
@@ -2150,41 +2528,66 @@ function ns:BuildChannelContextMenuItems(channelDef)
 	return items
 end
 
+function ns:SwitchViewOnly(viewId)
+	if not viewId or viewId == "" then
+		return
+	end
+	if self.worldDrawerOpen then
+		self:SetWorldDrawerOpen(false)
+	end
+	self.selectedView = viewId
+	if self.sidebar then
+		self.sidebar:SetSelected(self.selectedView)
+	end
+	self:RenderActiveView()
+	if self.inputBar then
+		self.inputBar.currentViewId = self.selectedView
+	end
+end
+
 function ns:OnSlashTargetApplied(parsed)
 	if not parsed then
 		return
 	end
-	if parsed.chatType == "CHANNEL" then
+	if parsed.isViewOnly or parsed.chatType == "HOME" then
+		self:SwitchViewOnly("HOME")
+		if self.inputBar and self.inputBar.SetTargetFromView then
+			self.inputBar:SetTargetFromView("HOME")
+		end
+	elseif parsed.chatType == "CHANNEL" then
 		if parsed.isWorldChannel or parsed.channelId == "WORLD" then
 			if not self.worldDrawerOpen then
 				self:SetWorldDrawerOpen(true)
 			end
 		elseif type(parsed.channelId) == "string" and string.sub(parsed.channelId, 1, 7) == "CUSTOM:" then
-			if self.worldDrawerOpen then
-				self:SetWorldDrawerOpen(false)
-			end
-			self.selectedView = parsed.channelId
-			if self.sidebar then
-				self.sidebar:SetSelected(self.selectedView)
-			end
-			self:RenderActiveView()
-			if self.inputBar then
-				self.inputBar.currentViewId = self.selectedView
-			end
+			self:SwitchViewOnly(parsed.channelId)
 		end
-	elseif self.worldDrawerOpen and (
-		parsed.chatType == "GUILD"
-		or parsed.chatType == "OFFICER"
-		or parsed.chatType == "PARTY"
-		or parsed.chatType == "RAID"
-		or parsed.chatType == "RAID_WARNING"
-		or parsed.chatType == "INSTANCE_CHAT"
-		or parsed.chatType == "SAY"
-		or parsed.chatType == "YELL"
-		or parsed.chatType == "WHISPER"
-		or parsed.chatType == "BN_WHISPER"
-	) then
-		self:SetWorldDrawerOpen(false)
+	elseif parsed.chatType == "GUILD" or parsed.chatType == "OFFICER" then
+		self:SwitchViewOnly("GUILD")
+	elseif parsed.chatType == "PARTY" or parsed.chatType == "RAID" or parsed.chatType == "RAID_WARNING" or parsed.chatType == "INSTANCE_CHAT" then
+		self:SwitchViewOnly("PARTY_RAID")
+	elseif parsed.chatType == "SAY" or parsed.chatType == "YELL" then
+		self:SwitchViewOnly("SAY_YELL")
+	elseif parsed.chatType == "WHISPER" then
+		local targetName = (not ns.IsSecret(parsed.target) and type(parsed.target) == "string" and parsed.target ~= "") and parsed.target or nil
+		local chanId = parsed.channelId or (targetName and ("WHISPER:" .. targetName) or nil)
+		if chanId then
+			if self.sidebar and targetName then
+				self.sidebar:EnsureDM(chanId, targetName, false, nil)
+			end
+			self:SwitchViewOnly(chanId)
+		end
+	elseif parsed.chatType == "BN_WHISPER" then
+		local bnetID = not ns.IsSecret(parsed.bnetID) and parsed.bnetID or nil
+		local targetName = (not ns.IsSecret(parsed.target) and type(parsed.target) == "string" and parsed.target ~= "") and parsed.target or nil
+		local chanId = parsed.channelId or (bnetID ~= nil and ("BN:" .. tostring(bnetID)) or (targetName and ("BN:" .. targetName) or nil))
+		if chanId then
+			local displayName = targetName or self:ResolveBNetName(bnetID)
+			if self.sidebar then
+				self.sidebar:EnsureDM(chanId, displayName, true, bnetID)
+			end
+			self:SwitchViewOnly(chanId)
+		end
 	end
 end
 
@@ -2388,6 +2791,11 @@ function ns:InitializeDB()
 	OysterChattingDB = copyDefaults(OysterChattingDB, DEFAULT_DB)
 	self.db = OysterChattingDB
 
+	if self.db.profile.sidebarMode == nil then
+		self.db.profile.sidebarMode = self.db.profile.sidebarCollapsed and "collapsed" or "expanded"
+	end
+	self.db.profile.sidebarCollapsed = (self.db.profile.sidebarMode == "collapsed")
+
 	if not self.db.profile.mentionsInitialized then
 		if #self.db.profile.mentions == 0 and UnitName then
 			local playerName = UnitName("player")
@@ -2449,8 +2857,14 @@ function ns:InitializeUI()
 
 	ns.UI.MainFrame:UpdateQuickStripPills(self.router)
 	ns.UI.MainFrame:SetWorldDrawerOpen(false)
-	if ns.UI.MainFrame.SetSidebarCollapsed then
-		ns.UI.MainFrame:SetSidebarCollapsed(self:IsSidebarCollapsed())
+	local initMode = self:GetSidebarMode()
+	if ns.UI.MainFrame.SetSidebarMode then
+		ns.UI.MainFrame:SetSidebarMode(initMode)
+	elseif ns.UI.MainFrame.SetSidebarCollapsed then
+		ns.UI.MainFrame:SetSidebarCollapsed(initMode == "collapsed")
+	end
+	if self.sidebar and self.sidebar.SetCompactMode then
+		self.sidebar:SetCompactMode(initMode == "compact")
 	end
 	self.messagePane:SetKeywordWatchEnabled(self:IsKeywordWatchEnabled())
 	self:RefreshJoinedChannels()
@@ -2467,6 +2881,9 @@ function ns:InitializeUI()
 
 	if ns.Config and ns.Config.Init then
 		ns.Config:Init(self)
+	end
+	if ns.UI.MinimapButton and ns.UI.MinimapButton.Create then
+		self.minimapButton = ns.UI.MinimapButton:Create(self)
 	end
 	self:HookDefaultChatOutput()
 	self:ApplyDefaultChatSuppression()

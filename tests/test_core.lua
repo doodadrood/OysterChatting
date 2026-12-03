@@ -3246,6 +3246,1301 @@ runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persist
 end)
 
 --------------------------------------------------------------------------------
+-- 8. Phase 5 Features (Minimap, Combat Interactions, Links, Slash Views, Compact Sidebar, Icons)
+--------------------------------------------------------------------------------
+runTest("UI/MinimapButton: supports standalone OneForAll-compatible button and LibDBIcon", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedMinimap = _G.Minimap
+	local savedSettings = _G.Settings
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedLibStub = _G.LibStub
+	local savedCompartment = _G.AddonCompartmentFrame
+	local savedDB = _G.OysterChattingDB
+
+	local createdByName = {}
+	local openedCategory = nil
+	local compartmentEntry = nil
+
+	local function makeMMWidget(wType, name, parent)
+		local scripts = {}
+		local w = {
+			wType = wType,
+			name = name,
+			parent = parent,
+			shown = true,
+			width = 31,
+			height = 31,
+			strata = "MEDIUM",
+			level = 1,
+			points = {},
+		}
+		function w:GetName() return self.name end
+		function w:SetParent(p) self.parent = p end
+		function w:GetParent() return self.parent end
+		function w:SetSize(wi, hi) self.width = wi; self.height = hi end
+		function w:GetWidth() return self.width end
+		function w:GetHeight() return self.height end
+		function w:SetFrameStrata(s) self.strata = s end
+		function w:GetFrameStrata() return self.strata end
+		function w:SetFrameLevel(l) self.level = l end
+		function w:GetFrameLevel() return self.level end
+		function w:SetPoint(...) table.insert(self.points, { ... }) end
+		function w:ClearAllPoints() self.points = {} end
+		function w:GetNumPoints() return #self.points end
+		function w:GetPoint(i) return unpack(self.points[i] or {}) end
+		function w:RegisterForClicks() end
+		function w:RegisterForDrag() end
+		function w:RegisterEvent() end
+		function w:HookScript() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateMaskTexture()
+			return { SetTexture = function() end, SetAllPoints = function() end }
+		end
+		function w:CreateTexture()
+			return {
+				SetSize = function() end,
+				SetPoint = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				AddMaskTexture = function() end,
+			}
+		end
+		if name then
+			createdByName[name] = w
+		end
+		return w
+	end
+
+	local minimapMock = {
+		width = 140,
+		GetWidth = function(self) return self.width end,
+		GetFrameLevel = function() return 2 end,
+		GetCenter = function() return 500, 500 end,
+		HookScript = function() end,
+	}
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.Minimap = minimapMock
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.LibStub = nil
+	_G.OysterChattingDB = nil
+	_G.Settings = {
+		OpenToCategory = function(id) openedCategory = id end,
+	}
+	_G.AddonCompartmentFrame = {
+		RegisterAddon = function(_, entry) compartmentEntry = entry end,
+	}
+	_G.CreateFrame = function(t, n, p)
+		return makeMMWidget(t, n, p)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			UI = {},
+			Config = { categoryID = 42 },
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/MinimapButton.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		local mainShown = true
+		testNs.mainFrame = {
+			IsShown = function() return mainShown end,
+			Show = function() mainShown = true end,
+			Hide = function() mainShown = false end,
+		}
+		testNs.utilityFrame = {
+			Show = function() end,
+			Hide = function() end,
+		}
+
+		-- 1. Standalone button compatible with OneForAll's collector
+		testNs.minimapButton = testNs.UI.MinimapButton:Create(testNs)
+		local btn = createdByName["OysterChattingMinimapButton"]
+		assertNotNil(btn, "standalone minimap button created")
+		assertEqual(btn:GetName(), "OysterChattingMinimapButton")
+		assertEqual(btn:GetParent(), minimapMock)
+		assertEqual(btn:GetWidth(), 31)
+		assertEqual(btn:GetHeight(), 31)
+		assertTrue(#btn.points > 0, "button anchored to Minimap initially")
+		assertNotNil(compartmentEntry, "AddonCompartmentFrame registered")
+
+		-- Left-click opens Settings; Right-click toggles windows
+		btn:GetScript("OnClick")(btn, "LeftButton")
+		assertEqual(openedCategory, 42, "Left-click opens OysterChatting settings")
+		btn:GetScript("OnClick")(btn, "RightButton")
+		assertFalse(mainShown, "Right-click hides windows")
+		btn:GetScript("OnClick")(btn, "RightButton")
+		assertTrue(mainShown, "second Right-click shows windows")
+
+		-- Show/Hide persistence
+		testNs:SetMinimapButtonShown(false)
+		assertFalse(testNs:IsMinimapButtonShown())
+		assertFalse(btn:IsShown())
+		assertTrue(testNs.db.profile.minimap.hide)
+		testNs:SetMinimapButtonShown(true)
+		assertTrue(testNs:IsMinimapButtonShown())
+		assertTrue(btn:IsShown())
+
+		-- Reparented into OneForAll collector bar -> UpdatePosition must NOT override points
+		local collectorBar = { name = "OneForAllMinimapCollectorBar" }
+		btn.parent = collectorBar
+		btn.points = { { "CENTER", collectorBar, "TOPLEFT", 20, -20 } }
+		testNs.minimapButton:UpdatePosition()
+		assertEqual(btn.points[1][2], collectorBar, "UpdatePosition leaves collected parent anchor intact")
+
+		-- 2. Optional LibDataBroker / LibDBIcon path
+		local registeredObj, registeredName, ldbiAction = nil, nil, nil
+		local ldbStub = {
+			NewDataObject = function(_, name, obj)
+				registeredName = name
+				registeredObj = obj
+				return obj
+			end,
+		}
+		local ldbiStub = {
+			Register = function(_, name, obj)
+				registeredName = name
+				registeredObj = obj
+			end,
+			Show = function(_, name) ldbiAction = "SHOW:" .. name end,
+			Hide = function(_, name) ldbiAction = "HIDE:" .. name end,
+			GetMinimapButton = function() return { name = "LibDBIcon10_OysterChatting" } end,
+		}
+		_G.LibStub = function(libName)
+			if libName == "LibDataBroker-1.1" then return ldbStub end
+			if libName == "LibDBIcon-1.0" then return ldbiStub end
+			return nil
+		end
+		local ldbNs = { UI = {}, Config = { categoryID = 99 }, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/MinimapButton.lua")("OysterChatting", ldbNs)
+		loadfile("Init.lua")("OysterChatting", ldbNs)
+		ldbNs:InitializeDB()
+		ldbNs.minimapButton = ldbNs.UI.MinimapButton:Create(ldbNs)
+		assertEqual(registeredName, "OysterChatting", "LibDBIcon registers OysterChatting")
+		assertEqual(ldbiAction, "SHOW:OysterChatting")
+		registeredObj.OnClick(nil, "LeftButton")
+		assertEqual(openedCategory, 99, "LibDBIcon Left-click opens Settings")
+		ldbNs:SetMinimapButtonShown(false)
+		assertEqual(ldbiAction, "HIDE:OysterChatting")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.Minimap = savedMinimap
+	_G.Settings = savedSettings
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.LibStub = savedLibStub
+	_G.AddonCompartmentFrame = savedCompartment
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/Toast + Init: respects allowCombatInteractions setting in combat", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedCTimer = _G.C_Timer
+	local savedDB = _G.OysterChattingDB
+
+	local inCombat = false
+	local framesByName = {}
+
+	local function makeCombatToastWidget(frameType, name)
+		local scripts = {}
+		local f = { frameType = frameType, name = name, shown = false, mouseEnabled = true, scripts = scripts, textValue = "" }
+		function f:SetSize() end
+		function f:SetMovable() end
+		function f:SetClampedToScreen() end
+		function f:SetFrameStrata() end
+		function f:SetBackdrop() end
+		function f:SetBackdropColor() end
+		function f:SetBackdropBorderColor() end
+		function f:RegisterForDrag() end
+		function f:RegisterForClicks() end
+		function f:RegisterEvent() end
+		function f:ClearAllPoints() end
+		function f:SetPoint() end
+		function f:SetAlpha() end
+		function f:EnableMouse(flag) self.mouseEnabled = flag and true or false end
+		function f:Show() self.shown = true end
+		function f:Hide() self.shown = false end
+		function f:IsShown() return self.shown end
+		function f:SetScript(ev, fn) scripts[ev] = fn end
+		function f:GetScript(ev) return scripts[ev] end
+		function f:CreateTexture()
+			return { SetWidth = function() end, SetSize = function() end, SetPoint = function() end, SetColorTexture = function() end, SetTexture = function() end, SetTexCoord = function() end }
+		end
+		function f:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetJustifyV() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			return fs
+		end
+		if name then
+			framesByName[name] = f
+		end
+		return f
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.C_Timer = nil
+	_G.OysterChattingDB = nil
+	_G.CreateFrame = makeCombatToastWidget
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/Toast.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+		testNs:InitializeDB()
+
+		local focusedCalls = 0
+		local selectedChan = nil
+		testNs.SelectChannel = function(_, cid) selectedChan = cid end
+		testNs.inputBar = { Focus = function() focusedCalls = focusedCalls + 1 end, SetTarget = function() focusedCalls = focusedCalls + 1 end }
+		testNs.toast = testNs.UI.Toast:Create(testNs)
+
+		-- Default: combat clicks disabled
+		assertFalse(testNs:IsAllowCombatInteractions())
+		inCombat = true
+		testNs.toast:OnCombatStart()
+		local card = testNs.toast:ShowToast({ channelId = "WHISPER:Bob", title = "Whisper from Bob", body = "help!" })
+		assertFalse(card.mouseEnabled, "toast click-through in combat by default")
+		assertEqual(card.hintText:GetText(), "In Combat")
+		card:GetScript("OnClick")(card, "LeftButton")
+		assertEqual(focusedCalls, 0, "combat click ignored when setting is off")
+
+		-- Enable combat interactions
+		testNs:SetAllowCombatInteractions(true)
+		assertTrue(testNs:IsAllowCombatInteractions())
+		assertTrue(card.mouseEnabled, "toggling setting ON immediately enables mouse on shown toast")
+		assertEqual(card.hintText:GetText(), "Click to reply")
+		card:GetScript("OnClick")(card, "LeftButton")
+		assertEqual(selectedChan, "WHISPER:Bob")
+		assertEqual(focusedCalls, 1, "combat click focuses input when setting is ON")
+
+		-- Hyperlink click in combat obeys setting
+		assertTrue(testNs:HandleHyperlinkClick("player:Alice", "|Hplayer:Alice|h[Alice]|h", "LeftButton"))
+		assertEqual(focusedCalls, 2, "player link click focuses input in combat when setting is ON")
+
+		-- Toggling OFF again restores click-through in combat
+		testNs:SetAllowCombatInteractions(false)
+		local card2 = testNs.toast:ShowToast({ channelId = "GUILD", title = "Mention", body = "ping" })
+		assertFalse(card2.mouseEnabled, "click-through restored when setting disabled in combat")
+		card2:GetScript("OnClick")(card2, "LeftButton")
+		assertEqual(focusedCalls, 2, "combat toast click blocked again")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.C_Timer = savedCTimer
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar + Init: Shift+click item linking works in & out of combat, deduplicates ticks, and guards secrets", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedHookSecureFunc = _G.hooksecurefunc
+	local savedChatFrameUtil = _G.ChatFrameUtil
+	local savedChatEditInsert = _G.ChatEdit_InsertLink
+	local savedHandleMod = _G.HandleModifiedItemClick
+	local savedIsModClick = _G.IsModifiedClick
+	local savedIsShift = _G.IsShiftKeyDown
+	local savedGetTime = _G.GetTime
+	local savedStackSplit = _G.StackSplitFrame
+	local savedDB = _G.OysterChattingDB
+
+	local inCombat = false
+	local nowTime = 100.5
+	local hooks = {}
+	local stackSplitHooks = {}
+	local modChatLink = false
+	local shiftDown = false
+	local secretLink = "__SECRET_LINK__"
+
+	local function makeLinkWidget()
+		local scripts = {}
+		local w = { text = "", focused = false, shown = true }
+		function w:SetAllPoints() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetHeight() end
+		function w:SetWidth() end
+		function w:SetSize() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFrameStrata() end
+		function w:SetClampedToScreen() end
+		function w:EnableMouse() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:Insert(t) self.text = (self.text or "") .. t end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:RegisterEvent() end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return { SetAllPoints = function() end, SetColorTexture = function() end }
+		end
+		function w:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetStringWidth() return 80 end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretLink end
+	_G.ChatFontNormal = {}
+	_G.GetTime = function() return nowTime end
+	_G.IsModifiedClick = function(action)
+		if action == "CHATLINK" then return modChatLink end
+		return false
+	end
+	_G.IsShiftKeyDown = function() return shiftDown end
+	_G.OysterChattingDB = nil
+	_G.hooksecurefunc = function(arg1, arg2, arg3)
+		if type(arg1) == "table" then
+			hooks[arg2] = arg3
+		else
+			hooks[arg1] = arg2
+		end
+	end
+	_G.ChatFrameUtil = { InsertLink = function() end }
+	_G.ChatEdit_InsertLink = function() end
+	_G.HandleModifiedItemClick = function() end
+	_G.StackSplitFrame = {
+		shown = false,
+		Hide = function(self) self.shown = false end,
+		HookScript = function(_, ev, fn) stackSplitHooks[ev] = fn end,
+	}
+	_G.CreateFrame = makeLinkWidget
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+		testNs:InitializeDB()
+		testNs.inputBar = testNs.UI.InputBar:Create(makeLinkWidget(), testNs)
+
+		local thunderfury = "|cffff8000|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r"
+
+		-- 1. Unfocused input box does NOT capture links
+		hooks["ChatEdit_InsertLink"](thunderfury)
+		assertEqual(testNs.inputBar.editBox:GetText(), "", "unfocused editBox ignores link")
+
+		-- 2. Focused + ChatFrameUtil.InsertLink + same-tick dedup with ChatEdit_InsertLink
+		testNs.inputBar:Focus()
+		hooks["InsertLink"](thunderfury)
+		assertEqual(testNs.inputBar.editBox:GetText(), thunderfury, "ChatFrameUtil.InsertLink inserts link")
+		hooks["ChatEdit_InsertLink"](thunderfury)
+		assertEqual(testNs.inputBar.editBox:GetText(), thunderfury, "duplicate same-tick ChatEdit_InsertLink ignored")
+
+		-- 3. StackSplitFrame auto-hides on same-tick link out of combat
+		_G.StackSplitFrame.shown = true
+		stackSplitHooks["OnShow"](_G.StackSplitFrame)
+		assertFalse(_G.StackSplitFrame.shown, "StackSplitFrame hidden after Shift+click link")
+
+		-- 4. Next tick + combat lockdown -> still inserts via HandleModifiedItemClick(CHATLINK) and HandleHyperlinkClick
+		inCombat = true
+		nowTime = 101.0
+		modChatLink = true
+		local flasks = "|cff1eff00|Hitem:13510::::::::60:::::|h[Flask]|h|r"
+		hooks["HandleModifiedItemClick"](flasks)
+		assertEqual(testNs.inputBar.editBox:GetText(), thunderfury .. flasks, "HandleModifiedItemClick inserts link in combat")
+
+		nowTime = 102.0
+		shiftDown = true
+		local lotus = "|cff1eff00|Hitem:13468::::::::60:::::|h[Black Lotus]|h|r"
+		assertTrue(testNs:HandleHyperlinkClick("item:13468", lotus, "LeftButton"))
+		assertEqual(testNs.inputBar.editBox:GetText(), thunderfury .. flasks .. lotus, "Shift+clicking chat link inserts into editBox")
+
+		-- 5. Secret link safely ignored
+		nowTime = 103.0
+		assertFalse(testNs.inputBar:InsertLink(secretLink), "secret link rejected safely")
+		assertEqual(testNs.inputBar.editBox:GetText(), thunderfury .. flasks .. lotus)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.hooksecurefunc = savedHookSecureFunc
+	_G.ChatFrameUtil = savedChatFrameUtil
+	_G.ChatEdit_InsertLink = savedChatEditInsert
+	_G.HandleModifiedItemClick = savedHandleMod
+	_G.IsModifiedClick = savedIsModClick
+	_G.IsShiftKeyDown = savedIsShift
+	_G.GetTime = savedGetTime
+	_G.StackSplitFrame = savedStackSplit
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("SlashParser + InputBar + Init: slash commands auto-switch views in & out of combat including /r and /h", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedSlashCmdList = _G.SlashCmdList
+	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
+	local savedDB = _G.OysterChattingDB
+
+	local inCombat = false
+
+	local function makeSlashViewWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() end
+		function w:AddMessage() end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChattingDB = nil
+	_G.CreateFrame = makeSlashViewWidget
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
+		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(testNs.mainFrame.sidebarContainer, testNs)
+		testNs.messagePane = testNs.UI.MessagePane:Create(testNs.mainFrame.paneContainer, testNs)
+		testNs.inputBar = testNs.UI.InputBar:Create(testNs.mainFrame.inputContainer, testNs)
+		testNs.lastReply = { chatType = "WHISPER", target = "Cabel Senior" }
+		testNs:SelectChannel("HOME")
+
+		-- 1. /g + space switches view to GUILD
+		testNs.inputBar.editBox:SetText("/g ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "GUILD", "/g switches view to GUILD")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD")
+
+		-- 2. /h + space returns to HOME and clears draft
+		testNs.inputBar.editBox:SetText("/h ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "HOME", "/h switches back to HOME")
+		assertEqual(testNs.inputBar.editBox:GetText(), "")
+
+		-- 3. In combat: /r + Enter (no trailing space) opens Cabel Senior DM window and keeps focus
+		inCombat = true
+		testNs.inputBar:OnCombatStart()
+		testNs.inputBar:Focus("/r")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(testNs.selectedView, "WHISPER:Cabel Senior", "/r in combat opens whisper DM window")
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:Cabel Senior"), "/r ensures DM row exists")
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
+		assertEqual(testNs.inputBar.editBox:GetText(), "")
+
+		-- 4. /p + Enter in combat opens PARTY_RAID view
+		testNs.inputBar.editBox:SetText("/p")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(testNs.selectedView, "PARTY_RAID", "/p opens Party / Raid window in combat")
+
+		-- 5. /s + space in combat opens SAY_YELL view
+		testNs.inputBar.editBox:SetText("/s ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "SAY_YELL", "/s opens Say / Yell window in combat")
+
+		-- 6. /h + Enter in combat returns to HOME + lastSocialTarget (SAY)
+		testNs.inputBar.editBox:SetText("/h")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(testNs.selectedView, "HOME", "/h returns to Home in combat")
+		assertEqual(testNs.inputBar.target.chatType, "SAY", "/h uses lastSocialTarget")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.SlashCmdList = savedSlashCmdList
+	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("MainFrame + Sidebar + Init: 3-state sidebar (< / > / v), compact DM labels, and mode persistence", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedDB = _G.OysterChattingDB
+
+	local function makeModeWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, shown = true, width = 148, height = 20 }
+		function w:SetAllPoints() end
+		function w:SetSize(wi, hi) self.width = wi; self.height = hi end
+		function w:SetWidth(wi) self.width = wi end
+		function w:GetWidth() return self.width end
+		function w:SetHeight(hi) self.height = hi end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:RegisterEvent() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.OysterChattingDB = nil
+	_G.CreateFrame = makeModeWidget
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		-- Compact DM helper unit assertions
+		assertEqual(testNs.UI.Sidebar.GetCompactDMLabel("Cabel Senior"), "Cabe")
+		assertEqual(testNs.UI.Sidebar.GetCompactDMLabel("Al"), "Al")
+		assertEqual(testNs.UI.Sidebar.GetCompactDMLabel("Thrall-Stormrage"), "Thra")
+
+		testNs:InitializeDB()
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(testNs.mainFrame.sidebarContainer, testNs)
+		testNs:SetSidebarMode(testNs:GetSidebarMode())
+
+		testNs.sidebar:EnsureDM("WHISPER:Cabel Senior", "Cabel Senior", false, nil, 100)
+		testNs.sidebar:EnsureDM("BN:77", "Al", true, 77, 99)
+
+		-- Initial expanded state
+		assertEqual(testNs:GetSidebarMode(), "expanded")
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), "<")
+		assertEqual(testNs.mainFrame.sidebarContainer:GetWidth(), 148)
+		assertEqual(testNs.sidebar.dmHeader:GetText(), "DIRECT MESSAGES")
+
+		-- Right-click toggle -> compact icon strip ("v")
+		testNs.mainFrame.sidebarToggleBtn:GetScript("OnClick")(testNs.mainFrame.sidebarToggleBtn, "RightButton")
+		assertEqual(testNs:GetSidebarMode(), "compact")
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), "v")
+		assertEqual(testNs.mainFrame.sidebarContainer:GetWidth(), 42)
+		assertTrue(testNs.mainFrame.sidebarContainer:IsShown())
+		assertFalse(testNs.sidebar.blizzChBtn:IsShown(), "compact mode hides Ch button")
+		assertEqual(testNs.sidebar.dmHeader:GetText(), "DM")
+		assertEqual(testNs.sidebar.dmRows[1].label:GetText(), "Al", "most recent DM row stays Al")
+		assertEqual(testNs.sidebar.dmRows[2].label:GetText(), "Cabe", "second DM truncated to Cabe")
+		assertTrue(string.find(testNs.sidebar.channelRows[1].label:GetText(), "|T", 1, true) ~= nil, "compact home row displays icon tag")
+
+		-- Reload persistence for compact mode
+		testNs:InitializeDB()
+		assertEqual(testNs:GetSidebarMode(), "compact", "compact mode persisted across reload")
+
+		-- Left-click from compact expands back to "<", next Left-click collapses to ">"
+		testNs.mainFrame.sidebarToggleBtn:GetScript("OnClick")(testNs.mainFrame.sidebarToggleBtn, "LeftButton")
+		assertEqual(testNs:GetSidebarMode(), "expanded")
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), "<")
+		assertEqual(testNs.mainFrame.sidebarContainer:GetWidth(), 148)
+
+		testNs.mainFrame.sidebarToggleBtn:GetScript("OnClick")(testNs.mainFrame.sidebarToggleBtn, "LeftButton")
+		assertEqual(testNs:GetSidebarMode(), "collapsed")
+		assertEqual(testNs.mainFrame.sidebarToggleBtn.labelText:GetText(), ">")
+		assertFalse(testNs.mainFrame.sidebarContainer:IsShown())
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Config + Sidebar + Init: channel group & channel icon assignment, FormatIconTag, and reload persistence", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedSlashCmdList = _G.SlashCmdList
+	local savedSlashOyster = _G.SLASH_OYSTERCHATTING1
+	local savedDB = _G.OysterChattingDB
+
+	local secretStr = "__SECRET_ICON__"
+
+	local function makeIconWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, shown = true, checked = false, text = "" }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:RegisterEvent() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetTextInsets() end
+		function w:SetFocus() end
+		function w:ClearFocus() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetChecked(v) self.checked = v and true or false end
+		function w:GetChecked() return self.checked end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return { shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end, ClearAllPoints = function() end, SetAllPoints = function() end, SetPoint = function() end, SetSize = function() end, SetColorTexture = function() end, SetTexture = function() end, SetTexCoord = function() end, SetVertexColor = function() end }
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretStr end
+	_G.ChatFontNormal = {}
+	_G.SlashCmdList = {}
+	_G.SLASH_OYSTERCHATTING1 = nil
+	_G.OysterChattingDB = nil
+	_G.CreateFrame = makeIconWidget
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
+		loadfile("Config.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		-- FormatIconTag formatting & secret safety
+		assertEqual(testNs.FormatIconTag("Interface\\TargetingFrame\\UI-RaidTargetingIcon_7", 14), "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_7:14:14|t")
+		assertEqual(testNs.FormatIconTag("Interface\\Icons\\INV_Misc_Coin_02", 12), "|TInterface\\Icons\\INV_Misc_Coin_02:12:12:0:0:64:64:4:60:4:60|t")
+		assertEqual(testNs.FormatIconTag(secretStr, 12), "")
+
+		testNs:InitializeDB()
+		testNs.Config:RegisterSlashCommands(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(makeIconWidget("Frame", "SB"), testNs)
+
+		-- Create group via GroupPopup & pick Skull icon
+		testNs:OpenGroupPopup(nil)
+		local gp = testNs.Config.groupPopup
+		assertNotNil(gp.iconGrid)
+		assertEqual(#gp.iconGrid.buttons, #testNs.CHANNEL_ICONS)
+		gp.nameBox:SetText("Mythic")
+		gp.channelCheckPool[1]:SetChecked(true)
+		gp.iconGrid.buttons[8]:GetScript("OnClick")(gp.iconGrid.buttons[8]) -- Skull
+		gp.saveBtn:GetScript("OnClick")(gp.saveBtn)
+
+		local grp = testNs:GetCustomGroups()[1]
+		assertNotNil(grp)
+		assertEqual(grp.icon, "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
+		assertTrue(testNs:HasCustomChannelIcon(grp.id))
+		assertEqual(testNs:GetChannelIcon(grp.id), "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
+
+		-- Group row in expanded sidebar shows custom icon instead of '+'
+		local groupRowText = nil
+		for _, row in ipairs(testNs.sidebar.channelRows) do
+			if row:IsShown() and row.channelId == grp.id then
+				groupRowText = row.label:GetText()
+			end
+		end
+		assertNotNil(groupRowText)
+		assertTrue(string.find(groupRowText, "UI-RaidTargetingIcon_8", 1, true) ~= nil, "group row shows assigned icon")
+
+		-- Context menu has Change Icon... and IconPickerPopup updates built-in channel icon
+		local guildMenu = testNs:BuildChannelContextMenuItems({ id = "GUILD", kind = "STATIC", label = "Guild" })
+		local changeIconItem = nil
+		for _, item in ipairs(guildMenu) do
+			if item.text == "Change Icon..." then
+				changeIconItem = item
+			end
+		end
+		assertNotNil(changeIconItem, "Change Icon... menu item present")
+		changeIconItem.onClick()
+		local ip = testNs.Config.iconPickerPopup
+		assertNotNil(ip)
+		assertTrue(ip:IsShown())
+		ip.iconGrid.buttons[9]:GetScript("OnClick")(ip.iconGrid.buttons[9]) -- Shell
+		assertFalse(ip:IsShown())
+		assertEqual(testNs:GetChannelIcon("GUILD"), "Interface\\Icons\\INV_Misc_Shell_03")
+
+		-- Persistence across reload
+		testNs:InitializeDB()
+		assertEqual(testNs:GetChannelIcon(grp.id), "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
+		assertEqual(testNs:GetChannelIcon("GUILD"), "Interface\\Icons\\INV_Misc_Shell_03")
+
+		-- Reset Default restores default GUILD icon
+		testNs:OpenIconPickerPopup("GUILD", "Guild")
+		testNs.Config.iconPickerPopup.resetBtn:GetScript("OnClick")(testNs.Config.iconPickerPopup.resetBtn)
+		assertFalse(testNs:HasCustomChannelIcon("GUILD"))
+		assertEqual(testNs:GetChannelIcon("GUILD"), testNs.DEFAULT_CHANNEL_ICONS.GUILD)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.SlashCmdList = savedSlashCmdList
+	_G.SLASH_OYSTERCHATTING1 = savedSlashOyster
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves tellTarget, opens BNet DM, and preserves K-strings", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedHookSecureFunc = _G.hooksecurefunc
+	local savedNativeBox = _G.ChatFrame1EditBox
+	local savedChatUtil = _G.ChatFrameUtil
+	local savedBattleNet = _G.C_BattleNet
+	local savedBNNum = _G.BNGetNumFriends
+	local savedBNetGetID = _G.BNet_GetBNetIDAccount
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChattingDB
+
+	local hooks = {}
+	local nativeBoxScripts = {}
+	local nativeAttrs = { chatType = "GUILD", tellTarget = nil }
+	local nowTime = 500.0
+
+	local nativeBox = {
+		text = "",
+		alpha = 0,
+		focused = false,
+		SetText = function(self, t) self.text = t end,
+		GetText = function(self) return self.text end,
+		SetAlpha = function(self, a) self.alpha = a end,
+		SetIgnoreParentAlpha = function() end,
+		GetAttribute = function(_, key) return nativeAttrs[key] end,
+		Hide = function() end,
+		ClearFocus = function(self) self.focused = false end,
+		SetFocus = function(self)
+			self.focused = true
+			if nativeBoxScripts.OnEditFocusGained then
+				nativeBoxScripts.OnEditFocusGained(self)
+			end
+		end,
+		HookScript = function(_, ev, fn)
+			nativeBoxScripts[ev] = fn
+		end,
+	}
+
+	local function makeBNWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() end
+		function w:AddMessage() end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.GetTime = function() return nowTime end
+	_G.OysterChattingDB = nil
+	_G.hooksecurefunc = function(arg1, arg2, arg3)
+		if type(arg1) == "table" then
+			hooks[arg2] = arg3
+		else
+			hooks[arg1] = arg2
+		end
+	end
+	_G.ChatFrame1EditBox = nativeBox
+	_G.ChatFrameUtil = {
+		SendBNetTell = function(target)
+			nativeAttrs.chatType = "BN_WHISPER"
+			nativeAttrs.tellTarget = target
+			if hooks.SendBNetTell then
+				hooks.SendBNetTell(target)
+			end
+			nativeBox:SetFocus()
+		end,
+		SendTell = function(target)
+			nativeAttrs.chatType = "WHISPER"
+			nativeAttrs.tellTarget = target
+			if hooks.SendTell then
+				hooks.SendTell(target)
+			end
+			nativeBox:SetFocus()
+		end,
+	}
+	_G.BNGetNumFriends = function() return 1 end
+	_G.BNet_GetBNetIDAccount = function(token)
+		if token == "|Ks12|k" then
+			return 42
+		end
+		return nil
+	end
+	_G.C_BattleNet = {
+		GetAccountInfoByID = function(id)
+			if id == 42 then
+				return { accountName = "|Ks12|k", battleTag = "Schmitty#1234" }
+			elseif id == 88 then
+				return { accountName = "Arrgobast", battleTag = "Arrgo#9999" }
+			end
+			return nil
+		end,
+		GetFriendAccountInfo = function(idx)
+			if idx == 1 then
+				return { bnetAccountID = 88, accountName = "|Ks88|k", battleTag = "Arrgo#9999", gameAccountInfo = { characterName = "Arrgorogue" } }
+			end
+			return nil
+		end,
+	}
+	_G.CreateFrame = makeBNWidget
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/MainFrame.lua")("OysterChatting", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChatting", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
+		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(testNs.mainFrame.sidebarContainer, testNs)
+		testNs.messagePane = testNs.UI.MessagePane:Create(testNs.mainFrame.paneContainer, testNs)
+		testNs.inputBar = testNs.UI.InputBar:Create(testNs.mainFrame.inputContainer, testNs)
+		testNs.lastReply = nil
+		testNs:SelectChannel("HOME")
+
+		-- 1. Compact DM label must NEVER slice a |K...|k privacy token
+		assertEqual(testNs.UI.Sidebar.GetCompactDMLabel("|Ks12|k"), "|Ks12|k", "compact DM preserves K-string intact")
+
+		-- 2. Clicking Whisper on BNet friend Schmitty (|Ks12|k) with NO lastReply switches view, strips #1234, sets pill & focuses input
+		_G.ChatFrameUtil.SendBNetTell("|Ks12|k")
+		assertEqual(testNs.selectedView, "BN:42", "switches main view to Schmitty BN DM")
+		assertNotNil(testNs.sidebar:GetDMInfo("BN:42"), "creates BN:42 row in sidebar")
+		assertEqual(testNs.sidebar:GetDMInfo("BN:42").displayName, "Schmitty", "strips #1234 when accountName is K-string")
+		assertEqual(testNs.inputBar.target.chatType, "BN_WHISPER")
+		assertEqual(testNs.inputBar.target.bnetID, 42)
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Schmitty (BN)] >")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "focuses OysterChattingInputBox")
+
+		-- 3. Also test fallback via C_BattleNet.GetFriendAccountInfo when BNet_GetBNetIDAccount returns nil
+		nowTime = 502.0
+		_G.ChatFrameUtil.SendBNetTell("|Ks88|k")
+		assertEqual(testNs.selectedView, "BN:88", "resolves K-string via friend scan when BNet_GetBNetIDAccount is nil")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Arrgobast (BN)] >")
+
+		-- 4. Subsequent normal Enter focus on ChatFrame1EditBox (with GUILD) does NOT reuse consumed pendingBNetTellTarget
+		testNs:SelectChannel("HOME")
+		testNs.inputBar:ClearFocus()
+		nativeAttrs.chatType = "GUILD"
+		nativeAttrs.tellTarget = nil
+		nativeBox:SetFocus()
+		assertEqual(testNs.selectedView, "HOME", "normal Enter redirect stays on HOME")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.hooksecurefunc = savedHookSecureFunc
+	_G.ChatFrame1EditBox = savedNativeBox
+	_G.ChatFrameUtil = savedChatUtil
+	_G.C_BattleNet = savedBattleNet
+	_G.BNGetNumFriends = savedBNNum
+	_G.BNet_GetBNetIDAccount = savedBNetGetID
+	_G.GetTime = savedGetTime
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

@@ -85,6 +85,12 @@ function InputBar:Create(parent, addon)
 	self.pendingCombatSlash = nil
 	self.redirectPending = false
 	self.updatingNativeAlpha = false
+	self.lastLinkInsertTime = nil
+	self.lastLinkInsertText = nil
+	self.pendingBNetTellTarget = nil
+	self.pendingBNetTellTime = nil
+	self.pendingWhisperTellTarget = nil
+	self.pendingWhisperTellTime = nil
 	self.autoCompleteMatches = {}
 	self.autoCompleteIndex = 1
 	self.autoCompleteVisible = false
@@ -182,11 +188,33 @@ function InputBar:Create(parent, addon)
 	editBox:SetFontObject(ChatFontNormal)
 	editBox:SetHistoryLines(32)
 	editBox:SetMaxLetters(MAX_CHAT_LETTERS)
+	if editBox.SetCountInvisibleLetters then
+		editBox:SetCountInvisibleLetters(false)
+	end
 	editBox:SetAltArrowKeyMode(false)
 	editBox:SetPoint("LEFT", pillText, "RIGHT", 6, 0)
 	editBox:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
 	editBox:SetHeight(20)
 	self.editBox = editBox
+
+	local function buildParserContext(text)
+		local replyCtx = addon and addon.GetLastReply and addon:GetLastReply() or nil
+		local candidates = nil
+		if type(text) == "string" and string.sub(text, 1, 1) == "/" and addon and addon.GetWhisperCandidates then
+			candidates = addon:GetWhisperCandidates()
+		end
+		local resolveChannelFn = nil
+		if addon and addon.ResolveChannelNumber then
+			resolveChannelFn = function(num)
+				return addon:ResolveChannelNumber(num)
+			end
+		end
+		return {
+			lastReply = replyCtx,
+			candidates = candidates,
+			resolveChannel = resolveChannelFn,
+		}
+	end
 
 	editBox:SetScript("OnTextChanged", function(box, userInput)
 		self:UpdateTypingBadge()
@@ -202,22 +230,7 @@ function InputBar:Create(parent, addon)
 			return
 		end
 		if addon and addon.slashParser then
-			local replyCtx = addon.GetLastReply and addon:GetLastReply() or nil
-			local candidates = nil
-			if string.sub(text, 1, 1) == "/" and addon.GetWhisperCandidates then
-				candidates = addon:GetWhisperCandidates()
-			end
-			local resolveChannelFn = nil
-			if addon.ResolveChannelNumber then
-				resolveChannelFn = function(num)
-					return addon:ResolveChannelNumber(num)
-				end
-			end
-			local parsed = addon.slashParser:Parse(text, {
-				lastReply = replyCtx,
-				candidates = candidates,
-				resolveChannel = resolveChannelFn,
-			})
+			local parsed = addon.slashParser:Parse(text, buildParserContext(text))
 			if parsed then
 				if parsed.isReply and not parsed.target and not parsed.bnetID then
 					return
@@ -306,6 +319,26 @@ function InputBar:Create(parent, addon)
 
 		-- Forward non-overridden Blizzard/addon slash commands (/reload, /who, /oyster, /shf)
 		if string.sub(text, 1, 1) == "/" then
+			-- Handle target/view-switching slash commands entered without trailing space (works in and out of combat)
+			if addon and addon.slashParser then
+				local parsed = addon.slashParser:Parse(text .. " ", buildParserContext(text .. " "))
+				if parsed and (parsed.remainder or "") == "" then
+					if parsed.isReply and not parsed.target and not parsed.bnetID then
+						box:SetText("")
+						box:ClearFocus()
+						return
+					end
+					self:HideAutoComplete()
+					self:ApplyParsedTarget(parsed)
+					box:SetText("")
+					if parsed.isViewOnly then
+						box:ClearFocus()
+					elseif box.SetCursorPosition then
+						box:SetCursorPosition(0)
+					end
+					return
+				end
+			end
 			if self.inCombat or (InCombatLockdown and InCombatLockdown()) then
 				local kind, handler, cmdRaw, args = resolveSlashCommand(text)
 				if kind == "SAFE" and type(handler) == "function" then
@@ -417,19 +450,69 @@ function InputBar:Create(parent, addon)
 
 	self:CreateAutoCompleteFrame()
 
-	if not self.linkHookInstalled and hooksecurefunc and ChatEdit_InsertLink then
+	if not self.linkHookInstalled and hooksecurefunc then
 		self.linkHookInstalled = true
-		hooksecurefunc("ChatEdit_InsertLink", function(link)
-			if InCombatLockdown and InCombatLockdown() then
-				return
+		if ChatFrameUtil and type(ChatFrameUtil.InsertLink) == "function" then
+			hooksecurefunc(ChatFrameUtil, "InsertLink", function(link)
+				self:InsertLink(link)
+			end)
+		end
+		if type(ChatEdit_InsertLink) == "function" then
+			hooksecurefunc("ChatEdit_InsertLink", function(link)
+				self:InsertLink(link)
+			end)
+		end
+		if type(HandleModifiedItemClick) == "function" then
+			hooksecurefunc("HandleModifiedItemClick", function(link)
+				if IsModifiedClick and IsModifiedClick("CHATLINK") then
+					self:InsertLink(link)
+				end
+			end)
+		end
+		if StackSplitFrame and StackSplitFrame.HookScript then
+			StackSplitFrame:HookScript("OnShow", function(sf)
+				if self.lastLinkInsertTime ~= nil and GetTime and GetTime() == self.lastLinkInsertTime then
+					if not (InCombatLockdown and InCombatLockdown()) then
+						sf:Hide()
+					end
+					if self.editBox and self.editBox.SetFocus then
+						self.editBox:SetFocus()
+					end
+				end
+			end)
+		end
+	end
+
+	if not self.tellHookInstalled and hooksecurefunc then
+		self.tellHookInstalled = true
+		local function recordBNetTell(target)
+			if not (addon and addon.IsSecret and addon.IsSecret(target)) and type(target) == "string" and target ~= "" then
+				self.pendingBNetTellTarget = target
+				self.pendingBNetTellTime = GetTime and GetTime() or 0
+				self.pendingWhisperTellTarget = nil
+				self.pendingWhisperTellTime = nil
 			end
-			if addon and addon.IsSecret and addon.IsSecret(link) then
-				return
+		end
+		local function recordWhisperTell(target)
+			if not (addon and addon.IsSecret and addon.IsSecret(target)) and type(target) == "string" and target ~= "" then
+				self.pendingWhisperTellTarget = target
+				self.pendingWhisperTellTime = GetTime and GetTime() or 0
+				self.pendingBNetTellTarget = nil
+				self.pendingBNetTellTime = nil
 			end
-			if self.editBox and self.editBox:HasFocus() and type(link) == "string" then
-				self.editBox:Insert(link)
-			end
-		end)
+		end
+		if ChatFrameUtil and type(ChatFrameUtil.SendBNetTell) == "function" then
+			hooksecurefunc(ChatFrameUtil, "SendBNetTell", recordBNetTell)
+		end
+		if type(ChatFrame_SendBNetTell) == "function" then
+			hooksecurefunc("ChatFrame_SendBNetTell", recordBNetTell)
+		end
+		if ChatFrameUtil and type(ChatFrameUtil.SendTell) == "function" then
+			hooksecurefunc(ChatFrameUtil, "SendTell", recordWhisperTell)
+		end
+		if type(ChatFrame_SendTell) == "function" then
+			hooksecurefunc("ChatFrame_SendTell", recordWhisperTell)
+		end
 	end
 
 	if not self.nativeBoxHooked and ChatFrame1EditBox and ChatFrame1EditBox.HookScript then
@@ -489,28 +572,61 @@ function InputBar:Create(parent, addon)
 					end
 				end
 
+				local safeType = nil
+				local safeTarget = nil
 				if nativeBox.GetAttribute then
 					local attrType = nativeBox:GetAttribute("chatType")
 					local tellTarget = nativeBox:GetAttribute("tellTarget")
-					local safeType = not (addon and addon.IsSecret and addon.IsSecret(attrType)) and attrType or nil
-					local safeTarget = not (addon and addon.IsSecret and addon.IsSecret(tellTarget)) and tellTarget or nil
-					if safeType == "WHISPER" and type(safeTarget) == "string" and safeTarget ~= "" then
-						self.target = {
-							chatType = "WHISPER",
-							target = safeTarget,
-							label = safeTarget,
-						}
-						self:UpdatePill()
-					elseif safeType == "BN_WHISPER" then
+					safeType = not (addon and addon.IsSecret and addon.IsSecret(attrType)) and attrType or nil
+					safeTarget = not (addon and addon.IsSecret and addon.IsSecret(tellTarget)) and tellTarget or nil
+				end
+
+				local now = GetTime and GetTime() or 0
+				local pendingBN = nil
+				if self.pendingBNetTellTarget and (not GetTime or (now - (self.pendingBNetTellTime or 0)) <= 1.0) then
+					pendingBN = self.pendingBNetTellTarget
+				end
+				local pendingW = nil
+				if self.pendingWhisperTellTarget and (not GetTime or (now - (self.pendingWhisperTellTime or 0)) <= 1.0) then
+					pendingW = self.pendingWhisperTellTarget
+				end
+				self.pendingBNetTellTarget = nil
+				self.pendingBNetTellTime = nil
+				self.pendingWhisperTellTarget = nil
+				self.pendingWhisperTellTime = nil
+
+				if safeType == "BN_WHISPER" or pendingBN ~= nil then
+					local targetToken = (type(safeTarget) == "string" and safeTarget ~= "") and safeTarget or pendingBN
+					local resolved = addon and addon.ResolveBNetTarget and addon:ResolveBNetTarget(targetToken) or nil
+					if not resolved and targetToken == nil then
 						local lastReply = addon and addon.GetLastReply and addon:GetLastReply() or nil
 						if type(lastReply) == "table" and lastReply.chatType == "BN_WHISPER" and lastReply.bnetID then
-							self:ApplyParsedTarget({
-								chatType = "BN_WHISPER",
-								target = lastReply.target,
+							resolved = {
 								bnetID = lastReply.bnetID,
-								label = (lastReply.target or tostring(lastReply.bnetID)) .. " (BN)",
-							})
+								displayName = lastReply.target or tostring(lastReply.bnetID),
+							}
 						end
+					end
+					if resolved and resolved.bnetID ~= nil then
+						self:ApplyParsedTarget({
+							chatType = "BN_WHISPER",
+							channelId = "BN:" .. tostring(resolved.bnetID),
+							target = resolved.displayName,
+							bnetID = resolved.bnetID,
+							label = (resolved.displayName or tostring(resolved.bnetID)) .. " (BN)",
+							isReply = false,
+						})
+					end
+				elseif safeType == "WHISPER" or pendingW ~= nil then
+					local whisperTarget = (type(safeTarget) == "string" and safeTarget ~= "") and safeTarget or pendingW
+					if type(whisperTarget) == "string" and whisperTarget ~= "" then
+						self:ApplyParsedTarget({
+							chatType = "WHISPER",
+							channelId = "WHISPER:" .. whisperTarget,
+							target = whisperTarget,
+							label = whisperTarget,
+							isReply = false,
+						})
 					end
 				end
 
@@ -549,6 +665,34 @@ function InputBar:Create(parent, addon)
 		self:OnCombatStart()
 	end
 	return self
+end
+
+function InputBar:InsertLink(link)
+	if not self.editBox then
+		return false
+	end
+	if self.addon and self.addon.IsSecret and self.addon.IsSecret(link) then
+		return false
+	end
+	if type(link) ~= "string" or link == "" then
+		return false
+	end
+	local focused = self.isFocused == true
+		or (self.editBox.HasFocus and self.editBox:HasFocus() == true)
+	if not focused then
+		return false
+	end
+	local now = GetTime and GetTime() or nil
+	if now ~= nil and self.lastLinkInsertTime == now and self.lastLinkInsertText == link then
+		return false
+	end
+	self.lastLinkInsertTime = now
+	self.lastLinkInsertText = link
+	if self.editBox.Insert then
+		self.editBox:Insert(link)
+	end
+	self:UpdateTypingBadge()
+	return true
 end
 
 function InputBar:IsNativeChatAllowed()
@@ -619,13 +763,20 @@ function InputBar:ApplyParsedTarget(parsed)
 		return
 	end
 	self.pendingCombatSlash = nil
+	if parsed.isViewOnly then
+		if self.addon and self.addon.OnSlashTargetApplied then
+			self.addon:OnSlashTargetApplied(parsed)
+		end
+		self:UpdatePill()
+		return
+	end
 	self.target = {
 		chatType = parsed.chatType,
 		target = parsed.target,
 		bnetID = parsed.bnetID,
 		label = parsed.label or parsed.chatType,
 	}
-	if parsed.chatType == "GUILD" or parsed.chatType == "PARTY" or parsed.chatType == "RAID"
+	if parsed.chatType == "GUILD" or parsed.chatType == "OFFICER" or parsed.chatType == "PARTY" or parsed.chatType == "RAID"
 		or parsed.chatType == "RAID_WARNING" or parsed.chatType == "SAY" or parsed.chatType == "YELL"
 	then
 		self.lastSocialTarget = {
@@ -1088,6 +1239,18 @@ function InputBar:CommitAutoCompleteCandidate(candidate)
 	end
 	self:UpdatePill()
 	self:HideAutoComplete()
+	if self.addon and self.addon.OnSlashTargetApplied then
+		local chanId = (self.target.chatType == "BN_WHISPER")
+			and ("BN:" .. tostring(self.target.bnetID))
+			or ("WHISPER:" .. tostring(self.target.target))
+		self.addon:OnSlashTargetApplied({
+			chatType = self.target.chatType,
+			channelId = chanId,
+			target = self.target.target,
+			bnetID = self.target.bnetID,
+			label = self.target.label,
+		})
+	end
 	if self.editBox then
 		self.editBox:SetText("")
 		if self.editBox.SetCursorPosition then

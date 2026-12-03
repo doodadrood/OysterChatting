@@ -149,6 +149,9 @@ function MainFrame:Create(addon)
 	local sidebarToggleBtn = CreateFrame("Button", nil, header, "BackdropTemplate")
 	sidebarToggleBtn:SetSize(20, 18)
 	sidebarToggleBtn:SetPoint("LEFT", header, "LEFT", 6, 0)
+	if sidebarToggleBtn.RegisterForClicks then
+		sidebarToggleBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	end
 	sidebarToggleBtn:SetBackdrop({
 		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
 		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -166,24 +169,34 @@ function MainFrame:Create(addon)
 	toggleText:SetTextColor(0.96, 0.88, 0.62)
 	sidebarToggleBtn.labelText = toggleText
 
-	sidebarToggleBtn:SetScript("OnClick", function()
+	sidebarToggleBtn:SetScript("OnClick", function(_, button)
+		if button == "RightButton" then
+			if addon and addon.ToggleSidebarCompact then
+				addon:ToggleSidebarCompact()
+			else
+				self:SetSidebarMode(self.sidebarMode == "compact" and "expanded" or "compact")
+			end
+			return
+		end
 		if addon and addon.ToggleSidebarCollapsed then
 			addon:ToggleSidebarCollapsed()
 		else
-			self:SetSidebarCollapsed(not self.sidebarCollapsed)
+			self:SetSidebarMode(self.sidebarMode == "expanded" and "collapsed" or "expanded")
 		end
 	end)
 	sidebarToggleBtn:SetScript("OnEnter", function(btn)
 		btn:SetBackdropColor(0.20, 0.22, 0.28, 0.96)
 		if GameTooltip then
 			GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-			if self.sidebarCollapsed then
-				GameTooltip:AddLine("Expand Channels Sidebar", 1, 0.82, 0)
-				GameTooltip:AddLine("Show Channels & Direct Messages list.", 0.75, 0.85, 0.95, true)
-			else
-				GameTooltip:AddLine("Collapse Channels Sidebar", 1, 0.82, 0)
-				GameTooltip:AddLine("Give more horizontal space to the chat window.", 0.75, 0.85, 0.95, true)
+			local modeLabel = "Expanded"
+			if self.sidebarMode == "collapsed" then
+				modeLabel = "Collapsed"
+			elseif self.sidebarMode == "compact" then
+				modeLabel = "Compact Icon Strip"
 			end
+			GameTooltip:AddLine("Channels Sidebar (" .. modeLabel .. ")", 1, 0.82, 0)
+			GameTooltip:AddLine("Left-click: Expand / Collapse sidebar", 0.75, 0.85, 0.95, true)
+			GameTooltip:AddLine("Right-click: Toggle compact icon strip (v)", 0.75, 0.85, 0.95, true)
 			if (self.unreadDMCount or 0) > 0 then
 				GameTooltip:AddLine("Unread Direct Messages: " .. tostring(self.unreadDMCount), 1.0, 0.55, 1.0, true)
 			end
@@ -252,6 +265,7 @@ function MainFrame:Create(addon)
 	worldBtn.labelText = worldText
 
 	self.addon = addon
+	self.sidebarMode = "expanded"
 	self.sidebarCollapsed = false
 	self.unreadDMCount = 0
 	self.worldDrawerOpen = false
@@ -477,16 +491,15 @@ function MainFrame:SetWorldGlow(active, keyword, hitCount)
 	self:UpdateWorldButtonVisuals()
 end
 
-function MainFrame:SetSidebarCollapsed(collapsed)
-	self.sidebarCollapsed = collapsed and true or false
+function MainFrame:SetSidebarMode(mode)
+	local valid = (mode == "collapsed" or mode == "compact") and mode or "expanded"
+	self.sidebarMode = valid
+	self.sidebarCollapsed = (valid == "collapsed")
 	local frame = self.frame
 	if not frame then
 		return
 	end
-	if frame.sidebarToggleBtn and frame.sidebarToggleBtn.labelText then
-		frame.sidebarToggleBtn.labelText:SetText(self.sidebarCollapsed and ">" or "<")
-	end
-	if self.sidebarCollapsed then
+	if valid == "collapsed" then
 		if frame.sidebarContainer and frame.sidebarContainer.Hide then
 			frame.sidebarContainer:Hide()
 		end
@@ -499,8 +512,13 @@ function MainFrame:SetSidebarCollapsed(collapsed)
 			frame.rightContainer:SetPoint("BOTTOMRIGHT", frame.body, "BOTTOMRIGHT", 0, 0)
 		end
 	else
-		if frame.sidebarContainer and frame.sidebarContainer.Show then
-			frame.sidebarContainer:Show()
+		if frame.sidebarContainer then
+			if frame.sidebarContainer.SetWidth then
+				frame.sidebarContainer:SetWidth(valid == "compact" and 42 or 148)
+			end
+			if frame.sidebarContainer.Show then
+				frame.sidebarContainer:Show()
+			end
 		end
 		if frame.divider and frame.divider.Show then
 			frame.divider:Show()
@@ -514,6 +532,10 @@ function MainFrame:SetSidebarCollapsed(collapsed)
 	self:SetSidebarUnreadDMCount(self.unreadDMCount)
 end
 
+function MainFrame:SetSidebarCollapsed(collapsed)
+	self:SetSidebarMode(collapsed and "collapsed" or "expanded")
+end
+
 function MainFrame:SetSidebarUnreadDMCount(count)
 	self.unreadDMCount = (type(count) == "number" and count > 0) and math.floor(count) or 0
 	local frame = self.frame
@@ -521,7 +543,8 @@ function MainFrame:SetSidebarUnreadDMCount(count)
 	if not btn then
 		return
 	end
-	if self.sidebarCollapsed and self.unreadDMCount > 0 then
+	local mode = self.sidebarMode or (self.sidebarCollapsed and "collapsed" or "expanded")
+	if mode == "collapsed" and self.unreadDMCount > 0 then
 		if btn.labelText then
 			btn.labelText:SetText(">!")
 			btn.labelText:SetTextColor(1.0, 0.55, 1.0)
@@ -533,8 +556,14 @@ function MainFrame:SetSidebarUnreadDMCount(count)
 			btn:SetBackdropBorderColor(0.95, 0.45, 0.95, 0.95)
 		end
 	else
+		local glyph = "<"
+		if mode == "collapsed" then
+			glyph = ">"
+		elseif mode == "compact" then
+			glyph = "v"
+		end
 		if btn.labelText then
-			btn.labelText:SetText(self.sidebarCollapsed and ">" or "<")
+			btn.labelText:SetText(glyph)
 			btn.labelText:SetTextColor(0.96, 0.88, 0.62)
 		end
 		if btn.SetBackdropColor then

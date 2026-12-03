@@ -17,6 +17,28 @@ local function isDMChannel(channelId)
 		and (string.sub(channelId, 1, 8) == "WHISPER:" or string.sub(channelId, 1, 3) == "BN:")
 end
 
+--- Extract up to 4 characters of the first name for compact sidebar DM chips.
+function Sidebar.GetCompactDMLabel(displayName, isSecretFn)
+	local fn = isSecretFn or (_G and _G.issecretvalue)
+	if type(fn) == "function" then
+		local ok, res = pcall(fn, displayName)
+		if ok and res then
+			return "DM"
+		end
+	end
+	if type(displayName) ~= "string" or displayName == "" then
+		return "DM"
+	end
+	if string.find(displayName, "|K", 1, true) then
+		return displayName
+	end
+	local first = string.match(displayName, "^%s*([^%s%-]+)") or displayName
+	if first == "" then
+		return "DM"
+	end
+	return string.sub(first, 1, 4)
+end
+
 local function nowTimestamp()
 	if time then
 		return time()
@@ -47,6 +69,9 @@ local function createHeaderMiniButton(parent, label, width, onClick, tooltipTitl
 	text:SetTextColor(0.95, 0.86, 0.55)
 	btn.labelText = text
 
+	if btn.RegisterForClicks then
+		btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	end
 	btn:SetScript("OnClick", onClick)
 	btn:SetScript("OnEnter", function(b)
 		b:SetBackdropColor(0.20, 0.22, 0.28, 0.96)
@@ -116,6 +141,7 @@ function Sidebar:Create(parent, addon)
 	self.channelRows = {}
 	self.dmRows = {}
 	self.scrollOffset = 0
+	self.compactMode = false
 
 	local container = CreateFrame("Frame", nil, parent)
 	container:SetAllPoints()
@@ -154,13 +180,15 @@ function Sidebar:Create(parent, addon)
 		channelsHeaderBar,
 		"+",
 		16,
-		function()
-			if addon and addon.OpenGroupPopup then
+		function(btn, mouseButton)
+			if mouseButton == "RightButton" then
+				self:ShowChannelContextMenu(btn, { id = "HEADER", kind = "HEADER", label = "Channels" })
+			elseif addon and addon.OpenGroupPopup then
 				addon:OpenGroupPopup(nil)
 			end
 		end,
 		"New Channel Grouping",
-		"Combine private channels, Raid, Party, etc. into a custom channel tab."
+		"Left-click: Combine channels into a custom group tab. Right-click: Channel options."
 	)
 	addGroupBtn:SetPoint("RIGHT", blizzChBtn, "LEFT", -3, 0)
 	self.addGroupBtn = addGroupBtn
@@ -386,6 +414,11 @@ function Sidebar:PruneExpiredDMs(now)
 	end
 end
 
+function Sidebar:SetCompactMode(isCompact)
+	self.compactMode = isCompact and true or false
+	self:Refresh()
+end
+
 function Sidebar:AcquireChannelRow(index)
 	local row = self.channelRows[index]
 	if row then
@@ -397,6 +430,29 @@ function Sidebar:AcquireChannelRow(index)
 		elseif btn.channelId and self.addon and self.addon.SelectChannel then
 			self:HideContextMenu()
 			self.addon:SelectChannel(btn.channelId)
+		end
+	end)
+	row:SetScript("OnEnter", function(btn)
+		if GameTooltip and GameTooltip.SetOwner and btn.channelDef then
+			local def = btn.channelDef
+			local title = def.label or def.id or "Channel"
+			if def.kind == "CUSTOM" and def.channelIndex then
+				title = "#" .. tostring(def.channelIndex) .. " " .. title
+			end
+			GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+			GameTooltip:AddLine(title, 1, 0.84, 0.35)
+			local unread = self.unreadCounts[btn.channelId] or 0
+			if unread > 0 then
+				GameTooltip:AddLine("Unread: " .. tostring(unread), 0.75, 0.90, 1.0)
+			end
+			GameTooltip:AddLine("Left-click: View channel", 0.75, 0.85, 0.95)
+			GameTooltip:AddLine("Right-click: Channel & icon options", 0.65, 0.65, 0.72)
+			GameTooltip:Show()
+		end
+	end)
+	row:SetScript("OnLeave", function()
+		if GameTooltip and GameTooltip.Hide then
+			GameTooltip:Hide()
 		end
 	end)
 	self.channelRows[index] = row
@@ -458,11 +514,37 @@ function Sidebar:AcquireDMRow(index)
 	row.closeBtn = closeBtn
 
 	row:SetScript("OnEnter", function(btn)
-		btn.closeBtn:Show()
+		if not self.compactMode and btn.closeBtn then
+			btn.closeBtn:Show()
+		end
+		if GameTooltip and GameTooltip.SetOwner and btn.channelId then
+			local dm = self.activeDMs[btn.channelId]
+			if dm then
+				GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+				local name = dm.displayName or btn.channelId
+				if dm.isBNet then
+					name = name .. " (Battle.net)"
+				end
+				GameTooltip:AddLine(name, 1, 0.84, 0.35)
+				local unread = self.unreadCounts[btn.channelId] or 0
+				if unread > 0 then
+					GameTooltip:AddLine("Unread: " .. tostring(unread), 1.0, 0.55, 1.0)
+				end
+				if self.addon and self.addon.IsDMPinned and self.addon:IsDMPinned(btn.channelId) then
+					GameTooltip:AddLine("Pinned", 0.96, 0.88, 0.55)
+				end
+				GameTooltip:AddLine("Left-click: Reply", 0.75, 0.85, 0.95)
+				GameTooltip:AddLine("Right-click: Mark Read / Pin / Dismiss", 0.65, 0.65, 0.72)
+				GameTooltip:Show()
+			end
+		end
 	end)
 	row:SetScript("OnLeave", function(btn)
-		if not btn.closeBtn:IsMouseOver() then
+		if btn.closeBtn and not btn.closeBtn:IsMouseOver() then
 			btn.closeBtn:Hide()
+		end
+		if GameTooltip and GameTooltip.Hide then
+			GameTooltip:Hide()
 		end
 	end)
 
@@ -672,20 +754,80 @@ function Sidebar:ShowContextMenuItems(anchorFrame, items)
 	menu:Show()
 end
 
-local function formatChannelRowText(def)
+local function formatChannelRowText(def, addon, compact)
+	local iconTag = nil
+	if def.icon then
+		if addon and addon.FormatIconTag then
+			iconTag = addon.FormatIconTag(def.icon, compact and 16 or 12)
+		elseif ns.FormatIconTag then
+			iconTag = ns.FormatIconTag(def.icon, compact and 16 or 12)
+		end
+	end
+
+	if compact then
+		if iconTag and iconTag ~= "" then
+			return iconTag
+		end
+		if def.kind == "HOME" then
+			return def.prefix or "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:16:16|t"
+		elseif def.kind == "GROUP" then
+			return "|cffd4af37+|r"
+		elseif def.kind == "CUSTOM" and def.channelIndex then
+			return "#" .. tostring(def.channelIndex)
+		end
+		return def.prefix or "#"
+	end
+
 	if def.kind == "HOME" then
-		return (def.prefix or "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t") .. " " .. (def.label or "Home")
+		local homePrefix = (iconTag and iconTag ~= "") and iconTag or (def.prefix or "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t")
+		return homePrefix .. " " .. (def.label or "Home")
 	elseif def.kind == "GROUP" then
+		if def.hasCustomIcon and iconTag and iconTag ~= "" then
+			return iconTag .. " " .. (def.label or "Group")
+		end
 		return "|cffd4af37+|r " .. (def.label or "Group")
 	elseif def.kind == "CUSTOM" then
+		if def.hasCustomIcon and iconTag and iconTag ~= "" then
+			return iconTag .. " " .. (def.label or def.id)
+		end
 		local numPrefix = def.channelIndex and ("#" .. tostring(def.channelIndex) .. " ") or "# "
 		return numPrefix .. (def.label or def.id)
+	end
+	if def.hasCustomIcon and iconTag and iconTag ~= "" then
+		return iconTag .. " " .. (def.label or def.id)
 	end
 	return (def.prefix or "#") .. " " .. (def.label or def.id)
 end
 
 function Sidebar:Refresh()
+	local compact = self.compactMode == true
 	local defs = (self.addon and self.addon.GetSidebarChannels and self.addon:GetSidebarChannels()) or STATIC_CHANNELS
+
+	if compact then
+		if self.channelsHeader then
+			self.channelsHeader:Hide()
+		end
+		if self.blizzChBtn then
+			self.blizzChBtn:Hide()
+		end
+		if self.addGroupBtn and self.channelsHeaderBar then
+			self.addGroupBtn:SetSize(24, 16)
+			self.addGroupBtn:ClearAllPoints()
+			self.addGroupBtn:SetPoint("CENTER", self.channelsHeaderBar, "CENTER", 0, 0)
+		end
+	else
+		if self.channelsHeader then
+			self.channelsHeader:Show()
+		end
+		if self.blizzChBtn then
+			self.blizzChBtn:Show()
+		end
+		if self.addGroupBtn and self.blizzChBtn then
+			self.addGroupBtn:SetSize(16, 16)
+			self.addGroupBtn:ClearAllPoints()
+			self.addGroupBtn:SetPoint("RIGHT", self.blizzChBtn, "LEFT", -3, 0)
+		end
+	end
 
 	local prevChannelRow = nil
 	local channelCount = 0
@@ -694,7 +836,36 @@ function Sidebar:Refresh()
 		local row = self:AcquireChannelRow(channelCount)
 		row.channelId = def.id
 		row.channelDef = def
-		row.label:SetText(formatChannelRowText(def))
+		row:SetHeight(compact and 24 or 20)
+		row.label:ClearAllPoints()
+		if compact then
+			row.label:SetPoint("LEFT", row, "LEFT", 2, 0)
+			row.label:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+			if row.label.SetJustifyH then
+				row.label:SetJustifyH("CENTER")
+			end
+			if row.badge then
+				row.badge:ClearAllPoints()
+				row.badge:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -1)
+				if row.badge.SetJustifyH then
+					row.badge:SetJustifyH("RIGHT")
+				end
+			end
+		else
+			row.label:SetPoint("LEFT", row, "LEFT", 6, 0)
+			row.label:SetPoint("RIGHT", row, "RIGHT", -28, 0)
+			if row.label.SetJustifyH then
+				row.label:SetJustifyH("LEFT")
+			end
+			if row.badge then
+				row.badge:ClearAllPoints()
+				row.badge:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+				if row.badge.SetJustifyH then
+					row.badge:SetJustifyH("RIGHT")
+				end
+			end
+		end
+		row.label:SetText(formatChannelRowText(def, self.addon, compact))
 
 		row:ClearAllPoints()
 		if prevChannelRow then
@@ -724,7 +895,11 @@ function Sidebar:Refresh()
 		end
 
 		if unread > 0 then
-			row.badge:SetText("(" .. unread .. ")")
+			if compact then
+				row.badge:SetText(unread > 9 and "9+" or tostring(unread))
+			else
+				row.badge:SetText("(" .. unread .. ")")
+			end
 			row.badge:Show()
 		else
 			row.badge:Hide()
@@ -740,11 +915,34 @@ function Sidebar:Refresh()
 
 	if self.dmHeader then
 		self.dmHeader:ClearAllPoints()
-		if prevChannelRow then
-			self.dmHeader:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 6, -10)
+		if compact then
+			self.dmHeader:SetText("DM")
+			if self.dmHeader.SetJustifyH then
+				self.dmHeader:SetJustifyH("CENTER")
+			end
+			if prevChannelRow then
+				self.dmHeader:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 2, -10)
+			else
+				self.dmHeader:SetPoint("TOPLEFT", self.scrollChild, "TOPLEFT", 2, -4)
+			end
+			self.dmHeader:SetPoint("RIGHT", self.scrollChild, "RIGHT", -2, 0)
 		else
-			self.dmHeader:SetPoint("TOPLEFT", self.scrollChild, "TOPLEFT", 6, -4)
+			self.dmHeader:SetText("DIRECT MESSAGES")
+			if self.dmHeader.SetJustifyH then
+				self.dmHeader:SetJustifyH("LEFT")
+			end
+			if prevChannelRow then
+				self.dmHeader:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 6, -10)
+			else
+				self.dmHeader:SetPoint("TOPLEFT", self.scrollChild, "TOPLEFT", 6, -4)
+			end
 		end
+	end
+
+	if self.dmListHolder and self.dmHeader then
+		self.dmListHolder:ClearAllPoints()
+		self.dmListHolder:SetPoint("TOPLEFT", self.dmHeader, "BOTTOMLEFT", compact and -2 or -6, -4)
+		self.dmListHolder:SetPoint("RIGHT", self.scrollChild, "RIGHT", 0, 0)
 	end
 
 	local prevRow = nil
@@ -755,6 +953,7 @@ function Sidebar:Refresh()
 			visibleCount = visibleCount + 1
 			local row = self:AcquireDMRow(visibleCount)
 			row.channelId = channelId
+			row:SetHeight(compact and 22 or 20)
 			row:ClearAllPoints()
 			if prevRow then
 				row:SetPoint("TOPLEFT", prevRow, "BOTTOMLEFT", 0, -2)
@@ -763,37 +962,84 @@ function Sidebar:Refresh()
 			end
 			row:SetPoint("RIGHT", self.dmListHolder, "RIGHT", 0, 0)
 
-			local nameText = dm.displayName or channelId
-			if dm.isBNet then
-				nameText = nameText .. " (BN)"
-			end
-			local pinPrefix = (self.addon and self.addon.IsDMPinned and self.addon:IsDMPinned(channelId)) and "|cffd4af37*|r " or ""
-			local dotIcon = "|TInterface\\FriendsFrame\\StatusIcon-Online:11:11|t "
-			row.label:SetText(dotIcon .. pinPrefix .. nameText)
-
 			local selected = (self.selectedId == channelId)
 			local unread = self.unreadCounts[channelId] or 0
-			if selected then
-				row.bg:SetColorTexture(0.78, 0.65, 0.32, 0.22)
-				row.label:SetTextColor(1, 0.92, 0.65)
-			elseif unread > 0 then
-				row.bg:SetColorTexture(0.45, 0.22, 0.45, 0.20)
-				row.label:SetTextColor(1, 0.95, 1)
+
+			if compact then
+				row.label:ClearAllPoints()
+				row.label:SetPoint("LEFT", row, "LEFT", 2, 0)
+				row.label:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+				if row.label.SetJustifyH then
+					row.label:SetJustifyH("CENTER")
+				end
+				if row.badge then
+					row.badge:ClearAllPoints()
+					row.badge:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -1)
+				end
+				row.label:SetText(Sidebar.GetCompactDMLabel(dm.displayName, self.addon and self.addon.IsSecret))
+				if selected then
+					row.bg:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+					row.label:SetTextColor(1, 0.92, 0.65)
+				elseif unread > 0 then
+					row.bg:SetColorTexture(0.45, 0.22, 0.45, 0.24)
+					row.label:SetTextColor(1, 0.95, 1)
+				elseif dm.isBNet then
+					row.bg:SetColorTexture(0, 0, 0, 0)
+					row.label:SetTextColor(0.55, 0.85, 1.0)
+				else
+					row.bg:SetColorTexture(0, 0, 0, 0)
+					row.label:SetTextColor(0.95, 0.72, 0.95)
+				end
+				if row.closeBtn then
+					row.closeBtn:Hide()
+				end
 			else
-				row.bg:SetColorTexture(0, 0, 0, 0)
-				row.label:SetTextColor(0.84, 0.84, 0.88)
+				row.label:ClearAllPoints()
+				row.label:SetPoint("LEFT", row, "LEFT", 6, 0)
+				row.label:SetPoint("RIGHT", row, "RIGHT", -38, 0)
+				if row.label.SetJustifyH then
+					row.label:SetJustifyH("LEFT")
+				end
+				if row.badge then
+					row.badge:ClearAllPoints()
+					row.badge:SetPoint("RIGHT", row, "RIGHT", -18, 0)
+				end
+
+				local nameText = dm.displayName or channelId
+				if dm.isBNet then
+					nameText = nameText .. " (BN)"
+				end
+				local pinPrefix = (self.addon and self.addon.IsDMPinned and self.addon:IsDMPinned(channelId)) and "|cffd4af37*|r " or ""
+				local dotIcon = "|TInterface\\FriendsFrame\\StatusIcon-Online:11:11|t "
+				row.label:SetText(dotIcon .. pinPrefix .. nameText)
+
+				if selected then
+					row.bg:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+					row.label:SetTextColor(1, 0.92, 0.65)
+				elseif unread > 0 then
+					row.bg:SetColorTexture(0.45, 0.22, 0.45, 0.20)
+					row.label:SetTextColor(1, 0.95, 1)
+				else
+					row.bg:SetColorTexture(0, 0, 0, 0)
+					row.label:SetTextColor(0.84, 0.84, 0.88)
+				end
+
+				if row.closeBtn and not row:IsMouseOver() and not row.closeBtn:IsMouseOver() then
+					row.closeBtn:Hide()
+				end
 			end
 
 			if unread > 0 then
-				row.badge:SetText("(" .. unread .. ")")
+				if compact then
+					row.badge:SetText(unread > 9 and "9+" or tostring(unread))
+				else
+					row.badge:SetText("(" .. unread .. ")")
+				end
 				row.badge:Show()
 			else
 				row.badge:Hide()
 			end
 
-			if not row:IsMouseOver() and not row.closeBtn:IsMouseOver() then
-				row.closeBtn:Hide()
-			end
 			row:Show()
 			prevRow = row
 		end
@@ -803,14 +1049,16 @@ function Sidebar:Refresh()
 		self.dmRows[i]:Hide()
 	end
 
+	local chStep = compact and 26 or 22
+	local dmStep = compact and 24 or 22
 	if self.dmListHolder then
-		local dmHeight = (visibleCount > 0) and (visibleCount * 22 + 4) or 20
+		local dmHeight = (visibleCount > 0) and (visibleCount * dmStep + 4) or 20
 		self.dmListHolder:SetHeight(dmHeight)
 	end
 
 	if self.scrollChild then
-		local channelsHeight = (channelCount > 0) and (channelCount * 22 + 4) or 4
-		local dmSectionHeight = 10 + 16 + ((visibleCount > 0) and (visibleCount * 22 + 8) or 20)
+		local channelsHeight = (channelCount > 0) and (channelCount * chStep + 4) or 4
+		local dmSectionHeight = 10 + 16 + ((visibleCount > 0) and (visibleCount * dmStep + 8) or 20)
 		local totalHeight = math.max(120, channelsHeight + dmSectionHeight)
 		self.scrollChild:SetHeight(totalHeight)
 	end

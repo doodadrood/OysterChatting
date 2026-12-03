@@ -16,6 +16,8 @@ local string_sub = string.sub
 local SIMPLE_COMMANDS = {
 	g = { chatType = "GUILD", channelId = "GUILD", label = "Guild" },
 	guild = { chatType = "GUILD", channelId = "GUILD", label = "Guild" },
+	o = { chatType = "OFFICER", channelId = "GUILD", label = "Officer" },
+	officer = { chatType = "OFFICER", channelId = "GUILD", label = "Officer" },
 	p = { chatType = "PARTY", channelId = "PARTY", label = "Party" },
 	party = { chatType = "PARTY", channelId = "PARTY", label = "Party" },
 	ra = { chatType = "RAID", channelId = "RAID", label = "Raid" },
@@ -25,6 +27,8 @@ local SIMPLE_COMMANDS = {
 	say = { chatType = "SAY", channelId = "SAY", label = "Say" },
 	y = { chatType = "YELL", channelId = "YELL", label = "Yell" },
 	yell = { chatType = "YELL", channelId = "YELL", label = "Yell" },
+	h = { chatType = "HOME", channelId = "HOME", label = "Home", isViewOnly = true },
+	home = { chatType = "HOME", channelId = "HOME", label = "Home", isViewOnly = true },
 }
 
 local WHISPER_COMMANDS = {
@@ -192,6 +196,7 @@ local function parseImpl(text, context, isSecretFn)
 			label = simple.label,
 			remainder = afterCmd,
 			isReply = false,
+			isViewOnly = simple.isViewOnly == true,
 		}
 	end
 

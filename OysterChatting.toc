@@ -19,5 +19,6 @@ UI/MessagePane.lua
 UI/InputBar.lua
 UI/UtilityFrame.lua
 UI/Toast.lua
+UI/MinimapButton.lua
 Config.lua
 Init.lua
