@@ -1,0 +1,23 @@
+## Interface: 16001
+## Title: OysterChatting
+## Notes: Calm, persistent social chat overhaul for World of Warcraft: Forever with Home feed, quick-strip toggles, World/Trade swap drawer, and Midnight secret-value safety.
+## Author: doodadrood
+## Version: 0.1.0
+## SavedVariables: OysterChattingDB
+## IconTexture: Interface\Icons\INV_Misc_Shell_03
+## X-Category: Chat & Communication
+## X-Curse-Project-ID: 1848432
+
+Core/History.lua
+Core/Router.lua
+Core/SlashParser.lua
+Core/KeywordMatcher.lua
+Core/AutoComplete.lua
+UI/MainFrame.lua
+UI/Sidebar.lua
+UI/MessagePane.lua
+UI/InputBar.lua
+UI/UtilityFrame.lua
+UI/Toast.lua
+Config.lua
+Init.lua

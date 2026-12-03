@@ -1,0 +1,13 @@
+package-as: OysterChatting
+
+ignore:
+  - tests
+  - .agents
+  - .antigravity
+  - AGENTS.md
+  - .git
+  - .github
+  - .gitignore
+  - .pkgmeta
+  - README.md
+  - oysterchatting_design_specification.md

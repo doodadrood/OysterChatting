@@ -1,0 +1,1586 @@
+-- Offline unit tests for OysterChatting Core modules (Lua 5.1 / LuaJIT)
+-- Run with: luajit tests/test_core.lua
+
+local passed = 0
+local failed = 0
+local failures = {}
+
+local function assertEqual(actual, expected, msg)
+	if actual ~= expected then
+		error(string.format("%s (expected %s, got %s)", msg or "assertEqual failed", tostring(expected), tostring(actual)), 2)
+	end
+end
+
+local function assertTrue(val, msg)
+	if not val then
+		error(msg or "expected truthy value", 2)
+	end
+end
+
+local function assertFalse(val, msg)
+	if val then
+		error(msg or "expected falsy value", 2)
+	end
+end
+
+local function assertNil(val, msg)
+	if val ~= nil then
+		error(string.format("%s (expected nil, got %s)", msg or "assertNil failed", tostring(val)), 2)
+	end
+end
+
+local function assertNotNil(val, msg)
+	if val == nil then
+		error(msg or "expected non-nil value", 2)
+	end
+end
+
+local function runTest(name, fn)
+	local ok, err = pcall(fn)
+	if ok then
+		passed = passed + 1
+		print(string.format("PASS  %s", name))
+	else
+		failed = failed + 1
+		local line = string.format("FAIL  %s: %s", name, tostring(err))
+		print(line)
+		table.insert(failures, line)
+	end
+end
+
+local function loadCoreModules()
+	local before = {}
+	for k in pairs(_G) do
+		before[k] = true
+	end
+
+	local ns = {}
+	local files = {
+		"Core/History.lua",
+		"Core/Router.lua",
+		"Core/SlashParser.lua",
+		"Core/KeywordMatcher.lua",
+		"Core/AutoComplete.lua",
+	}
+	for _, path in ipairs(files) do
+		local chunk, err = loadfile(path)
+		assertNotNil(chunk, "failed to load " .. path .. ": " .. tostring(err))
+		chunk("OysterChatting", ns)
+	end
+
+	local leaked = {}
+	for k in pairs(_G) do
+		if not before[k] then
+			table.insert(leaked, tostring(k))
+		end
+	end
+	return ns, leaked
+end
+
+-- Helper to build a Midnight-like secret value proxy that explodes if indexed/iterated/stringified
+local function makeSecretProxy(label)
+	local proxy = {}
+	setmetatable(proxy, {
+		__index = function() error("secret value indexed: " .. tostring(label)) end,
+		__newindex = function() error("secret value mutated: " .. tostring(label)) end,
+		__tostring = function() error("secret value converted to string: " .. tostring(label)) end,
+		__len = function() error("secret value length taken: " .. tostring(label)) end,
+		__concat = function() error("secret value concatenated: " .. tostring(label)) end,
+	})
+	return proxy
+end
+
+local function withGlobalSecretMock(isSecretImpl, fn)
+	local prev = _G.issecretvalue
+	_G.issecretvalue = isSecretImpl
+	local ok, err = pcall(fn)
+	_G.issecretvalue = prev
+	if not ok then
+		error(err, 2)
+	end
+end
+
+-- Load modules once to test namespace hygiene & get module tables
+local ns, leakedGlobals = loadCoreModules()
+local History = ns.History
+local Router = ns.Router
+local SlashParser = ns.SlashParser
+local KeywordMatcher = ns.KeywordMatcher
+local AutoComplete = ns.AutoComplete
+
+--------------------------------------------------------------------------------
+-- 1. Namespace Hygiene
+--------------------------------------------------------------------------------
+runTest("Core modules load cleanly with zero global pollution", function()
+	assertEqual(#leakedGlobals, 0, "unexpected globals leaked: " .. table.concat(leakedGlobals, ", "))
+	assertNotNil(History, "ns.History missing")
+	assertNotNil(Router, "ns.Router missing")
+	assertNotNil(SlashParser, "ns.SlashParser missing")
+	assertNotNil(KeywordMatcher, "ns.KeywordMatcher missing")
+	assertNotNil(AutoComplete, "ns.AutoComplete missing")
+end)
+
+--------------------------------------------------------------------------------
+-- 2. Core/History.lua Tests
+--------------------------------------------------------------------------------
+runTest("History: basic Add, Get, Count, chronological order", function()
+	local h = History.New()
+	assertTrue(h:Add("GUILD", { ts = 100, author = "Tankbro", text = "Anyone up for Strat?" }))
+	assertTrue(h:Add("GUILD", { ts = 101, author = "Healer", text = "I can heal!" }))
+	assertEqual(h:Count("GUILD"), 2, "guild count")
+
+	local rows = h:Get("GUILD")
+	assertEqual(#rows, 2, "returned row count")
+	assertEqual(rows[1].author, "Tankbro", "oldest first")
+	assertEqual(rows[1].text, "Anyone up for Strat?", "first message text")
+	assertEqual(rows[2].author, "Healer", "newest second")
+end)
+
+runTest("History: ring buffer evicts oldest beyond 50 messages", function()
+	local backing = {}
+	local h = History.New({ storage = backing })
+	for i = 1, 60 do
+		assertTrue(h:Add("GUILD", { ts = i, author = "Player" .. i, text = "msg " .. i }))
+	end
+	assertEqual(h:Count("GUILD"), 50, "ring buffer capped at 50")
+	assertEqual(#backing["GUILD"], 50, "backing storage capped at 50")
+	local rows = h:Get("GUILD")
+	assertEqual(rows[1].text, "msg 11", "oldest remaining should be #11")
+	assertEqual(rows[50].text, "msg 60", "newest remaining should be #60")
+end)
+
+runTest("History: custom limit and SetMaxPerChannel trimming", function()
+	local h = History.New({ maxPerChannel = 5 })
+	for i = 1, 8 do
+		h:Add("PARTY", { ts = i, author = "A", text = "p" .. i })
+	end
+	assertEqual(h:Count("PARTY"), 5, "custom cap 5")
+	assertEqual(h:Get("PARTY")[1].text, "p4", "oldest is p4")
+
+	assertTrue(h:SetMaxPerChannel(3), "SetMaxPerChannel(3)")
+	assertEqual(h:Count("PARTY"), 3, "trimmed to 3")
+	assertEqual(h:Get("PARTY")[1].text, "p6", "oldest after trim is p6")
+	assertEqual(h:Get("PARTY")[3].text, "p8", "newest after trim is p8")
+	assertFalse(h:SetMaxPerChannel(0), "reject invalid limit 0")
+	assertFalse(h:SetMaxPerChannel(-2), "reject negative limit")
+end)
+
+runTest("History: multi-channel isolation, defensive copy, Clear and ClearAll", function()
+	local backing = {}
+	local h = History.New({ storage = backing })
+	h:Add("GUILD", { ts = 1, author = "A", text = "g1", color = { r = 0.25, g = 1.0, b = 0.25 } })
+	h:Add("WHISPER:Thrall", { ts = 2, author = "Thrall", text = "Lok'tar" })
+
+	assertEqual(h:Count("GUILD"), 1)
+	assertEqual(h:Count("WHISPER:Thrall"), 1)
+
+	local copy = h:Get("GUILD")
+	copy[1].text = "MUTATED"
+	copy[1].color.r = 0
+	assertEqual(h:Get("GUILD")[1].text, "g1", "Get returns defensive copy")
+	assertEqual(h:Get("GUILD")[1].color.r, 0.25, "Get copies nested color table")
+
+	local channels = h:GetChannels()
+	assertEqual(#channels, 2, "two active channels")
+
+	h:Clear("GUILD")
+	assertEqual(h:Count("GUILD"), 0, "guild cleared")
+	assertEqual(h:Count("WHISPER:Thrall"), 1, "whisper untouched")
+
+	h:ClearAll()
+	assertEqual(h:Count("WHISPER:Thrall"), 0, "all cleared")
+	assertEqual(backing["WHISPER:Thrall"], nil, "backing table cleared in-place")
+end)
+
+runTest("History: GetMerged merges chronologically and respects limit", function()
+	local h = History.New()
+	h:Add("GUILD", { ts = 10, author = "G1", text = "first" })
+	h:Add("SAY", { ts = 20, author = "S1", text = "second" })
+	h:Add("PARTY", { ts = 15, author = "P1", text = "middle" })
+	h:Add("GUILD", { ts = 30, author = "G2", text = "fourth" })
+
+	local merged = h:GetMerged({ "GUILD", "PARTY", "SAY" }, 3)
+	assertEqual(#merged, 3, "merged limited to 3")
+	assertEqual(merged[1].text, "middle")
+	assertEqual(merged[2].text, "second")
+	assertEqual(merged[3].text, "fourth")
+end)
+
+runTest("History: silently skips secret text, author, channelId, and bnetID", function()
+	local secretString = "__SECRET_PAYLOAD__"
+	local secretProxy = makeSecretProxy("history")
+	local isSecret = function(v)
+		return v == secretString or v == secretProxy
+	end
+
+	local h = History.New({ isSecretFn = isSecret })
+	assertFalse(h:Add("GUILD", { ts = 1, author = "Bob", text = secretString }), "skip secret string text")
+	assertFalse(h:Add("GUILD", { ts = 2, author = secretString, text = "Hello" }), "skip secret string author")
+	assertFalse(h:Add("GUILD", { ts = 3, author = "Bob", text = secretProxy }), "skip secret proxy text")
+	assertFalse(h:Add("GUILD", { ts = 4, author = secretProxy, text = "Hello" }), "skip secret proxy author")
+	assertFalse(h:Add(secretString, { ts = 5, author = "Bob", text = "Hello" }), "skip secret channelId")
+	assertFalse(h:Add("BN:123", { ts = 6, author = "Jaina", text = "Hi", bnetID = secretString }), "skip secret bnetID")
+	assertEqual(h:Count("GUILD"), 0, "no secret rows leaked into GUILD")
+	assertEqual(h:Count("BN:123"), 0, "no secret rows leaked into BN:123")
+
+	-- Also verify global _G.issecretvalue fallback when isSecretFn is omitted
+	withGlobalSecretMock(isSecret, function()
+		local hGlobal = History.New()
+		assertFalse(hGlobal:Add("GUILD", { ts = 10, author = "Bob", text = secretString }), "global issecretvalue blocks secret text")
+		assertTrue(hGlobal:Add("GUILD", { ts = 11, author = "Bob", text = "Clean message" }), "non-secret message still saved")
+		assertEqual(hGlobal:Count("GUILD"), 1)
+	end)
+end)
+
+--------------------------------------------------------------------------------
+-- 3. Core/Router.lua Tests
+--------------------------------------------------------------------------------
+runTest("Router: routes all 15 specified WoW chat events accurately", function()
+	local r = Router.New({ playerRealm = "Stormrage" })
+
+	local socialCases = {
+		{ event = "CHAT_MSG_GUILD", channelId = "GUILD", sidebarId = "GUILD" },
+		{ event = "CHAT_MSG_PARTY", channelId = "PARTY", sidebarId = "PARTY_RAID" },
+		{ event = "CHAT_MSG_RAID", channelId = "RAID", sidebarId = "PARTY_RAID" },
+		{ event = "CHAT_MSG_SAY", channelId = "SAY", sidebarId = "SAY_YELL" },
+		{ event = "CHAT_MSG_YELL", channelId = "YELL", sidebarId = "SAY_YELL" },
+	}
+	for _, c in ipairs(socialCases) do
+		local res = r:Route(c.event)
+		assertNotNil(res, c.event)
+		assertEqual(res.kind, "SOCIAL", c.event .. " kind")
+		assertEqual(res.channelId, c.channelId, c.event .. " channelId")
+		assertEqual(res.sidebarId, c.sidebarId, c.event .. " sidebarId")
+		assertTrue(res.includeInHome, c.event .. " includeInHome")
+		assertEqual(res.targets[1], c.channelId)
+		assertEqual(res.targets[2], "HOME")
+	end
+
+	-- Whispers (same-realm normalization + cross-realm preservation)
+	local wIn = r:Route("CHAT_MSG_WHISPER", { author = "Thrall-Stormrage" })
+	assertEqual(wIn.kind, "DM")
+	assertEqual(wIn.direction, "IN")
+	assertEqual(wIn.author, "Thrall")
+	assertEqual(wIn.channelId, "WHISPER:Thrall")
+	assertFalse(wIn.includeInHome)
+
+	local wOut = r:Route("CHAT_MSG_WHISPER_INFORM", { author = "Sylvanas-Area52" })
+	assertEqual(wOut.kind, "DM")
+	assertEqual(wOut.direction, "OUT")
+	assertEqual(wOut.channelId, "WHISPER:Sylvanas-Area52")
+
+	-- Battle.net whispers
+	local bnIn = r:Route("CHAT_MSG_BN_WHISPER", { bnetID = 42, author = "Jaina" })
+	assertEqual(bnIn.kind, "DM")
+	assertTrue(bnIn.isBNet)
+	assertEqual(bnIn.direction, "IN")
+	assertEqual(bnIn.channelId, "BN:42")
+
+	local bnOut = r:Route("CHAT_MSG_BN_WHISPER_INFORM", { bnetID = 42, author = "Jaina" })
+	assertEqual(bnOut.direction, "OUT")
+	assertEqual(bnOut.channelId, "BN:42")
+
+	-- World / Trade channel
+	local world = r:Route("CHAT_MSG_CHANNEL", { channelName = "2. Trade - City" })
+	assertEqual(world.kind, "WORLD")
+	assertEqual(world.channelId, "WORLD")
+	assertEqual(world.worldCategory, "TRADE")
+
+	-- Utility events
+	local utilEvents = {
+		"CHAT_MSG_LOOT",
+		"CHAT_MSG_COMBAT_XP_GAIN",
+		"CHAT_MSG_MONEY",
+		"CHAT_MSG_SKILL",
+		"CHAT_MSG_SYSTEM",
+	}
+	for _, ev in ipairs(utilEvents) do
+		local u = r:Route(ev)
+		assertNotNil(u, ev)
+		assertEqual(u.kind, "UTILITY", ev)
+		assertEqual(u.channelId, "UTILITY", ev)
+		assertFalse(u.includeInHome, ev)
+	end
+
+	assertNil(r:Route("UNKNOWN_EVENT"), "unknown event returns nil")
+end)
+
+runTest("Router: Home quick-strip toggles exclude from Home while keeping individual channel", function()
+	local r = Router.New()
+	assertTrue(r:ToggleQuickStrip("G"), "toggle G on (excluded)")
+	assertTrue(r:IsQuickStripExcluded("G"))
+
+	local guildRoute = r:Route("CHAT_MSG_GUILD")
+	assertEqual(guildRoute.channelId, "GUILD")
+	assertFalse(guildRoute.includeInHome, "GUILD excluded from Home")
+	assertTrue(guildRoute.strippedFromHome, "marked as strippedFromHome")
+	assertEqual(#guildRoute.targets, 1, "only individual GUILD target")
+	assertEqual(guildRoute.targets[1], "GUILD")
+
+	local partyRoute = r:Route("CHAT_MSG_PARTY")
+	assertTrue(partyRoute.includeInHome, "PARTY still included in Home")
+	assertEqual(#partyRoute.targets, 2)
+
+	-- [S] quick-strip excludes both SAY and YELL
+	assertTrue(r:ToggleQuickStrip("S"))
+	assertFalse(r:Route("CHAT_MSG_SAY").includeInHome, "SAY excluded via [S]")
+	assertFalse(r:Route("CHAT_MSG_YELL").includeInHome, "YELL excluded via [S]")
+
+	local active = r:GetActiveHomeChannels()
+	assertEqual(#active, 2, "only PARTY and RAID active")
+	assertEqual(active[1], "PARTY")
+	assertEqual(active[2], "RAID")
+
+	-- Toggle G back off
+	assertFalse(r:ToggleQuickStrip("G"))
+	assertTrue(r:Route("CHAT_MSG_GUILD").includeInHome, "GUILD restored to Home")
+end)
+
+runTest("Router: handles secret whisper author, bnetID, and channelName safely", function()
+	local secretAuthor = makeSecretProxy("author")
+	local secretBNet = makeSecretProxy("bnetID")
+	local secretChannel = makeSecretProxy("channelName")
+	local isSecret = function(v)
+		return v == secretAuthor or v == secretBNet or v == secretChannel
+	end
+
+	local r = Router.New({ isSecretFn = isSecret })
+
+	local w = r:Route("CHAT_MSG_WHISPER", { author = secretAuthor })
+	assertNotNil(w)
+	assertEqual(w.channelId, "WHISPER:SECRET")
+	assertTrue(w.isSecretAuthor)
+
+	local bn = r:Route("CHAT_MSG_BN_WHISPER", { bnetID = secretBNet, author = secretAuthor })
+	assertNotNil(bn)
+	assertEqual(bn.channelId, "BN:SECRET")
+	assertTrue(bn.isSecretAuthor)
+
+	local ch = r:Route("CHAT_MSG_CHANNEL", { channelName = secretChannel })
+	assertNotNil(ch)
+	assertEqual(ch.channelId, "WORLD")
+	assertNil(ch.channelName)
+end)
+
+--------------------------------------------------------------------------------
+-- 4. Core/SlashParser.lua Tests
+--------------------------------------------------------------------------------
+runTest("SlashParser: parses channel overrides and preserves remainder text", function()
+	local p = SlashParser.New()
+
+	local g = p:Parse("/g hello guildies")
+	assertNotNil(g)
+	assertEqual(g.chatType, "GUILD")
+	assertEqual(g.channelId, "GUILD")
+	assertEqual(g.remainder, "hello guildies")
+
+	local party = p:Parse("/P   ready?")
+	assertEqual(party.chatType, "PARTY")
+	assertEqual(party.remainder, "ready?")
+
+	local ra = p:Parse("/ra pull in 5")
+	assertEqual(ra.chatType, "RAID")
+	assertEqual(ra.remainder, "pull in 5")
+
+	local rw = p:Parse("/rw Stack on skull")
+	assertEqual(rw.chatType, "RAID_WARNING")
+	assertEqual(rw.channelId, "RAID")
+	assertEqual(rw.remainder, "Stack on skull")
+
+	local s = p:Parse("/s local")
+	assertEqual(s.chatType, "SAY")
+	assertEqual(s.remainder, "local")
+
+	local y = p:Parse("/y FOR THE HORDE")
+	assertEqual(y.chatType, "YELL")
+	assertEqual(y.remainder, "FOR THE HORDE")
+
+	local w = p:Parse("/w Thrall-Stormrage Need a port?")
+	assertNotNil(w)
+	assertEqual(w.chatType, "WHISPER")
+	assertEqual(w.target, "Thrall-Stormrage")
+	assertEqual(w.channelId, "WHISPER:Thrall-Stormrage")
+	assertEqual(w.remainder, "Need a port?")
+end)
+
+runTest("SlashParser: /r resolves lastReply for Whisper and Battle.net", function()
+	local p = SlashParser.New()
+
+	local rWhisper = p:Parse("/r omw", {
+		lastReply = { chatType = "WHISPER", target = "Thrall" },
+	})
+	assertTrue(rWhisper.isReply)
+	assertEqual(rWhisper.chatType, "WHISPER")
+	assertEqual(rWhisper.target, "Thrall")
+	assertEqual(rWhisper.channelId, "WHISPER:Thrall")
+	assertEqual(rWhisper.remainder, "omw")
+
+	local rBNet = p:Parse("/r sounds good", {
+		lastReply = { chatType = "BN_WHISPER", target = "Jaina", bnetID = 99 },
+	})
+	assertTrue(rBNet.isReply)
+	assertEqual(rBNet.chatType, "BN_WHISPER")
+	assertEqual(rBNet.bnetID, 99)
+	assertEqual(rBNet.channelId, "BN:99")
+	assertEqual(rBNet.remainder, "sounds good")
+
+	local rEmpty = p:Parse("/r ")
+	assertTrue(rEmpty.isReply)
+	assertEqual(rEmpty.chatType, "REPLY")
+	assertNil(rEmpty.channelId)
+end)
+
+runTest("SlashParser: ignores incomplete commands, normal text, and Blizzard commands", function()
+	assertNil(SlashParser.Parse("/g"), "/g without space")
+	assertNil(SlashParser.Parse("/ra"), "/ra without space")
+	assertNil(SlashParser.Parse("/r"), "/r without space")
+	assertNil(SlashParser.Parse("/w"), "/w without target")
+	assertNil(SlashParser.Parse("/w Thrall"), "/w Name without trailing space")
+	assertNil(SlashParser.Parse("/reload"), "Blizzard /reload")
+	assertNil(SlashParser.Parse("/who Thrall"), "Blizzard /who")
+	assertNil(SlashParser.Parse("/roll 100"), "Blizzard /roll")
+	assertNil(SlashParser.Parse("/invite Bob"), "Blizzard /invite")
+	assertNil(SlashParser.Parse("/oyster show"), "Addon /oyster")
+	assertNil(SlashParser.Parse("hello /g world"), "slash not at start")
+end)
+
+runTest("SlashParser: skips string operations on secret input", function()
+	local secretInput = makeSecretProxy("slash")
+	local p = SlashParser.New({
+		isSecretFn = function(v) return v == secretInput end,
+	})
+	assertNil(p:Parse(secretInput), "secret proxy returns nil safely")
+
+	withGlobalSecretMock(function(v) return v == "/g secret" end, function()
+		assertNil(SlashParser.Parse("/g secret"), "global issecretvalue blocks string parsing")
+	end)
+end)
+
+--------------------------------------------------------------------------------
+-- 5. Core/KeywordMatcher.lua Tests
+--------------------------------------------------------------------------------
+runTest("KeywordMatcher: case-insensitive keywords, magic chars, and toggle", function()
+	local km = KeywordMatcher.New({
+		keywords = { "strat", "Enchant", "+15", "100%", "[Scholo]", "  " },
+	})
+
+	local hit, kw = km:MatchKeyword("LFM Tank for STRAT live!")
+	assertTrue(hit)
+	assertEqual(kw, "strat")
+
+	local hit2, kw2 = km:MatchKeyword("LF blacksmith for +15 agi")
+	assertTrue(hit2)
+	assertEqual(kw2, "+15")
+
+	local hit3, kw3 = km:MatchKeyword("Need [scholo] key run 100% legit")
+	assertTrue(hit3)
+	assertEqual(kw3, "100%")
+
+	local hit4, kw4 = km:MatchKeyword("WTB ENCHANT crusader")
+	assertTrue(hit4)
+	assertEqual(kw4, "Enchant")
+
+	assertFalse(km:MatchKeyword("WTS Copper Ore"))
+
+	km:SetEnabled(false)
+	assertFalse(km:MatchKeyword("LFM Strat"), "disabled matcher returns false")
+end)
+
+runTest("KeywordMatcher: word-boundary mention matching", function()
+	local km = KeywordMatcher.New({
+		keywords = { "strat" },
+		mentions = { "Pulleda", "Al" },
+		enabled = false, -- Mentions remain active even when keyword watcher is toggled off
+	})
+
+	local hit1, m1 = km:MatchMention("Hey pulleda, need a spot?")
+	assertTrue(hit1)
+	assertEqual(m1, "Pulleda")
+
+	local hit2, m2 = km:MatchMention("@Pulleda!")
+	assertTrue(hit2)
+	assertEqual(m2, "Pulleda")
+
+	assertFalse(km:MatchMention("Selling alchemy flasks and always online"), "'Al' should not match 'alchemy' or 'always'")
+
+	local hit3, m3 = km:MatchMention("Hey Al, ready?")
+	assertTrue(hit3)
+	assertEqual(m3, "Al")
+end)
+
+runTest("KeywordMatcher: live search filter handles plain text and whitespace", function()
+	local km = KeywordMatcher.New()
+	assertTrue(km:MatchesFilter("LFM Stratholme UD", ""), "empty query matches all non-secret lines")
+	assertTrue(km:MatchesFilter("LFM Stratholme UD", "   "), "whitespace query matches all non-secret lines")
+	assertTrue(km:MatchesFilter("LFM Stratholme UD", "STRAT"))
+	assertFalse(km:MatchesFilter("LFM Stratholme UD", "Scholo"))
+end)
+
+runTest("KeywordMatcher: secret values return false with zero string calls", function()
+	local secretProxy = makeSecretProxy("kw")
+	local secretStr = "__SECRET_CHAT_LINE__"
+
+	local origLower = string.lower
+	local origFind = string.find
+	local origMatch = string.match
+	local stringCalls = 0
+
+	string.lower = function(...)
+		stringCalls = stringCalls + 1
+		return origLower(...)
+	end
+	string.find = function(...)
+		stringCalls = stringCalls + 1
+		return origFind(...)
+	end
+	string.match = function(...)
+		stringCalls = stringCalls + 1
+		return origMatch(...)
+	end
+
+	-- Reload KeywordMatcher inside the spy so cached string.* locals are also spied
+	local ok, err = pcall(function()
+		local spyNs = {}
+		local chunk, loadErr = loadfile("Core/KeywordMatcher.lua")
+		assertNotNil(chunk, loadErr)
+		local SpiedKM = chunk("OysterChatting", spyNs)
+
+		local spyMatcher = SpiedKM.New({
+			keywords = { "strat" },
+			mentions = { "Pulleda" },
+			isSecretFn = function(v)
+				return v == secretProxy or v == secretStr
+			end,
+		})
+		-- Reset counter after constructor compiled keywords/mentions
+		stringCalls = 0
+
+		assertFalse(spyMatcher:MatchKeyword(secretProxy), "MatchKeyword secret proxy")
+		assertFalse(spyMatcher:MatchKeyword(secretStr), "MatchKeyword secret string")
+		assertFalse(spyMatcher:MatchMention(secretProxy), "MatchMention secret proxy")
+		assertFalse(spyMatcher:MatchMention(secretStr), "MatchMention secret string")
+		assertFalse(spyMatcher:MatchesFilter(secretProxy, "strat"), "MatchesFilter secret text proxy")
+		assertFalse(spyMatcher:MatchesFilter(secretStr, "strat"), "MatchesFilter secret text string")
+		assertFalse(spyMatcher:MatchesFilter("LFM Strat", secretStr), "MatchesFilter secret query")
+		assertEqual(stringCalls, 0, "zero string operations should be called on secret values")
+
+		withGlobalSecretMock(function(v) return v == secretStr end, function()
+			stringCalls = 0
+			local hit = SpiedKM.MatchesAnyKeyword(secretStr, { "strat" })
+			assertFalse(hit, "static MatchesAnyKeyword secret string")
+			local mhit = SpiedKM.MatchesAnyMention(secretStr, { "Pulleda" })
+			assertFalse(mhit, "static MatchesAnyMention secret string")
+			-- Compiling { "strat" } and { "Pulleda" } does string_match/string_lower on the config terms,
+			-- so verify MatchKeyword/MatchMention directly on a pre-built global-secret matcher as well:
+			local gm = SpiedKM.New({ keywords = { "strat" }, mentions = { "Pulleda" } })
+			stringCalls = 0
+			assertFalse(gm:MatchKeyword(secretStr), "global MatchKeyword secret string")
+			assertFalse(gm:MatchMention(secretStr), "global MatchMention secret string")
+			assertEqual(stringCalls, 0, "zero string operations on global secret values")
+		end)
+	end)
+
+	string.lower = origLower
+	string.find = origFind
+	string.match = origMatch
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- 6. Phase 3 Core Refinements Tests
+--------------------------------------------------------------------------------
+runTest("Router: classifies General, Trade, Trade (Services), and LFG channels accurately", function()
+	local r = Router.New()
+	local services = r:Route("CHAT_MSG_CHANNEL", { channelName = "4. Trade (Services) - City" })
+	assertEqual(services.worldCategory, "SERVICES", "Services must precede Trade")
+
+	local trade = r:Route("CHAT_MSG_CHANNEL", { channelName = "2. Trade - Stormwind City" })
+	assertEqual(trade.worldCategory, "TRADE")
+
+	local general = r:Route("CHAT_MSG_CHANNEL", { channelName = "1. General - Elwynn Forest" })
+	assertEqual(general.worldCategory, "GENERAL")
+
+	local lfg = r:Route("CHAT_MSG_CHANNEL", { channelName = "LookingForGroup" })
+	assertEqual(lfg.worldCategory, "LFG")
+end)
+
+runTest("SlashParser: parses numbered channel overrides (/1, /2) only after space", function()
+	local p = SlashParser.New()
+	assertNil(p:Parse("/2"), "/2 without trailing space should not trigger")
+	assertNil(p:Parse("/10"), "/10 without trailing space should not trigger")
+
+	local ch1 = p:Parse("/1 LFM Hogger")
+	assertNotNil(ch1)
+	assertEqual(ch1.chatType, "CHANNEL")
+	assertEqual(ch1.channelId, "WORLD")
+	assertEqual(ch1.target, 1)
+	assertEqual(ch1.label, "Channel 1")
+	assertEqual(ch1.remainder, "LFM Hogger")
+
+	local ch2 = p:Parse("/2 WTS Enchant")
+	assertNotNil(ch2)
+	assertEqual(ch2.chatType, "CHANNEL")
+	assertEqual(ch2.target, 2)
+	assertEqual(ch2.remainder, "WTS Enchant")
+end)
+
+runTest("KeywordMatcher: MatchesEntry and FilterEntries search text, author, channel, and guard secrets", function()
+	local secretProxy = makeSecretProxy("entry")
+	local secretStr = "__SECRET_WORLD_MSG__"
+
+	local origLower = string.lower
+	local origFind = string.find
+	local origMatch = string.match
+	local stringCalls = 0
+
+	string.lower = function(...)
+		stringCalls = stringCalls + 1
+		return origLower(...)
+	end
+	string.find = function(...)
+		stringCalls = stringCalls + 1
+		return origFind(...)
+	end
+	string.match = function(...)
+		stringCalls = stringCalls + 1
+		return origMatch(...)
+	end
+
+	local ok, err = pcall(function()
+		local spyNs = {}
+		local chunk, loadErr = loadfile("Core/KeywordMatcher.lua")
+		assertNotNil(chunk, loadErr)
+		local SpiedKM = chunk("OysterChatting", spyNs)
+
+		local km = SpiedKM.New({
+			enabled = false, -- Live manual search still works when background keyword watcher is disabled
+			isSecretFn = function(v)
+				return v == secretProxy or v == secretStr
+			end,
+		})
+
+		local entries = {
+			{ author = "Tankbro", text = "LFM Strat UD need heals", channelName = "LookingForGroup", sourceChannel = "LFG" },
+			{ author = "Magegirl", text = "WTS portals +15g", channelName = "2. Trade - City", sourceChannel = "TRADE" },
+			{ author = "Enchanter", text = "Free +15 agi tips welcome", channelName = "Trade (Services) - City", sourceChannel = "SERVICES" },
+			{ author = "Shady", text = secretProxy, channelName = "General", sourceChannel = "GENERAL" },
+			{ author = secretStr, text = "Hello world", channelName = "General", sourceChannel = "GENERAL" },
+		}
+
+		local allSafe = km:FilterEntries(entries, "")
+		assertEqual(#allSafe, 3, "empty query returns only the 3 non-secret entries")
+
+		local byText = km:FilterEntries(entries, "+15")
+		assertEqual(#byText, 2, "matches magic +15 in text")
+
+		local byAuthor = km:FilterEntries(entries, "tankbro")
+		assertEqual(#byAuthor, 1, "matches author case-insensitively")
+		assertEqual(byAuthor[1].author, "Tankbro")
+
+		local byChannel = km:FilterEntries(entries, "services")
+		assertEqual(#byChannel, 1, "matches channelName/sourceChannel")
+		assertEqual(byChannel[1].author, "Enchanter")
+
+		-- Verify secret entries and secret queries trigger zero string operations
+		stringCalls = 0
+		assertFalse(km:MatchesEntry({ author = "A", text = secretProxy }, "strat"))
+		assertFalse(km:MatchesEntry({ author = "A", text = secretStr }, "strat"))
+		assertFalse(km:MatchesEntry({ author = secretStr, text = "strat" }, "strat"))
+		assertFalse(km:MatchesEntry(secretProxy, "strat"))
+		assertFalse(km:MatchesEntry(entries[1], secretStr))
+		assertEqual(#km:FilterEntries(entries, secretStr), 0)
+		assertEqual(#km:FilterEntries(secretProxy, "strat"), 0)
+		assertEqual(stringCalls, 0, "zero string operations on secret entry or secret query")
+	end)
+
+	string.lower = origLower
+	string.find = origFind
+	string.match = origMatch
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- 7. Phase 4 Config & Toast Combat Safety Tests
+--------------------------------------------------------------------------------
+runTest("Config: ParseCommand and ParseCommaList handle normal and secret inputs", function()
+	local cfgNs = {}
+	local cfgChunk, cfgErr = loadfile("Config.lua")
+	assertNotNil(cfgChunk, cfgErr)
+	cfgChunk("OysterChatting", cfgNs)
+	local Config = cfgNs.Config
+	assertNotNil(Config, "ns.Config missing")
+
+	local c1 = Config.ParseCommand("show")
+	assertEqual(c1.action, "show")
+	assertEqual(c1.rest, "")
+
+	local c2 = Config.ParseCommand("  KEYWORDS   add   strat  ")
+	assertEqual(c2.action, "keywords")
+	assertEqual(c2.rest, "add   strat")
+
+	local c3 = Config.ParseCommand("")
+	assertEqual(c3.action, "help")
+
+	local secretProxy = makeSecretProxy("cmd")
+	local isSecret = function(v) return v == secretProxy end
+	local cSecret = Config.ParseCommand(secretProxy, isSecret)
+	assertEqual(cSecret.action, "help")
+
+	local list = Config.ParseCommaList(" strat , Enchant , STRAT , , +15 , enchant ", isSecret)
+	assertEqual(#list, 3, "deduplicated case-insensitively")
+	assertEqual(list[1], "strat")
+	assertEqual(list[2], "Enchant")
+	assertEqual(list[3], "+15")
+
+	local secretList = Config.ParseCommaList(secretProxy, isSecret)
+	assertEqual(#secretList, 0, "secret list input returns empty")
+end)
+
+runTest("Config: StripWoWEscapes and BuildCopyText produce clean copyable text and skip secrets", function()
+	local cfgNs = {}
+	local cfgChunk, cfgErr = loadfile("Config.lua")
+	assertNotNil(cfgChunk, cfgErr)
+	cfgChunk("OysterChatting", cfgNs)
+	local Config = cfgNs.Config
+
+	local secretProxy = makeSecretProxy("copy")
+	local isSecret = function(v) return v == secretProxy end
+
+	local stripped = Config.StripWoWEscapes(
+		"|TInterface\\Icons\\INV_Misc_Shell_03:12:12|t |cff0070dd|Hitem:5758::::::::60:::::|h[Thorium Lockbox]|h|r and |Hplayer:Kess|h[Kess]|h",
+		isSecret
+	)
+	assertEqual(stripped, " [Thorium Lockbox] and [Kess]", "strips textures/colors while keeping link labels")
+	assertEqual(Config.StripWoWEscapes(secretProxy, isSecret), "", "secret string returns empty safely")
+
+	local entries = {
+		{ author = "Tankbro", text = "Need |cff1eff00|Hitem:1234|h[Strat Key]|h|r", event = "CHAT_MSG_GUILD" },
+		{ author = "Shady", text = secretProxy, event = "CHAT_MSG_GUILD" },
+		{ author = "Dealer", text = "WTS Portals", event = "CHAT_MSG_CHANNEL", sourceChannel = "TRADE" },
+	}
+	local copyText = Config.BuildCopyText(entries, isSecret)
+	assertEqual(copyText, "[G] Tankbro: Need [Strat Key]\n[Trade] Dealer: WTS Portals")
+end)
+
+runTest("UI/Toast: enforces click-through during combat and handles secret payloads", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedCTimer = _G.C_Timer
+
+	local inCombat = false
+	local framesByName = {}
+
+	local function makeMockFrame(frameType, name)
+		local scripts = {}
+		local f = {
+			frameType = frameType,
+			name = name,
+			shown = false,
+			mouseEnabled = true,
+			alpha = 1,
+			scripts = scripts,
+			textValue = "",
+		}
+		function f:SetSize() end
+		function f:SetMovable() end
+		function f:SetClampedToScreen() end
+		function f:SetFrameStrata() end
+		function f:SetBackdrop() end
+		function f:SetBackdropColor() end
+		function f:SetBackdropBorderColor() end
+		function f:RegisterForDrag() end
+		function f:RegisterForClicks() end
+		function f:ClearAllPoints() end
+		function f:SetPoint() end
+		function f:StartMoving() end
+		function f:StopMovingOrSizing() end
+		function f:SetAlpha(a) self.alpha = a end
+		function f:Show() self.shown = true end
+		function f:Hide() self.shown = false end
+		function f:IsShown() return self.shown end
+		function f:EnableMouse(flag) self.mouseEnabled = flag and true or false end
+		function f:SetScript(ev, fn) scripts[ev] = fn end
+		function f:Click(btn)
+			if not self.mouseEnabled then
+				return
+			end
+			if scripts.OnClick then
+				scripts.OnClick(self, btn or "LeftButton")
+			end
+		end
+		function f:CreateTexture()
+			return {
+				SetWidth = function() end,
+				SetSize = function() end,
+				SetPoint = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetColorTexture = function() end,
+			}
+		end
+		function f:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetJustifyV() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			return fs
+		end
+		function f:CreateAnimationGroup()
+			local ag = { playing = false, onFinished = nil }
+			function ag:CreateAnimation()
+				return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end }
+			end
+			function ag:SetScript(ev, fn)
+				if ev == "OnFinished" then self.onFinished = fn end
+			end
+			function ag:Play() self.playing = true end
+			function ag:Stop() self.playing = false end
+			function ag:IsPlaying() return self.playing end
+			return ag
+		end
+		if name then
+			framesByName[name] = f
+		end
+		return f
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return inCombat end
+	_G.CreateFrame = function(frameType, name)
+		return makeMockFrame(frameType, name)
+	end
+	_G.C_Timer = {
+		NewTimer = function(_, fn)
+			return { cancelled = false, Cancel = function(self) self.cancelled = true end, fn = fn }
+		end,
+	}
+
+	local ok, err = pcall(function()
+		local toastNs = {}
+		local toastChunk, toastErr = loadfile("UI/Toast.lua")
+		assertNotNil(toastChunk, toastErr)
+		toastChunk("OysterChatting", toastNs)
+		local Toast = toastNs.UI.Toast
+
+		local selectedChannel = nil
+		local inputFocused = false
+		local windowsShown = false
+		local secretProxy = makeSecretProxy("toastBody")
+
+		local mockAddon = {
+			IsSecret = function(v) return v == secretProxy end,
+			GetToastDuration = function() return 5 end,
+			ShowWindows = function() windowsShown = true end,
+			SelectChannel = function(_, ch) selectedChannel = ch end,
+			RestoreFramePosition = function() end,
+			SaveFramePosition = function() end,
+			inputBar = {
+				Focus = function() inputFocused = true end,
+			},
+		}
+
+		Toast:Create(mockAddon)
+		local card1 = Toast:ShowToast({
+			channelId = "WHISPER:Thrall",
+			title = "Whisper from Thrall",
+			body = "Ready for Strat?",
+			color = { r = 1, g = 0.5, b = 1 },
+		})
+		assertNotNil(card1)
+		assertTrue(card1:IsShown(), "toast shown out of combat")
+		assertTrue(card1.mouseEnabled, "mouse enabled out of combat")
+
+		-- Enter combat: all pool cards become click-through
+		inCombat = true
+		Toast:OnCombatStart()
+		assertFalse(card1.mouseEnabled, "card1 click-through during combat")
+		assertEqual(card1.hintText:GetText(), "In Combat")
+
+		-- New toast spawned during combat must also be click-through immediately
+		local card2 = Toast:ShowToast({
+			channelId = "GUILD",
+			title = "Mention in Guild",
+			body = secretProxy,
+			isSecretBody = true,
+			color = { r = 0.25, g = 1, b = 0.25 },
+		})
+		assertNotNil(card2)
+		assertFalse(card2.mouseEnabled, "new card click-through while in combat")
+		assertEqual(card2.bodyText:GetText(), "New message received - click to view")
+
+		-- Leave combat: mouse interaction restored and click navigates + focuses input
+		inCombat = false
+		Toast:OnCombatEnd()
+		assertTrue(card1.mouseEnabled, "card1 mouse restored after combat")
+		assertTrue(card2.mouseEnabled, "card2 mouse restored after combat")
+		assertEqual(card1.hintText:GetText(), "Click to reply")
+
+		card1:Click("LeftButton")
+		assertTrue(windowsShown, "clicking toast shows main window")
+		assertEqual(selectedChannel, "WHISPER:Thrall", "clicking toast selects DM channel")
+		assertTrue(inputFocused, "clicking toast focuses input box")
+		assertFalse(card1:IsShown(), "toast dismissed on click")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.C_Timer = savedCTimer
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar: redirects Enter and slash out of combat while preserving combat and Ctrl fallbacks", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedInCombat = _G.InCombatLockdown
+	local savedCtrlDown = _G.IsControlKeyDown
+	local savedNativeBox = _G.ChatFrame1EditBox
+	local savedDeactivate = _G.ChatEdit_DeactivateChat
+	local savedCTimer = _G.C_Timer
+	local savedIsInGuild = _G.IsInGuild
+	local savedChatFont = _G.ChatFontNormal
+
+	local inCombat = false
+	local ctrlDown = false
+	local deactivatedCount = 0
+
+	local function makeBox(name)
+		local hooks = {}
+		local scripts = {}
+		local attrs = {}
+		local b = {
+			name = name,
+			text = "",
+			alpha = 1,
+			shown = false,
+			focused = false,
+			mouseEnabled = true,
+			cursorPos = 0,
+		}
+		function b:SetAutoFocus() end
+		function b:SetFontObject() end
+		function b:SetHistoryLines() end
+		function b:SetMaxLetters() end
+		function b:SetAltArrowKeyMode() end
+		function b:SetPoint() end
+		function b:SetSize() end
+		function b:SetHeight() end
+		function b:SetWidth() end
+		function b:SetAllPoints() end
+		function b:SetBackdrop() end
+		function b:SetBackdropColor() end
+		function b:SetBackdropBorderColor() end
+		function b:SetJustifyH() end
+		function b:SetTextColor() end
+		function b:SetFrameStrata() end
+		function b:SetClampedToScreen() end
+		function b:EnableMouse(flag) self.mouseEnabled = flag and true or false end
+		function b:SetAlpha(a) self.alpha = a end
+		function b:Show() self.shown = true end
+		function b:Hide() self.shown = false end
+		function b:IsShown() return self.shown end
+		function b:SetText(t) self.text = t or "" end
+		function b:GetText() return self.text end
+		function b:SetCursorPosition(p) self.cursorPos = p end
+		function b:GetAttribute(k) return attrs[k] end
+		function b:SetAttribute(k, v) attrs[k] = v end
+		function b:HasFocus() return self.focused end
+		function b:GetScript(ev) return scripts[ev] end
+		function b:CreateTexture()
+			return {
+				SetAllPoints = function() end,
+				SetColorTexture = function() end,
+			}
+		end
+		function b:SetFocus()
+			self.focused = true
+			if scripts.OnEditFocusGained then
+				scripts.OnEditFocusGained(self)
+			end
+			if hooks.OnEditFocusGained then
+				for _, fn in ipairs(hooks.OnEditFocusGained) do
+					fn(self)
+				end
+			end
+		end
+		function b:ClearFocus()
+			self.focused = false
+			if scripts.OnEditFocusLost then
+				scripts.OnEditFocusLost(self)
+			end
+			if hooks.OnEditFocusLost then
+				for _, fn in ipairs(hooks.OnEditFocusLost) do
+					fn(self)
+				end
+			end
+		end
+		function b:SetScript(ev, fn) scripts[ev] = fn end
+		function b:HookScript(ev, fn)
+			hooks[ev] = hooks[ev] or {}
+			table.insert(hooks[ev], fn)
+		end
+		function b:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 70 end
+			return fs
+		end
+		return b
+	end
+
+	local nativeBox = makeBox("ChatFrame1EditBox")
+	_G.ChatFrame1EditBox = nativeBox
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsControlKeyDown = function() return ctrlDown end
+	_G.IsInGuild = function() return true end
+	_G.ChatFontNormal = {}
+	_G.CreateFrame = function(_, name)
+		return makeBox(name)
+	end
+	_G.ChatEdit_DeactivateChat = function(box)
+		deactivatedCount = deactivatedCount + 1
+		box:SetText("")
+		box:ClearFocus()
+		box:Hide()
+	end
+	_G.C_Timer = {
+		After = function(_, fn) fn() end,
+	}
+
+	local ok, err = pcall(function()
+		local barNs = {}
+		local barChunk, barErr = loadfile("UI/InputBar.lua")
+		assertNotNil(barChunk, barErr)
+		barChunk("OysterChatting", barNs)
+		local InputBar = barNs.UI.InputBar
+
+		local mockAddon = {
+			IsSecret = function() return false end,
+			IsSuppressDefaultChat = function() return true end,
+			mainFrame = {
+				IsShown = function() return true end,
+			},
+			slashParser = SlashParser.New(),
+		}
+
+		local parentFrame = makeBox("Parent")
+		InputBar:Create(parentFrame, mockAddon)
+
+		-- 1. Out of combat: focusing native ChatFrame1EditBox with "/" redirects to OysterChattingInputBox
+		nativeBox:Show()
+		nativeBox:SetText("/")
+		nativeBox:SetFocus()
+		assertEqual(deactivatedCount, 1, "native box deactivated out of combat")
+		assertFalse(nativeBox:HasFocus(), "native box loses focus")
+		assertEqual(nativeBox.alpha, 0, "native box stays hidden (alpha 0) after out-of-combat redirect")
+		assertTrue(InputBar.editBox:HasFocus(), "OysterChattingInputBox receives focus")
+		assertEqual(InputBar.editBox:GetText(), "/", "slash prefill preserved")
+
+		InputBar.editBox:SetText("")
+		InputBar.editBox:ClearFocus()
+
+		-- 2. In combat: ChatFrame1EditBox becomes visible on focus and hides again on blur
+		inCombat = true
+		InputBar:OnCombatStart()
+		nativeBox:Show()
+		nativeBox:SetFocus()
+		assertTrue(nativeBox:HasFocus(), "native box stays focused in combat")
+		assertEqual(nativeBox.alpha, 1, "native box visible while typing in combat")
+		assertFalse(InputBar.editBox:HasFocus(), "custom box stays unfocused in combat")
+		assertEqual(deactivatedCount, 1, "no redirect in combat")
+
+		nativeBox:ClearFocus()
+		assertEqual(nativeBox.alpha, 0, "native box returns to alpha 0 after combat chat blur")
+
+		-- 3. Out of combat with Ctrl held: ChatFrame1EditBox stays focused and visible
+		inCombat = false
+		InputBar:OnCombatEnd()
+		ctrlDown = true
+		nativeBox:Show()
+		nativeBox:SetFocus()
+		assertTrue(nativeBox:HasFocus(), "native box stays focused when Ctrl is held")
+		assertEqual(nativeBox.alpha, 1, "native box visible on Ctrl+Enter")
+		assertFalse(InputBar.editBox:HasFocus(), "custom box stays unfocused when Ctrl is held")
+		assertEqual(deactivatedCount, 1, "no redirect on Ctrl+Enter")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.InCombatLockdown = savedInCombat
+	_G.IsControlKeyDown = savedCtrlDown
+	_G.ChatFrame1EditBox = savedNativeBox
+	_G.ChatEdit_DeactivateChat = savedDeactivate
+	_G.C_Timer = savedCTimer
+	_G.IsInGuild = savedIsInGuild
+	_G.ChatFontNormal = savedChatFont
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- 8. WoW: Forever Two-Word Whispers & Autocomplete Tests
+--------------------------------------------------------------------------------
+runTest("SlashParser: supports WoW Forever First Last names without cutting off first name", function()
+	local p = SlashParser.New()
+	local cands = {
+		{ name = "Cabel Senior", displayName = "Cabel Senior", chatType = "WHISPER", source = "GUILD", online = true },
+		{ name = "Jaina", displayName = "Jaina", chatType = "BN_WHISPER", bnetID = 77, source = "BNET", online = true },
+	}
+
+	-- "/w Cabel " must NOT lock prematurely on first name only
+	assertNil(p:Parse("/w Cabel ", { candidates = cands }), "single first name + space waits for surname")
+	assertNil(p:Parse("/w Cabel "), "single first name without candidates waits for surname")
+
+	-- "/w Cabel Senior " commits full two-word target
+	local twoWord = p:Parse("/w Cabel Senior ", { candidates = cands })
+	assertNotNil(twoWord, "two-word Forever name commits after space")
+	assertEqual(twoWord.chatType, "WHISPER")
+	assertEqual(twoWord.target, "Cabel Senior")
+	assertEqual(twoWord.remainder, "")
+
+	local twoWordMsg = p:Parse("/w Cabel Senior hey there", { candidates = cands })
+	assertNotNil(twoWordMsg)
+	assertEqual(twoWordMsg.target, "Cabel Senior")
+	assertEqual(twoWordMsg.remainder, "hey there")
+
+	local crossRealm = p:Parse("/w Cabel Senior-Forever inv pls")
+	assertNotNil(crossRealm)
+	assertEqual(crossRealm.target, "Cabel Senior-Forever")
+	assertEqual(crossRealm.remainder, "inv pls")
+
+	local singleRealm = p:Parse("/w Thrall-Stormrage Need a port?")
+	assertNotNil(singleRealm)
+	assertEqual(singleRealm.target, "Thrall-Stormrage")
+	assertEqual(singleRealm.remainder, "Need a port?")
+
+	local quoted = p:Parse('/w "SoloName" hi there')
+	assertNotNil(quoted)
+	assertEqual(quoted.target, "SoloName")
+	assertEqual(quoted.remainder, "hi there")
+
+	-- Single-word exact BNet candidate with no longer multi-word match commits immediately
+	local bn = p:Parse("/w Jaina ", { candidates = cands })
+	assertNotNil(bn)
+	assertEqual(bn.chatType, "BN_WHISPER")
+	assertEqual(bn.bnetID, 77)
+end)
+
+runTest("AutoComplete: extracts queries, ranks candidates, and guards secret values", function()
+	local q1 = AutoComplete.ExtractWhisperQuery("/w ")
+	assertNotNil(q1)
+	assertEqual(q1.query, "")
+
+	local q2 = AutoComplete.ExtractWhisperQuery("/tell Cabel S")
+	assertNotNil(q2)
+	assertEqual(q2.query, "Cabel S")
+
+	assertNil(AutoComplete.ExtractWhisperQuery("/g hello"))
+	assertNil(AutoComplete.ExtractWhisperQuery("/w"))
+
+	local secretProxy = makeSecretProxy("ac")
+	local isSecret = function(v) return v == secretProxy end
+	assertNil(AutoComplete.ExtractWhisperQuery(secretProxy, isSecret))
+
+	local candidates = {
+		{ name = "Cantcast Thatyet", chatType = "WHISPER", source = "CHAT", online = true },
+		{ name = "Cabel Senior", chatType = "WHISPER", source = "GUILD", online = true },
+		{ name = "Cabel Senior", chatType = "WHISPER", source = "RECENT", online = true },
+		{ name = "Jaina Proudmoore", displayName = "Jaina Proudmoore", searchAlias = "CabelAlt", chatType = "BN_WHISPER", bnetID = 99, source = "BNET", online = true },
+		{ name = "Offline Cabel", chatType = "WHISPER", source = "FRIEND", online = false },
+		{ name = secretProxy, chatType = "WHISPER", source = "GUILD", online = true },
+		secretProxy,
+	}
+
+	-- Prefix + priority + deduplication
+	local res1 = AutoComplete.FilterCandidates(candidates, "cabel", { maxResults = 8 }, isSecret)
+	assertEqual(#res1, 3, "deduped and skipped secret candidates")
+	assertEqual(res1[1].name, "Cabel Senior", "online prefix match ranked first")
+	assertEqual(res1[1].source, "RECENT", "higher-priority RECENT wins dedup over GUILD")
+	assertEqual(res1[2].chatType, "BN_WHISPER", "BNet matched via character alias")
+	assertEqual(res1[3].name, "Offline Cabel", "offline ranked after online")
+
+	-- Surname match
+	local res2 = AutoComplete.FilterCandidates(candidates, "senior", nil, isSecret)
+	assertEqual(#res2, 1)
+	assertEqual(res2[1].name, "Cabel Senior")
+
+	-- Secret query returns empty safely
+	assertEqual(#AutoComplete.FilterCandidates(candidates, secretProxy, nil, isSecret), 0)
+	assertEqual(#AutoComplete.FilterCandidates(secretProxy, "cabel", nil, isSecret), 0)
+end)
+
+runTest("UI/InputBar: whisper autocomplete dropdown cycles with Tab and commits Forever names", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsShift = _G.IsShiftKeyDown
+	local savedIsInGuild = _G.IsInGuild
+	local savedChatFont = _G.ChatFontNormal
+
+	local function makeMockWidget(frameType, name)
+		local scripts = {}
+		local w = {
+			name = name,
+			text = "",
+			shown = false,
+			focused = false,
+			cursorPos = 0,
+			height = 0,
+		}
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetPoint() end
+		function w:SetSize() end
+		function w:SetHeight(h) self.height = h end
+		function w:SetWidth() end
+		function w:SetAllPoints() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetFrameStrata() end
+		function w:SetClampedToScreen() end
+		function w:EnableMouse() end
+		function w:SetJustifyH() end
+		function w:SetTextColor() end
+		function w:GetStringWidth() return 80 end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:SetText(t) self.text = t or "" end
+		function w:GetText() return self.text end
+		function w:SetCursorPosition(p) self.cursorPos = p end
+		function w:HasFocus() return self.focused end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				SetAllPoints = function() end,
+				SetColorTexture = function() end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 70 end
+			return fs
+		end
+		return w
+	end
+
+	_G.InCombatLockdown = function() return false end
+	_G.IsShiftKeyDown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.ChatFontNormal = {}
+	_G.CreateFrame = function(t, n) return makeMockWidget(t, n) end
+
+	local ok, err = pcall(function()
+		local barNs = { AutoComplete = AutoComplete }
+		local barChunk, barErr = loadfile("UI/InputBar.lua")
+		assertNotNil(barChunk, barErr)
+		barChunk("OysterChatting", barNs)
+		local InputBar = barNs.UI.InputBar
+
+		local sampleCandidates = {
+			{ name = "Cabel Senior", displayName = "Cabel Senior", chatType = "WHISPER", source = "GUILD", online = true, subText = "Guild" },
+			{ name = "Cantcast Thatyet", displayName = "Cantcast Thatyet", chatType = "WHISPER", source = "CHAT", online = true, subText = "Chat" },
+			{ name = "Jaina", displayName = "Jaina", chatType = "BN_WHISPER", bnetID = 77, source = "BNET", online = true, subText = "BNet" },
+		}
+
+		local mockAddon = {
+			IsSecret = function() return false end,
+			slashParser = ns.SlashParser.New(),
+			AutoComplete = AutoComplete,
+			GetWhisperCandidates = function() return sampleCandidates end,
+		}
+
+		local parent = makeMockWidget("Frame", "ParentAC")
+		InputBar:Create(parent, mockAddon)
+		InputBar:Focus()
+
+		local box = InputBar.editBox
+		local onTextChanged = box:GetScript("OnTextChanged")
+		local onTabPressed = box:GetScript("OnTabPressed")
+		local onEnterPressed = box:GetScript("OnEnterPressed")
+
+		-- 1. Single match "/w Cab" + Tab commits immediately
+		box:SetText("/w Cab")
+		onTextChanged(box, true)
+		assertTrue(InputBar.autoCompleteVisible, "dropdown shown for /w Cab")
+		assertEqual(#InputBar.autoCompleteMatches, 1, "one match for Cab")
+		onTabPressed(box)
+		assertFalse(InputBar.autoCompleteVisible, "dropdown closes on single-match Tab commit")
+		assertEqual(InputBar.target.chatType, "WHISPER")
+		assertEqual(InputBar.target.target, "Cabel Senior")
+		assertEqual(box:GetText(), "", "input cleared ready for message")
+
+		-- 2. Multi-match "/w Ca" -> Tab cycles to row 2 -> Enter commits row 2
+		box:SetText("/w Ca")
+		onTextChanged(box, true)
+		assertTrue(InputBar.autoCompleteVisible, "dropdown shown for /w Ca")
+		assertEqual(#InputBar.autoCompleteMatches, 2, "two matches for Ca")
+		assertEqual(InputBar.autoCompleteIndex, 1)
+		onTabPressed(box)
+		assertEqual(InputBar.autoCompleteIndex, 2, "Tab cycles to second candidate")
+		onEnterPressed(box)
+		assertFalse(InputBar.autoCompleteVisible, "Enter commits selected candidate")
+		assertEqual(InputBar.target.target, "Cantcast Thatyet")
+		assertEqual(box:GetText(), "")
+
+		-- 3. Selecting BNet friend sets BN_WHISPER + bnetID
+		box:SetText("/w Jai")
+		onTextChanged(box, true)
+		assertEqual(#InputBar.autoCompleteMatches, 1)
+		onTabPressed(box)
+		assertEqual(InputBar.target.chatType, "BN_WHISPER")
+		assertEqual(InputBar.target.bnetID, 77)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.InCombatLockdown = savedInCombat
+	_G.IsShiftKeyDown = savedIsShift
+	_G.IsInGuild = savedIsInGuild
+	_G.ChatFontNormal = savedChatFont
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- 9. Click-to-Whisper, Click-to-Channel & Safe Hyperlink Forwarding Tests
+--------------------------------------------------------------------------------
+runTest("History: preserves numeric channelIndex and skips secret channelIndex", function()
+	local secretIdx = makeSecretProxy("chanIdx")
+	local h = History.New({
+		isSecretFn = function(v) return v == secretIdx end,
+	})
+	assertTrue(h:Add("WORLD", { ts = 1, author = "Bob", text = "WTS", channelIndex = 2, sourceChannel = "TRADE" }))
+	assertFalse(h:Add("WORLD", { ts = 2, author = "Bob", text = "Secret", channelIndex = secretIdx }))
+	local rows = h:Get("WORLD")
+	assertEqual(#rows, 1)
+	assertEqual(rows[1].channelIndex, 2)
+end)
+
+runTest("Init/MessagePane: click-to-whisper, click-to-channel, and SetItemRef editBox safety", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsShift = _G.IsShiftKeyDown
+	local savedIsCtrl = _G.IsControlKeyDown
+	local savedIsAlt = _G.IsAltKeyDown
+	local savedIsMod = _G.IsModifiedClick
+	local savedIsInGuild = _G.IsInGuild
+	local savedChatFont = _G.ChatFontNormal
+	local savedSetItemRef = _G.SetItemRef
+	local savedDefaultChatFrame = _G.DEFAULT_CHAT_FRAME
+	local savedIsSecret = _G.issecretvalue
+	local savedGetRealm = _G.GetNormalizedRealmName
+
+	local setItemRefCalls = {}
+	local mockDefaultChat = { editBox = { name = "ChatFrame1EditBox" } }
+
+	local function makePaneWidget(frameType, name)
+		local scripts = {}
+		local w = {
+			name = name,
+			text = "",
+			shown = true,
+			focused = false,
+		}
+		function w:SetAllPoints() end
+		function w:SetHeight() end
+		function w:SetWidth() end
+		function w:SetSize() end
+		function w:SetPoint() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetFontObject() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouseWheel() end
+		function w:EnableMouse() end
+		function w:SetFrameStrata() end
+		function w:SetClampedToScreen() end
+		function w:SetAutoFocus() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:RegisterEvent() end
+		function w:RegisterForClicks() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:SetText(t) self.text = t or "" end
+		function w:GetText() return self.text end
+		function w:GetStringWidth() return 70 end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				SetAllPoints = function() end,
+				SetColorTexture = function() end,
+				SetSize = function() end,
+				SetPoint = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetDesaturated = function() end,
+				SetVertexColor = function() end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 70 end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsShiftKeyDown = function() return false end
+	_G.IsControlKeyDown = function() return false end
+	_G.IsAltKeyDown = function() return false end
+	_G.IsModifiedClick = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.ChatFontNormal = {}
+	_G.DEFAULT_CHAT_FRAME = mockDefaultChat
+	_G.issecretvalue = function() return false end
+	_G.GetNormalizedRealmName = function() return "Forever" end
+	_G.CreateFrame = function(t, n) return makePaneWidget(t, n) end
+	_G.SetItemRef = function(link, text, button, chatFrame)
+		table.insert(setItemRefCalls, { link = link, text = text, button = button, chatFrame = chatFrame })
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		local barChunk, barErr = loadfile("UI/InputBar.lua")
+		assertNotNil(barChunk, barErr)
+		barChunk("OysterChatting", testNs)
+
+		local paneChunk, paneErr = loadfile("UI/MessagePane.lua")
+		assertNotNil(paneChunk, paneErr)
+		paneChunk("OysterChatting", testNs)
+
+		local initChunk, initErr = loadfile("Init.lua")
+		assertNotNil(initChunk, initErr)
+		initChunk("OysterChatting", testNs)
+
+		testNs.router = Router.New({ playerRealm = "Forever" })
+		testNs.inputBar = testNs.UI.InputBar:Create(makePaneWidget("Frame", "InParent"), testNs)
+		local pane = testNs.UI.MessagePane:Create(makePaneWidget("Frame", "PaneParent"), testNs)
+		local onHyperlinkClick = pane:GetScrollFrame():GetScript("OnHyperlinkClick")
+		assertNotNil(onHyperlinkClick, "OnHyperlinkClick registered")
+
+		-- 1. Left-clicking a player name flips inputBar to Whisper + focuses box (no SetItemRef crash)
+		onHyperlinkClick(pane:GetScrollFrame(), "player:Cabel Senior-Forever:10:GUILD", "|Hplayer:Cabel Senior-Forever:10:GUILD|h[Cabel Senior]|h", "LeftButton")
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
+		assertEqual(testNs.inputBar.target.target, "Cabel Senior")
+		assertTrue(testNs.inputBar.editBox:HasFocus())
+		assertEqual(#setItemRefCalls, 0, "left-click player handled directly")
+
+		-- 2. Left-clicking a channel tag flips inputBar to that channel
+		onHyperlinkClick(pane:GetScrollFrame(), "oysterchan:GUILD::Guild", "[G]", "LeftButton")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD")
+
+		onHyperlinkClick(pane:GetScrollFrame(), "oysterchan:CHANNEL:2:Trade", "[Trade]", "LeftButton")
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 2)
+
+		-- 3. Left-clicking a BNet author flips inputBar to BN_WHISPER
+		onHyperlinkClick(pane:GetScrollFrame(), "oysterbn:77:Jaina", "[Jaina]", "LeftButton")
+		assertEqual(testNs.inputBar.target.chatType, "BN_WHISPER")
+		assertEqual(testNs.inputBar.target.bnetID, 77)
+
+		-- 4. Right-clicking a player or clicking an item link forwards DEFAULT_CHAT_FRAME (with .editBox) to SetItemRef
+		onHyperlinkClick(pane:GetScrollFrame(), "player:Cabel Senior-Forever:10:GUILD", "[Cabel Senior]", "RightButton")
+		onHyperlinkClick(pane:GetScrollFrame(), "item:5758", "[Thorium Lockbox]", "LeftButton")
+		assertEqual(#setItemRefCalls, 2)
+		assertEqual(setItemRefCalls[1].chatFrame, mockDefaultChat, "right-click player receives DEFAULT_CHAT_FRAME with editBox")
+		assertEqual(setItemRefCalls[2].chatFrame, mockDefaultChat, "item link receives DEFAULT_CHAT_FRAME")
+
+		-- 5. FormatEntry emits clickable channel and BNet links
+		local formattedGuild = testNs.FormatEntry({ ts = 0, author = "Cabel Senior", text = "hi", event = "CHAT_MSG_GUILD" })
+		assertTrue(string.find(formattedGuild, "|Hoysterchan:GUILD::Guild|h[G]|h", 1, true) ~= nil, "guild tag link")
+		local formattedTrade = testNs.FormatEntry({ ts = 0, author = "Bob", text = "wts", event = "CHAT_MSG_CHANNEL", sourceChannel = "TRADE", channelIndex = 2 })
+		assertTrue(string.find(formattedTrade, "|Hoysterchan:CHANNEL:2:Trade|h[Trade]|h", 1, true) ~= nil, "trade channel link")
+		local formattedBN = testNs.FormatEntry({ ts = 0, author = "Jaina", text = "hey", event = "CHAT_MSG_BN_WHISPER", bnetID = 77 })
+		assertTrue(string.find(formattedBN, "|Hoysterbn:77:Jaina|h[Jaina]|h", 1, true) ~= nil, "bnet author link")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsShiftKeyDown = savedIsShift
+	_G.IsControlKeyDown = savedIsCtrl
+	_G.IsAltKeyDown = savedIsAlt
+	_G.IsModifiedClick = savedIsMod
+	_G.IsInGuild = savedIsInGuild
+	_G.ChatFontNormal = savedChatFont
+	_G.SetItemRef = savedSetItemRef
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChatFrame
+	_G.issecretvalue = savedIsSecret
+	_G.GetNormalizedRealmName = savedGetRealm
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Summary
+--------------------------------------------------------------------------------
+print(string.format("\nResults: %d passed, %d failed", passed, failed))
+if failed > 0 then
+	for _, line in ipairs(failures) do
+		print("  " .. line)
+	end
+	os.exit(1)
+end
+os.exit(0)
