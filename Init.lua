@@ -2283,7 +2283,84 @@ function ns:InitializeUI()
 	if ns.Config and ns.Config.Init then
 		ns.Config:Init(self)
 	end
+	self:HookDefaultChatOutput()
 	self:ApplyDefaultChatSuppression()
+end
+
+function ns:HandleDefaultChatAddMessage(text, r, g, b, id)
+	if self.forwardingDefaultChat then
+		return
+	end
+	local isSilentSlash = self.inputBar and self.inputBar.executingSilentSlash == true
+	local safeId = (not ns.IsSecret(id)) and id or nil
+	if safeId ~= nil and not isSilentSlash then
+		return
+	end
+
+	if ns.IsSecret(text) then
+		self.forwardingDefaultChat = true
+		if ns.UI.UtilityFrame then
+			ns.UI.UtilityFrame:AddMessage(text, 1, 1, 1)
+		end
+		if self.messagePane then
+			if self.worldDrawerOpen then
+				self.messagePane:AddWorldMessage(text, 1, 1, 1)
+			else
+				self.messagePane:AddMessage(text, 1, 1, 1)
+			end
+		end
+		self.forwardingDefaultChat = false
+		return
+	end
+
+	if type(text) ~= "string" or text == "" then
+		return
+	end
+
+	local color = {
+		r = (not ns.IsSecret(r) and type(r) == "number") and r or 1,
+		g = (not ns.IsSecret(g) and type(g) == "number") and g or 1,
+		b = (not ns.IsSecret(b) and type(b) == "number") and b or 1,
+	}
+
+	self.forwardingDefaultChat = true
+	local entry = {
+		ts = time and time() or 0,
+		author = nil,
+		text = text,
+		event = "ADDON_OUTPUT",
+		color = color,
+	}
+	if self.history then
+		self.history:Add("UTILITY", entry)
+	end
+	local formatted = ns.FormatEntry(entry)
+	if formatted then
+		if ns.UI.UtilityFrame then
+			ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
+		end
+		if self.messagePane then
+			if self.worldDrawerOpen then
+				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
+			else
+				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+			end
+		end
+	end
+	self.forwardingDefaultChat = false
+end
+
+function ns:HookDefaultChatOutput()
+	if self.defaultChatHooked or not hooksecurefunc then
+		return
+	end
+	local primary = DEFAULT_CHAT_FRAME or ChatFrame1
+	if primary and type(primary.AddMessage) == "function" then
+		self.defaultChatHooked = true
+		hooksecurefunc(primary, "AddMessage", function(_, text, r, g, b, id)
+			self:HandleDefaultChatAddMessage(text, r, g, b, id)
+		end)
+	end
 end
 
 function ns:HandleChatEvent(event, ...)

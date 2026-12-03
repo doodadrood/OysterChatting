@@ -40,6 +40,7 @@ function InputBar:Create(parent, addon)
 	self.inCombat = InCombatLockdown and InCombatLockdown() or false
 	self.currentViewId = "HOME"
 	self.allowNativeChatOnce = false
+	self.executingSilentSlash = false
 	self.redirectPending = false
 	self.updatingNativeAlpha = false
 	self.autoCompleteMatches = {}
@@ -206,19 +207,31 @@ function InputBar:Create(parent, addon)
 			return
 		end
 
-		-- Forward non-overridden Blizzard/addon slash commands (/reload, /who, /oyster) safely out of combat
+		-- Forward non-overridden Blizzard/addon slash commands (/reload, /who, /oyster, /shf) safely out of combat
 		if string.sub(text, 1, 1) == "/" then
 			box:AddHistoryLine(text)
 			box:SetText("")
 			box:ClearFocus()
 			if ChatFrame1EditBox then
-				self.allowNativeChatOnce = true
+				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
+				local inEditMode = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
+				self.executingSilentSlash = true
+				if shouldSuppress and not inEditMode then
+					self:SetNativeBoxAlpha(ChatFrame1EditBox, 0)
+				end
 				ChatFrame1EditBox:SetText(text)
 				local sendFn = (ChatFrameUtil and ChatFrameUtil.SendText) or ChatEdit_SendText
 				if sendFn then
-					sendFn(ChatFrame1EditBox, 0)
+					pcall(sendFn, ChatFrame1EditBox, 0)
 				end
-				self.allowNativeChatOnce = false
+				ChatFrame1EditBox:SetText("")
+				if ChatFrame1EditBox.ClearFocus then
+					ChatFrame1EditBox:ClearFocus()
+				end
+				if shouldSuppress and not inEditMode then
+					self:SetNativeBoxAlpha(ChatFrame1EditBox, 0)
+				end
+				self.executingSilentSlash = false
 			end
 			return
 		end
@@ -291,6 +304,14 @@ function InputBar:Create(parent, addon)
 			end
 		end)
 		ChatFrame1EditBox:HookScript("OnEditFocusGained", function(nativeBox)
+			if self.executingSilentSlash then
+				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
+				local inEditMode = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
+				if shouldSuppress and not inEditMode then
+					self:SetNativeBoxAlpha(nativeBox, 0)
+				end
+				return
+			end
 			if self.inCombat or (InCombatLockdown and InCombatLockdown()) or self.allowNativeChatOnce then
 				if nativeBox.SetIgnoreParentAlpha then
 					nativeBox:SetIgnoreParentAlpha(true)
@@ -574,6 +595,12 @@ function InputBar:UpdatePill()
 	if self.inCombat then
 		self.pillText:SetText("[Combat -> Native Chat] >")
 		self.pillText:SetTextColor(0.95, 0.45, 0.35)
+		if self.editBox and self.editBox.SetTextColor then
+			self.editBox:SetTextColor(0.95, 0.45, 0.35)
+		end
+		if self.bar and self.bar.SetBackdropBorderColor then
+			self.bar:SetBackdropBorderColor(0.75, 0.32, 0.25, 0.85)
+		end
 		self.pill:SetWidth(math.max(40, self.pillText:GetStringWidth() or 120))
 		return
 	end
@@ -595,8 +622,13 @@ function InputBar:UpdatePill()
 	self.pillText:SetText("[" .. prefix .. "] >")
 
 	local r, g, b
-	if t.chatType == "CHANNEL" and type(t.target) == "number" and ChatTypeInfo then
-		local info = ChatTypeInfo["CHANNEL" .. tostring(t.target)]
+	if ChatTypeInfo then
+		local info = nil
+		if t.chatType == "CHANNEL" and type(t.target) == "number" then
+			info = ChatTypeInfo["CHANNEL" .. tostring(t.target)]
+		elseif type(t.chatType) == "string" then
+			info = ChatTypeInfo[t.chatType]
+		end
 		if info and type(info.r) == "number" and type(info.g) == "number" and type(info.b) == "number" then
 			r, g, b = info.r, info.g, info.b
 		end
@@ -606,6 +638,12 @@ function InputBar:UpdatePill()
 		r, g, b = c[1], c[2], c[3]
 	end
 	self.pillText:SetTextColor(r, g, b)
+	if self.editBox and self.editBox.SetTextColor then
+		self.editBox:SetTextColor(r, g, b)
+	end
+	if self.bar and self.bar.SetBackdropBorderColor then
+		self.bar:SetBackdropBorderColor(r, g, b, 0.72)
+	end
 	self.pill:SetWidth(math.max(36, self.pillText:GetStringWidth() or 70))
 end
 

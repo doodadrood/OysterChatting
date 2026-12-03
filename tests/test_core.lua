@@ -2510,6 +2510,353 @@ runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, Group
 	end
 end)
 
+runTest("UI/InputBar: matches editBox text color and bar border color to active chat channel", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedChatFont = _G.ChatFontNormal
+	local savedChatTypeInfo = _G.ChatTypeInfo
+
+	local function makeColorWidget()
+		local scripts = {}
+		local w = { text = "", textColor = nil, borderColor = nil }
+		function w:SetAllPoints() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor(r, g, b, a) self.borderColor = { r, g, b, a } end
+		function w:SetHeight() end
+		function w:SetWidth() end
+		function w:SetSize() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFrameStrata() end
+		function w:SetClampedToScreen() end
+		function w:EnableMouse() end
+		function w:Show() end
+		function w:Hide() end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor(r, g, b) self.textColor = { r, g, b } end
+		function w:SetCursorPosition() end
+		function w:SetFocus() end
+		function w:ClearFocus() end
+		function w:HasFocus() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:CreateTexture()
+			return { SetAllPoints = function() end, SetColorTexture = function() end }
+		end
+		function w:CreateFontString()
+			local fs = { text = "", textColor = nil }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor(r, g, b) self.textColor = { r, g, b } end
+			function fs:SetText(t) self.text = t end
+			function fs:GetStringWidth() return 80 end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.ChatFontNormal = {}
+	_G.ChatTypeInfo = nil
+	_G.CreateFrame = function() return makeColorWidget() end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		local bar = testNs.UI.InputBar:Create(makeColorWidget(), {
+			slashParser = SlashParser.New(),
+			IsSecret = function() return false end,
+		})
+
+		-- Default Guild (green)
+		assertEqual(bar.editBox.textColor[1], 0.25)
+		assertEqual(bar.editBox.textColor[2], 1.0)
+		assertEqual(bar.editBox.textColor[3], 0.25)
+		assertEqual(bar.bar.borderColor[2], 1.0)
+
+		-- Whisper (purple)
+		bar:SetTarget("WHISPER", "Cabel Senior", nil, "Cabel Senior", false)
+		assertEqual(bar.editBox.textColor[1], 1.0)
+		assertEqual(bar.editBox.textColor[2], 0.50)
+		assertEqual(bar.editBox.textColor[3], 1.0)
+		assertEqual(bar.bar.borderColor[1], 1.0)
+		assertEqual(bar.bar.borderColor[3], 1.0)
+
+		-- Battle.net Whisper (blue)
+		bar:SetTarget("BN_WHISPER", "Jaina", 42, "Jaina (BN)", false)
+		assertEqual(bar.editBox.textColor[1], 0.0)
+		assertEqual(bar.editBox.textColor[2], 0.80)
+		assertEqual(bar.editBox.textColor[3], 1.0)
+
+		-- ChatTypeInfo overrides (GUILD & CHANNEL2)
+		_G.ChatTypeInfo = {
+			GUILD = { r = 0.30, g = 0.90, b = 0.40 },
+			CHANNEL2 = { r = 0.95, g = 0.75, b = 0.55 },
+		}
+		bar:SetTarget("GUILD", nil, nil, "Guild", false)
+		assertEqual(bar.editBox.textColor[1], 0.30)
+		assertEqual(bar.editBox.textColor[2], 0.90)
+		assertEqual(bar.editBox.textColor[3], 0.40)
+
+		bar:SetTarget("CHANNEL", 2, nil, "Channel 2 (Trade)", false)
+		assertEqual(bar.editBox.textColor[1], 0.95)
+		assertEqual(bar.editBox.textColor[2], 0.75)
+		assertEqual(bar.editBox.textColor[3], 0.55)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.ChatFontNormal = savedChatFont
+	_G.ChatTypeInfo = savedChatTypeInfo
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar + Init: forwards third-party slash output silently without showing ChatFrame1EditBox or duplicating CHAT_MSG_*", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedChatFont = _G.ChatFontNormal
+	local savedIsSecret = _G.issecretvalue
+	local savedHookSecureFunc = _G.hooksecurefunc
+	local savedNativeBox = _G.ChatFrame1EditBox
+	local savedChatUtil = _G.ChatFrameUtil
+	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
+	local savedTime = _G.time
+	local savedDB = _G.OysterChattingDB
+
+	local secretStr = "__SECRET_ADDON_LINE__"
+	local hooks = {}
+	local nativeBoxScripts = {}
+	local nativeAlphaHistory = {}
+
+	local nativeBox = {
+		text = "",
+		alpha = 0,
+		focused = false,
+		SetText = function(self, t) self.text = t end,
+		GetText = function(self) return self.text end,
+		SetAlpha = function(self, a)
+			self.alpha = a
+			table.insert(nativeAlphaHistory, a)
+		end,
+		SetIgnoreParentAlpha = function() end,
+		ClearFocus = function(self) self.focused = false end,
+		SetFocus = function(self)
+			self.focused = true
+			if nativeBoxScripts.OnEditFocusGained then
+				nativeBoxScripts.OnEditFocusGained(self)
+			end
+		end,
+		HookScript = function(_, ev, fn)
+			nativeBoxScripts[ev] = fn
+		end,
+	}
+
+	local defaultChat = {}
+	function defaultChat:AddMessage(text, r, g, b, id)
+		if hooks[defaultChat] and hooks[defaultChat].AddMessage then
+			hooks[defaultChat].AddMessage(self, text, r, g, b, id)
+		end
+	end
+
+	local paneMessages = {}
+	local utilMessages = {}
+
+	local function makeSlashWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true }
+		function w:SetAllPoints() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetHeight() end
+		function w:SetWidth() end
+		function w:SetSize() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFrameStrata() end
+		function w:SetClampedToScreen() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForClicks() end
+		function w:AddHistoryLine() end
+		function w:Clear() end
+		function w:AddMessage(msg, r, g, b)
+			if name == "OysterChattingMessageFrame" then
+				table.insert(paneMessages, { msg = msg, r = r, g = g, b = b })
+			end
+		end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return { SetAllPoints = function() end, SetColorTexture = function() end, SetSize = function() end, SetPoint = function() end, SetTexture = function() end, SetTexCoord = function() end, SetDesaturated = function() end, SetVertexColor = function() end }
+		end
+		function w:CreateFontString()
+			local fs = { text = "" }
+			function fs:SetPoint() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetStringWidth() return 80 end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.ChatFontNormal = {}
+	_G.issecretvalue = function(v) return v == secretStr end
+	_G.hooksecurefunc = function(tbl, method, fn)
+		hooks[tbl] = hooks[tbl] or {}
+		hooks[tbl][method] = fn
+	end
+	_G.ChatFrame1EditBox = nativeBox
+	_G.DEFAULT_CHAT_FRAME = defaultChat
+	_G.time = os.time
+	_G.OysterChattingDB = nil
+	_G.CreateFrame = function(t, n)
+		return makeSlashWidget(t, n)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			UI = {
+				UtilityFrame = {
+					AddMessage = function(_, msg, r, g, b)
+						table.insert(utilMessages, { msg = msg, r = r, g = g, b = b })
+					end,
+				},
+			},
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		loadfile("UI/MessagePane.lua")("OysterChatting", testNs)
+		loadfile("UI/InputBar.lua")("OysterChatting", testNs)
+		loadfile("Init.lua")("OysterChatting", testNs)
+
+		testNs:InitializeDB()
+		testNs.messagePane = testNs.UI.MessagePane:Create(makeSlashWidget("Frame", "PaneParent"), testNs)
+		testNs.inputBar = testNs.UI.InputBar:Create(makeSlashWidget("Frame", "BarParent"), testNs)
+		testNs:HookDefaultChatOutput()
+		testNs.selectedView = "GUILD"
+
+		local silentDuringSend = nil
+		local nativeAllowedDuringSend = nil
+		_G.ChatFrameUtil = {
+			SendText = function(box)
+				silentDuringSend = testNs.inputBar.executingSilentSlash
+				nativeAllowedDuringSend = testNs.inputBar:IsNativeChatAllowed()
+				-- Simulate addon focusing box or printing synchronous response
+				box:SetFocus()
+				defaultChat:AddMessage("SimpleHeal v1.0 Commands: /shf toggle", 0.4, 0.9, 1.0, nil)
+				defaultChat:AddMessage("Type /help for a list of a few commands.", 1.0, 1.0, 0.0, 1)
+			end,
+		}
+
+		testNs.inputBar.editBox:SetText("/shf help")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+
+		-- 1. Silent slash state & hidden native box
+		assertTrue(silentDuringSend, "executingSilentSlash true during SendText")
+		assertFalse(nativeAllowedDuringSend, "IsNativeChatAllowed stays false during silent slash")
+		assertFalse(testNs.inputBar.executingSilentSlash, "executingSilentSlash reset after SendText")
+		assertEqual(nativeBox.text, "", "ChatFrame1EditBox cleared")
+		assertEqual(nativeBox.alpha, 0, "ChatFrame1EditBox stays hidden at alpha 0")
+		for _, a in ipairs(nativeAlphaHistory) do
+			assertEqual(a, 0, "ChatFrame1EditBox alpha never set to 1 during silent slash")
+		end
+
+		-- 2. Synchronous addon + Blizzard slash output appeared in both UtilityFrame and MessagePane without polluting GUILD history
+		assertEqual(#utilMessages, 2, "both lines forwarded to UtilityFrame")
+		assertEqual(#paneMessages, 2, "both lines forwarded to active MessagePane")
+		assertTrue(string.find(paneMessages[1].msg, "SimpleHeal v1.0 Commands", 1, true) ~= nil)
+		assertEqual(testNs.history:Count("UTILITY"), 2, "saved in UTILITY history")
+		assertEqual(testNs.history:Count("GUILD"), 0, "did not pollute GUILD channel history")
+
+		-- 3. Async CHAT_MSG_* calls on ChatFrame1 (with numeric id) while NOT executing silent slash are ignored (no duplicates!)
+		defaultChat:AddMessage("[G] [Thrall]: For the Horde", 0.25, 1.0, 0.25, 4)
+		assertEqual(#utilMessages, 2, "CHAT_MSG_* with id=4 not duplicated")
+		assertEqual(#paneMessages, 2, "CHAT_MSG_* with id=4 not added to pane via AddMessage hook")
+
+		-- 4. Standalone async print(...) / addon message (id == nil) IS captured
+		defaultChat:AddMessage("Addon loaded cleanly.", 1, 1, 1, nil)
+		assertEqual(#utilMessages, 3, "id=nil print output captured")
+		assertEqual(#paneMessages, 3)
+
+		-- 5. Secret text never enters UTILITY history
+		testNs:HandleDefaultChatAddMessage(secretStr, 1, 1, 1, nil)
+		assertEqual(testNs.history:Count("UTILITY"), 3, "secret string excluded from UTILITY history")
+		assertEqual(#paneMessages, 4, "secret string still displayed transiently")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.ChatFontNormal = savedChatFont
+	_G.issecretvalue = savedIsSecret
+	_G.hooksecurefunc = savedHookSecureFunc
+	_G.ChatFrame1EditBox = savedNativeBox
+	_G.ChatFrameUtil = savedChatUtil
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
+	_G.time = savedTime
+	_G.OysterChattingDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------
