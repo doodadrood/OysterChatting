@@ -6784,7 +6784,7 @@ runTest("Init + SlashParser + InputBar: BG/lockdown hands off to native chat and
 	_G.CreateFrame = function(wType, name) return makeLockWidget(wType, name) end
 	_G.UIParent = { GetEffectiveScale = function() return 1 end }
 	_G.InCombatLockdown = function() return false end
-	_G.IsControlKeyDown = function() return false end
+	_G.IsControlKeyDown = function() return ctrlDown end
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function(v) return secretVals[v] == true end
 	_G.ChatFontNormal = {}
@@ -7954,6 +7954,8 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 
 	local inLockdown = true
 	local inInstanceGroup = true
+	local ctrlDown = false
+	local openChatCalls = {}
 
 	local function makeSyncWidget(wType, name)
 		local scripts = {}
@@ -8096,7 +8098,7 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 	_G.CreateFrame = function(wType, name) return makeSyncWidget(wType, name) end
 	_G.UIParent = { GetEffectiveScale = function() return 1 end }
 	_G.InCombatLockdown = function() return false end
-	_G.IsControlKeyDown = function() return false end
+	_G.IsControlKeyDown = function() return ctrlDown end
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function() return false end
 	_G.ChatFontNormal = {}
@@ -8131,10 +8133,14 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 		elseif txt == "/g " then
 			eb:SetAttribute("chatType", "GUILD")
 			_G.ChatEdit_UpdateHeader(eb)
+		elseif txt == "/p " then
+			eb:SetAttribute("chatType", "PARTY")
+			_G.ChatEdit_UpdateHeader(eb)
 		end
 	end
 	_G.ChatFrameUtil = {
 		OpenChat = function(prefill)
+			table.insert(openChatCalls, prefill)
 			-- Simulate Blizzard initially updating header with stale prior chatType before parsing prefix
 			_G.ChatEdit_UpdateHeader(nativeBox)
 			nativeBox:SetText(prefill)
@@ -8201,6 +8207,81 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 		assertEqual(testNs.inputBar.target.chatType, "INSTANCE_CHAT")
 		nativeBox:ClearFocus()
 		assertEqual(testNs.inputBar.pillText:GetText(), "[Native -> Instance / BG] >", "pill updates to [Native -> Instance / BG] >")
+
+		-- 3. Outside BG: pressing Enter with stale Blizzard SAY keeps OysterChat on [Home -> Guild] >
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		testNs:SetGroupCollapsed("HOME", true)
+		testNs:SelectChannel("HOME")
+		testNs.inputBar:SetTarget("GUILD", nil, nil, "Guild")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Guild] >")
+
+		nativeBox:SetAttribute("chatType", "SAY")
+		nativeBox:SetText("")
+		_G.ChatEdit_UpdateHeader(nativeBox)
+		nativeBox:SetFocus()
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "non-BG Enter preserves GUILD target")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Guild] >", "non-BG Enter does not snap pill to Say")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "focus redirected to OysterChat editBox")
+		testNs.inputBar:ClearFocus()
+
+		-- 4. Outside BG with Ctrl+Enter: opening native chat and typing /p syncs OysterChat to PARTY
+		ctrlDown = true
+		nativeBox:SetText("")
+		nativeBox:SetFocus()
+		nativeBox:SetText("/p ")
+		_G.ChatEdit_ParseText(nativeBox)
+		assertEqual(testNs.inputBar.target.chatType, "PARTY", "Ctrl+Enter native /p syncs OysterChat to PARTY")
+		nativeBox:ClearFocus()
+		ctrlDown = false
+
+		-- 5. Entering BG: OysterChat GUILD pushes /g to stale SAY native box on plain Enter, but not on / or R whisper
+		inLockdown = true
+		testNs:RefreshChatLockdownState()
+		testNs.inputBar:SetTarget("GUILD", nil, nil, "Guild", false)
+		nativeBox:ClearFocus()
+		openChatCalls = {}
+		nativeBox:SetAttribute("chatType", "SAY")
+		nativeBox:SetText("")
+		_G.ChatEdit_UpdateHeader(nativeBox)
+		nativeBox:SetFocus()
+		assertEqual(#openChatCalls, 1, "BG plain Enter pushes OysterChat GUILD via OpenChat")
+		assertEqual(openChatCalls[1], "/g ")
+		assertEqual(nativeBox:GetAttribute("chatType"), "GUILD", "nativeBox synced to GUILD")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "OysterChat stays on GUILD")
+		nativeBox:ClearFocus()
+
+		-- Pressing / in BG preserves / without calling OpenChat("/g ")
+		openChatCalls = {}
+		nativeBox:SetAttribute("chatType", "SAY")
+		nativeBox:SetText("/")
+		nativeBox:SetFocus()
+		assertEqual(#openChatCalls, 0, "BG slash press does not clobber / prefix")
+		nativeBox:ClearFocus()
+
+		-- Pressing R (WHISPER) in BG preserves WHISPER without calling OpenChat("/g ")
+		openChatCalls = {}
+		nativeBox:SetAttribute("chatType", "WHISPER")
+		nativeBox:SetAttribute("tellTarget", "EnemyHealer")
+		nativeBox:SetText("")
+		nativeBox:SetFocus()
+		assertEqual(#openChatCalls, 0, "BG reply keybind WHISPER not overwritten by OpenChat")
+		assertEqual(nativeBox:GetAttribute("chatType"), "WHISPER")
+		nativeBox:ClearFocus()
+
+		-- 6. Leaving BG: typing /g in BG syncs OysterChat to GUILD, and leaving BG preserves GUILD on Enter
+		nativeBox:SetText("/g ")
+		nativeBox:SetFocus()
+		_G.ChatEdit_ParseText(nativeBox)
+		nativeBox:ClearFocus()
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		nativeBox:SetAttribute("chatType", "SAY")
+		nativeBox:SetText("")
+		_G.ChatEdit_UpdateHeader(nativeBox)
+		nativeBox:SetFocus()
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "leaving BG preserves GUILD target on Enter")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Guild] >")
 	end)
 
 	_G.CreateFrame = savedCreateFrame

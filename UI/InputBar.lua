@@ -766,6 +766,37 @@ function InputBar:Create(parent, addon)
 				return
 			end
 			if self:IsChatMessagingLockdown() then
+				local rawText = ""
+				if nativeBox.GetText then
+					local t = nativeBox:GetText()
+					if not (addon and addon.IsSecret and addon.IsSecret(t)) and type(t) == "string" then
+						rawText = t
+					end
+				end
+				local nativeType = nil
+				local nativeChan = nil
+				if nativeBox.GetAttribute then
+					local attrType = nativeBox:GetAttribute("chatType")
+					local attrChan = nativeBox:GetAttribute("channelTarget")
+					if not (addon and addon.IsSecret and addon.IsSecret(attrType)) and type(attrType) == "string" then
+						nativeType = attrType
+					end
+					if not (addon and addon.IsSecret and addon.IsSecret(attrChan)) and type(attrChan) == "number" then
+						nativeChan = attrChan
+					end
+				end
+				local curTarget = self.target
+				local hasValidTarget = type(curTarget) == "table" and type(curTarget.chatType) == "string"
+					and (getNativeSlashPrefix(curTarget) ~= "" or curTarget.chatType == "WHISPER" or curTarget.chatType == "REPLY")
+				local needsSync = hasValidTarget and (
+					nativeType ~= curTarget.chatType
+					or (curTarget.chatType == "CHANNEL" and nativeChan ~= curTarget.target)
+				)
+				if rawText == "" and nativeType ~= "WHISPER" and nativeType ~= "BN_WHISPER" and needsSync then
+					self:OpenNativeChatForTarget(curTarget, "")
+					activateNativeBox(nativeBox)
+					return
+				end
 				self.allowNativeChatOnce = true
 				activateNativeBox(nativeBox)
 				return
@@ -779,8 +810,8 @@ function InputBar:Create(parent, addon)
 			self:SetNativeBoxAlpha(nativeBox, 0)
 
 			local function performRedirect()
-				self.redirectPending = false
 				if self.allowNativeChatOnce then
+					self.redirectPending = false
 					activateNativeBox(nativeBox)
 					return
 				end
@@ -867,6 +898,7 @@ function InputBar:Create(parent, addon)
 				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
 				local inEditMode = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
 				self:SetNativeBoxAlpha(nativeBox, (shouldSuppress and not inEditMode) and 0 or 1)
+				self.redirectPending = false
 				self:Focus(prefill)
 			end
 
@@ -1194,13 +1226,10 @@ local NATIVE_CHAT_TYPE_MAP = {
 }
 
 function InputBar:SyncTargetFromNativeBox(nativeBox)
-	if not nativeBox or nativeBox ~= ChatFrame1EditBox or self.executingSilentSlash or self.openingNativeChat or self.syncingFromNative then
+	if not nativeBox or nativeBox ~= ChatFrame1EditBox or self.executingSilentSlash or self.openingNativeChat or self.syncingFromNative or self.redirectPending then
 		return
 	end
-	local nativeActive = self.allowNativeChatOnce
-		or self.nativeDockedFocused
-		or self:IsChatMessagingLockdown()
-		or (nativeBox.HasFocus and nativeBox:HasFocus() == true)
+	local nativeActive = self.allowNativeChatOnce or self.nativeDockedFocused
 	if not nativeActive or not nativeBox.GetAttribute then
 		return
 	end
