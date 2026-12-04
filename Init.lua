@@ -4200,13 +4200,31 @@ function ns:GetFilteredCombatLogEntries(mode)
 	return out
 end
 
-function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker)
+function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source)
 	if self.forwardingCombatLog or text == nil then
 		return
 	end
 	local isSecret = ns.IsSecret(text)
 	if not isSecret and (type(text) ~= "string" or text == "") then
 		return
+	end
+	local rawNow = (type(GetTime) == "function" and GetTime()) or 0
+	local now = (not ns.IsSecret(rawNow) and type(rawNow) == "number") and rawNow or 0
+	if source == "EVENT" then
+		self.combatLogEventActive = true
+		self.lastCombatLogEventTime = now
+	elseif source == "CHATFRAME2" then
+		if isSecret and now ~= 0 and self.lastCombatLogEventTime == now then
+			return
+		end
+		if not isSecret then
+			local last = self.combatLogEntries and self.combatLogEntries[#self.combatLogEntries]
+			if last and not last.isSecretLine and last.source == "EVENT" and last.text == text
+				and (now == 0 or math.abs(now - (last.gt or 0)) < 0.05)
+			then
+				return
+			end
+		end
 	end
 	local color = {
 		r = (not ns.IsSecret(r) and type(r) == "number") and r or 1,
@@ -4217,6 +4235,8 @@ function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker)
 	self.combatLogEntries = self.combatLogEntries or {}
 	local rec = {
 		ts = time and time() or 0,
+		gt = now,
+		source = source,
 		text = text,
 		color = color,
 		isSecretLine = isSecret and true or nil,
@@ -4239,6 +4259,75 @@ function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker)
 	self.forwardingCombatLog = false
 end
 
+function ns:HandleCombatLogMessageEvent(text, arg2, arg3, arg4)
+	local r, g, b = arg2, arg3, arg4
+	if not ns.IsSecret(arg2) and type(arg2) == "table" then
+		r, g, b = arg2.r, arg2.g, arg2.b
+	end
+	self:HandleCombatLogAddMessage(text, r, g, b, false, "EVENT")
+end
+
+local UNIT_COMBAT_DEFENSIVE = {
+	DODGE = true,
+	PARRY = true,
+	BLOCK = true,
+	MISS = true,
+	RESIST = true,
+	ABSORB = true,
+	IMMUNE = true,
+}
+
+local UNIT_COMBAT_DESCRIPTORS = {
+	CRITICAL = " (Critical)",
+	GLANCING = " (Glancing)",
+	CRUSHING = " (Crushing)",
+}
+
+function ns:HandleUnitCombatEvent(unit, action, descriptor, amount, schoolMask)
+	if self.combatLogEventActive then
+		return
+	end
+	if ns.IsSecret(unit) or unit ~= "player" then
+		return
+	end
+	if ns.IsSecret(action) or type(action) ~= "string" then
+		return
+	end
+	local suffix = ""
+	if not ns.IsSecret(descriptor) and type(descriptor) == "string" then
+		suffix = UNIT_COMBAT_DESCRIPTORS[descriptor] or ""
+	end
+	local amtStr = nil
+	local amountSecret = ns.IsSecret(amount)
+	if not amountSecret and type(amount) == "number" and amount > 0 then
+		amtStr = tostring(amount)
+	end
+	local msg, r, g, b
+	if action == "WOUND" then
+		if amountSecret then
+			msg = "You take damage."
+		elseif amtStr then
+			msg = "You take " .. amtStr .. " damage" .. suffix .. "."
+		else
+			msg = "You take damage" .. suffix .. "."
+		end
+		r, g, b = 1.0, 0.35, 0.35
+	elseif action == "HEAL" then
+		if amountSecret then
+			msg = "You are healed."
+		else
+			msg = "You are healed" .. (amtStr and (" for " .. amtStr) or "") .. suffix .. "."
+		end
+		r, g, b = 0.35, 1.0, 0.45
+	elseif UNIT_COMBAT_DEFENSIVE[action] then
+		msg = "You " .. string.lower(action) .. " an attack."
+		r, g, b = 0.85, 0.85, 0.65
+	else
+		return
+	end
+	self:HandleCombatLogAddMessage(msg, r, g, b, false, "UNIT_COMBAT")
+end
+
 function ns:HookCombatLogOutput()
 	if self.combatLogHooked or not hooksecurefunc then
 		return
@@ -4247,7 +4336,7 @@ function ns:HookCombatLogOutput()
 	if combatFrame and type(combatFrame.AddMessage) == "function" then
 		self.combatLogHooked = true
 		hooksecurefunc(combatFrame, "AddMessage", function(_, text, r, g, b)
-			self:HandleCombatLogAddMessage(text, r, g, b)
+			self:HandleCombatLogAddMessage(text, r, g, b, false, "CHATFRAME2")
 		end)
 	end
 end
@@ -4787,6 +4876,10 @@ pcall(eventFrame.RegisterEvent, eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_DEAD")
 pcall(eventFrame.RegisterEvent, eventFrame, "WHO_LIST_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "TIME_PLAYED_MSG")
+local okCombatLogMsg = pcall(eventFrame.RegisterEvent, eventFrame, "COMBAT_LOG_MESSAGE")
+if not okCombatLogMsg then
+	pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_COMBAT")
+end
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -4835,6 +4928,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:RefreshChatLockdownState()
 	elseif event == "PLAYER_DEAD" then
 		ns:RecordCombatDeathMarker()
+	elseif event == "COMBAT_LOG_MESSAGE" then
+		ns:HandleCombatLogMessageEvent(...)
+	elseif event == "UNIT_COMBAT" then
+		ns:HandleUnitCombatEvent(...)
 	elseif event == "WHO_LIST_UPDATE" or event == "TIME_PLAYED_MSG" then
 		ns:ArmSystemMirrorWindow(4)
 	elseif event == "GUILD_ROSTER_UPDATE" then

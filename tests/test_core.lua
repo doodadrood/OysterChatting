@@ -8226,6 +8226,258 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 	end
 end)
 
+runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT_COMBAT fallback", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDate = _G.date
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChatDB
+	local savedHookSecure = _G.hooksecurefunc
+	local savedChatFrame2 = _G.ChatFrame2
+	local savedSlashList = _G.SlashCmdList
+
+	local combatScroll
+	local eventFrames = {}
+	local curTime = 10.0
+	local secretText = { __secret = "combat_msg" }
+	local secretAmt = { __secret = "combat_amt" }
+
+	local function makeCombatWidget(wType, name)
+		local scripts = {}
+		local obj = {
+			_name = name,
+			_type = wType,
+			shown = true,
+			focused = false,
+			text = "",
+			messages = {},
+		}
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetNonSpaceWrap", "SetJustifyV", "SetMaxLines",
+			"SetFading", "SetInsertMode", "SetIndentedWordWrap", "SetHyperlinksEnabled",
+			"SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode", "SetVertexColor",
+			"SetDesaturated", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetScrollChild", "SetVerticalScroll", "SetAutoFocus", "SetHistoryLines",
+			"SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode", "SetCursorPosition",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "UnregisterEvent",
+		}) do
+			obj[m] = noop
+		end
+		obj.IsMouseOver = function() return false end
+		obj.GetVerticalScrollRange = function() return 0 end
+		obj.SetShown = function(_, v) obj.shown = v and true or false end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.HookScript = function() end
+		obj.RegisterEvent = function(self, ev)
+			self._events = self._events or {}
+			self._events[ev] = true
+		end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t end
+		obj.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		obj.GetWidth = function() return 500 end
+		obj.GetHeight = function() return 300 end
+		obj.GetLeft = function() return 100 end
+		obj.GetTop = function() return 300 end
+		obj.GetBottom = function() return 80 end
+		obj.GetRight = function() return 460 end
+		obj.GetScale = function() return 1 end
+		obj.GetEffectiveScale = function() return 1 end
+		obj.AddMessage = function(_, msg, r, g, b)
+			table.insert(obj.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		obj.Clear = function()
+			for i = #obj.messages, 1, -1 do
+				obj.messages[i] = nil
+			end
+		end
+		obj.CreateAnimationGroup = function()
+			return {
+				SetLooping = function() end,
+				IsPlaying = function() return false end,
+				Play = function() end,
+				Stop = function() end,
+				Finish = function() end,
+				SetScript = function() end,
+				CreateAnimation = function()
+					return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+				end,
+			}
+		end
+		obj.CreateTexture = function() return makeCombatWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeCombatWidget("FontString")
+			fs.GetStringWidth = function() return 60 end
+			return fs
+		end
+		return obj
+	end
+
+	local cfHooks = {}
+	_G.hooksecurefunc = function(tbl, method, fn)
+		if type(tbl) == "table" and type(method) == "string" then
+			cfHooks[tbl] = cfHooks[tbl] or {}
+			cfHooks[tbl][method] = cfHooks[tbl][method] or {}
+			table.insert(cfHooks[tbl][method], fn)
+			local orig = tbl[method]
+			if type(orig) == "function" then
+				tbl[method] = function(...)
+					local res = orig(...)
+					for _, cb in ipairs(cfHooks[tbl][method]) do
+						cb(...)
+					end
+					return res
+				end
+			end
+		end
+	end
+
+	local chatFrame2 = {
+		AddMessage = function() end,
+	}
+	_G.ChatFrame2 = chatFrame2
+	_G.CreateFrame = function(wType, name)
+		local f = makeCombatWidget(wType, name)
+		if wType == "Frame" and not name then
+			table.insert(eventFrames, f)
+		end
+		if name == "OysterChatCombatMessageFrame" then
+			combatScroll = f
+		end
+		return f
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretText or v == secretAmt end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 1500 end
+	_G.date = function() return "13:07:07" end
+	_G.GetTime = function() return curTime end
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		local initEventFrame
+		for _, f in ipairs(eventFrames) do
+			if f._events and f._events["COMBAT_LOG_MESSAGE"] then
+				initEventFrame = f
+				break
+			end
+		end
+		assertNotNil(initEventFrame, "eventFrame registers COMBAT_LOG_MESSAGE when supported")
+
+		-- 1. UNIT_COMBAT fallback works when combatLogEventActive is false
+		testNs:HandleUnitCombatEvent("player", "WOUND", "CRITICAL", 842, 1)
+		testNs:HandleUnitCombatEvent("target", "WOUND", "HIT", 100, 1)
+		testNs:HandleUnitCombatEvent("player", "WOUND", nil, secretAmt, 1)
+		testNs:HandleUnitCombatEvent("player", "HEAL", nil, 500, 2)
+		testNs:HandleUnitCombatEvent("player", "DODGE")
+		assertEqual(#testNs.combatLogEntries, 4, "UNIT_COMBAT records player events and skips non-player target")
+		assertEqual(testNs.combatLogEntries[1].text, "You take 842 damage (Critical).")
+		assertEqual(testNs.combatLogEntries[1].color.r, 1.0)
+		assertEqual(testNs.combatLogEntries[1].color.g, 0.35)
+		assertEqual(testNs.combatLogEntries[2].text, "You take damage.")
+		assertEqual(testNs.combatLogEntries[3].text, "You are healed for 500.")
+		assertEqual(testNs.combatLogEntries[4].text, "You dodge an attack.")
+
+		-- 2. COMBAT_LOG_MESSAGE adds (text, r, g, b), table color, and secret text without ChatFrame2
+		local onEvent = initEventFrame:GetScript("OnEvent")
+		curTime = 20.0
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Warrior hits you for 1200 Physical.", 1, 0.25, 0.25)
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Mage casts Pyroblast.", { r = 0.8, g = 0.4, b = 1.0 })
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", secretText, 1, 0.5, 0.5)
+		assertTrue(testNs.combatLogEventActive, "COMBAT_LOG_MESSAGE sets combatLogEventActive")
+		assertEqual(#testNs.combatLogEntries, 7, "all 3 COMBAT_LOG_MESSAGE lines recorded")
+		assertEqual(testNs.combatLogEntries[5].text, "Warrior hits you for 1200 Physical.")
+		assertEqual(testNs.combatLogEntries[6].color.r, 0.8)
+		assertEqual(testNs.combatLogEntries[6].color.g, 0.4)
+		assertEqual(testNs.combatLogEntries[7].text, secretText)
+		assertEqual(#combatScroll.messages, 7, "OysterChatCombatMessageFrame receives all lines")
+
+		-- UNIT_COMBAT is ignored once COMBAT_LOG_MESSAGE has fired
+		onEvent(initEventFrame, "UNIT_COMBAT", "player", "WOUND", "CRITICAL", 999, 1)
+		assertEqual(#testNs.combatLogEntries, 7, "UNIT_COMBAT ignored after COMBAT_LOG_MESSAGE is active")
+
+		-- 3. Deduplication: same-tick normal & secret lines from ChatFrame2 are skipped; distinct Honor line passes
+		curTime = 42.5
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Rogue crits you for 900.", 1, 0.2, 0.2)
+		chatFrame2:AddMessage("Rogue crits you for 900.", 1, 0.2, 0.2)
+		assertEqual(#testNs.combatLogEntries, 8, "duplicate normal line from ChatFrame2 skipped on same tick")
+
+		curTime = 43.0
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", secretText, 1, 0.5, 0.5)
+		chatFrame2:AddMessage(secretText, 1, 0.5, 0.5)
+		assertEqual(#testNs.combatLogEntries, 9, "duplicate secret line from ChatFrame2 skipped on same tick")
+
+		chatFrame2:AddMessage("You have been awarded 2 Honor.", 1, 1, 0)
+		assertEqual(#testNs.combatLogEntries, 10, "distinct Honor line from ChatFrame2 still recorded")
+		assertEqual(testNs.combatLogEntries[10].text, "You have been awarded 2 Honor.")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.date = savedDate
+	_G.GetTime = savedGetTime
+	_G.OysterChatDB = savedDB
+	_G.hooksecurefunc = savedHookSecure
+	_G.ChatFrame2 = savedChatFrame2
+	_G.SlashCmdList = savedSlashList
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------
