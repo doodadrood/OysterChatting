@@ -1405,9 +1405,73 @@ local function stripPlayerRealm(name, playerRealm)
 	return name
 end
 
+function ns:UncensorChatLineByID(lineID)
+	if ns.IsSecret(lineID) or type(lineID) ~= "number" then
+		return false
+	end
+	if not (C_ChatInfo and C_ChatInfo.UncensorChatLine and C_ChatInfo.GetChatLineText) then
+		return false
+	end
+
+	pcall(C_ChatInfo.UncensorChatLine, lineID)
+	local okText, revealedText = pcall(C_ChatInfo.GetChatLineText, lineID)
+	if not okText or revealedText == nil then
+		return false
+	end
+
+	if ns.IsSecret(revealedText) then
+		if self.messagePane then
+			if self.worldDrawerOpen and self.messagePane.AddWorldMessage then
+				self.messagePane:AddWorldMessage(revealedText)
+			elseif self.messagePane.AddMessage then
+				self.messagePane:AddMessage(revealedText)
+			end
+		end
+		return true
+	end
+
+	if type(revealedText) ~= "string" or revealedText == "" then
+		return false
+	end
+	local idStr = tostring(lineID)
+	if string.find(revealedText, "|Hcensoredmessage:" .. idStr .. "|", 1, true)
+		or string.find(revealedText, "|Hcensoredmessage:" .. idStr .. ":", 1, true)
+	then
+		return false
+	end
+
+	local updatedCount, changedChannels = 0, {}
+	if self.history and self.history.UpdateTextByLineID then
+		updatedCount, changedChannels = self.history:UpdateTextByLineID(lineID, revealedText)
+	end
+	if updatedCount and updatedCount > 0 then
+		if changedChannels["UTILITY"] and ns.UI.UtilityFrame and ns.UI.UtilityFrame.RenderHistory then
+			ns.UI.UtilityFrame:RenderHistory(self.history:Get("UTILITY"), ns.FormatEntry)
+		end
+		if self.worldDrawerOpen then
+			if changedChannels["WORLD"] then
+				self:RenderWorldView()
+			end
+		else
+			self:RenderActiveView()
+		end
+		return true
+	end
+	return false
+end
+
 function ns:HandleHyperlinkClick(link, text, button)
 	if ns.IsSecret(link) or type(link) ~= "string" then
 		return false
+	end
+
+	local censoredLineStr = string.match(link, "^censoredmessage:(%d+)")
+	if censoredLineStr then
+		local censoredLineID = tonumber(censoredLineStr)
+		if censoredLineID then
+			self:UncensorChatLineByID(censoredLineID)
+		end
+		return true
 	end
 
 	local isShiftLink = (IsModifiedClick and IsModifiedClick("CHATLINK"))
@@ -3181,7 +3245,20 @@ function ns:HandleChatEvent(event, ...)
 	if not self.router then
 		return
 	end
-	local text, playerName, _, channelName, _, _, _, channelIndex, channelBaseName, _, _, _, bnSenderID = ...
+	local text, playerName, _, channelName, _, _, _, channelIndex, channelBaseName, _, lineID, _, bnSenderID = ...
+	local safeLineID = (not ns.IsSecret(lineID) and type(lineID) == "number") and lineID or nil
+	local isCensored = false
+	if safeLineID and C_ChatInfo and C_ChatInfo.IsChatLineCensored then
+		local okCensored, censoredFlag = pcall(C_ChatInfo.IsChatLineCensored, safeLineID)
+		if okCensored and not ns.IsSecret(censoredFlag) and censoredFlag == true then
+			isCensored = true
+		end
+	end
+	if not isCensored and not ns.IsSecret(text) and type(text) == "string" then
+		if string.find(text, "|Hcensoredmessage:", 1, true) then
+			isCensored = true
+		end
+	end
 	local safeBaseName = (not ns.IsSecret(channelBaseName) and type(channelBaseName) == "string" and channelBaseName ~= "") and channelBaseName or nil
 	local route = self.router:Route(event, {
 		text = text,
@@ -3293,6 +3370,8 @@ function ns:HandleChatEvent(event, ...)
 			text = text,
 			event = event,
 			color = color,
+			lineID = isCensored and safeLineID or nil,
+			isCensored = isCensored or nil,
 		}
 		if self.history then
 			self.history:Add("UTILITY", entry)
@@ -3369,6 +3448,8 @@ function ns:HandleChatEvent(event, ...)
 			channelName = route.channelName,
 			channelIndex = (not ns.IsSecret(channelIndex) and type(channelIndex) == "number") and channelIndex or nil,
 			sourceChannel = route.worldCategory,
+			lineID = isCensored and safeLineID or nil,
+			isCensored = isCensored or nil,
 		}
 		if self.history then
 			self.history:Add("WORLD", entry)
@@ -3456,6 +3537,8 @@ function ns:HandleChatEvent(event, ...)
 		channelName = route.channelName,
 		channelIndex = (not ns.IsSecret(channelIndex) and type(channelIndex) == "number") and channelIndex or nil,
 		sourceChannel = route.sourceChannel or route.worldCategory,
+		lineID = isCensored and safeLineID or nil,
+		isCensored = isCensored or nil,
 	}
 	if self.history then
 		self.history:Add(route.channelId, entry)

@@ -4842,6 +4842,304 @@ runTest("Router + Init + Sidebar + InputBar: routes whisper errors & AFK/DND int
 	end
 end)
 
+runTest("History + Init: clicking [Show Message] (censoredmessage:<lineID>) uncensors line in place and guards secrets/combat", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedIsShift = _G.IsShiftKeyDown
+	local savedIsMod = _G.IsModifiedClick
+	local savedChatFont = _G.ChatFontNormal
+	local savedSetItemRef = _G.SetItemRef
+	local savedDefaultChatFrame = _G.DEFAULT_CHAT_FRAME
+	local savedChatInfo = _G.C_ChatInfo
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local secretStr = "__SECRET_CENSORED__"
+	local inCombat = false
+	local shiftDown = false
+	local setItemRefCalls = {}
+	local uncensoredCalls = {}
+	local censoredLines = {
+		[42] = { censored = true, revealed = "holy cow what a wild pull!" },
+		[99] = { censored = true, revealed = "wts [Thunderfury] cheap!!" },
+		[105] = { censored = true, revealed = "system secret message revealed" },
+		[200] = { censored = true, revealed = secretStr },
+	}
+
+	local function makeCensorWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true, messages = {} }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() self.messages = {} end
+		function w:AddMessage(msg) table.insert(self.messages, msg) end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function(v) return v == secretStr end
+	_G.IsShiftKeyDown = function() return shiftDown end
+	_G.IsModifiedClick = function(kind) return kind == "CHATLINK" and shiftDown end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 3000 end
+	_G.OysterChatDB = nil
+	_G.DEFAULT_CHAT_FRAME = makeCensorWidget("ScrollingMessageFrame", "ChatFrame1")
+	_G.SetItemRef = function(link, text, button, chatFrame)
+		table.insert(setItemRefCalls, { link = link, text = text, button = button, chatFrame = chatFrame })
+	end
+	_G.C_ChatInfo = {
+		IsChatLineCensored = function(lineID)
+			local rec = censoredLines[lineID]
+			return rec ~= nil and rec.censored == true
+		end,
+		UncensorChatLine = function(lineID)
+			table.insert(uncensoredCalls, lineID)
+			local rec = censoredLines[lineID]
+			if rec then
+				rec.censored = false
+			end
+		end,
+		GetChatLineText = function(lineID)
+			local rec = censoredLines[lineID]
+			if not rec or rec.censored then
+				return nil
+			end
+			return rec.revealed
+		end,
+	}
+	_G.CreateFrame = function(wType, name)
+		return makeCensorWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		-- 1. Direct History unit coverage for lineID/isCensored & UpdateTextByLineID
+		local hist = History.New({
+			isSecretFn = function(v) return v == secretStr end,
+		})
+		assertFalse(hist:Add("GUILD", { text = "bad line", lineID = secretStr }), "rejects secret lineID")
+		assertFalse(hist:Add("GUILD", { text = "bad flag", isCensored = secretStr }), "rejects secret isCensored")
+		-- Older uncensored message from previous session sharing numeric lineID 42 must NOT be overwritten
+		assertTrue(hist:Add("GUILD", { ts = 100, author = "OldPal", text = "old uncensored msg", lineID = 42 }))
+		-- Link fallback without lineID field should still match
+		assertTrue(hist:Add("GUILD", { ts = 101, author = "LinkPal", text = "Message |Hcensoredmessage:42|h[Show Message]|h" }))
+		local updated, changed = hist:UpdateTextByLineID(42, "revealed link msg")
+		assertEqual(updated, 1, "only censored entry updated")
+		assertTrue(changed["GUILD"] == true, "GUILD marked changed")
+		local gRows = hist:Get("GUILD")
+		assertEqual(gRows[1].text, "old uncensored msg", "uncensored message with matching ID untouched")
+		assertEqual(gRows[2].text, "revealed link msg", "link-matched entry updated")
+
+		-- 2. End-to-end OysterChat addon test
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function(v) return v == secretStr end,
+			FormatEntry = function(e)
+				return (e.author and (e.author .. ": ") or "") .. tostring(e.text or "")
+			end,
+			UI = {},
+		}
+		for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Init.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- Censored Whisper arrives on arg11 = 42
+		local censoredMsg = "Message from Tobacky Shapapi is potentially inappropriate. |Hcensoredmessage:42|h[Show Message]|h"
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", censoredMsg, "Tobacky Shapapi", "", "", "", "", 0, 0, "", 0, 42, false, nil)
+		local dmRows = testNs.history:Get("WHISPER:Tobacky Shapapi")
+		assertEqual(#dmRows, 1)
+		assertEqual(dmRows[1].lineID, 42)
+		assertEqual(dmRows[1].isCensored, true)
+
+		testNs:SelectChannel("WHISPER:Tobacky Shapapi")
+		local scrollFrame = testNs.messagePane:GetScrollFrame()
+		assertEqual(#scrollFrame.messages, 1)
+		assertTrue(string.find(scrollFrame.messages[1], "[Show Message]", 1, true) ~= nil, "censored placeholder shown before click")
+
+		-- Click [Show Message] even while in combat and with Shift held
+		inCombat = true
+		shiftDown = true
+		local onHyperlinkClick = scrollFrame:GetScript("OnHyperlinkClick")
+		onHyperlinkClick(scrollFrame, "censoredmessage:42", "[Show Message]", "LeftButton")
+		shiftDown = false
+		inCombat = false
+
+		assertEqual(#uncensoredCalls, 1)
+		assertEqual(uncensoredCalls[1], 42)
+		assertEqual(#setItemRefCalls, 0, "censoredmessage handled locally without SetItemRef")
+
+		local dmRowsAfter = testNs.history:Get("WHISPER:Tobacky Shapapi")
+		assertEqual(dmRowsAfter[1].text, "holy cow what a wild pull!")
+		assertNil(dmRowsAfter[1].isCensored, "isCensored cleared after reveal")
+		assertEqual(#scrollFrame.messages, 1, "active MessagePane re-rendered in place")
+		assertTrue(string.find(scrollFrame.messages[1], "Tobacky Shapapi", 1, true) ~= nil, "sender shown after reveal")
+		assertTrue(string.find(scrollFrame.messages[1], "holy cow what a wild pull!", 1, true) ~= nil, "revealed text shown in pane")
+		assertTrue(string.find(scrollFrame.messages[1], "[Show Message]", 1, true) == nil, "censored placeholder replaced")
+
+		-- Switching away and back keeps revealed text from history
+		testNs:SelectChannel("HOME")
+		testNs:SelectChannel("WHISPER:Tobacky Shapapi")
+		assertTrue(string.find(scrollFrame.messages[1], "holy cow what a wild pull!", 1, true) ~= nil, "revealed text persisted across view switch")
+
+		-- Censored World channel message while World drawer is open (arg11 = 99)
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "|Hcensoredmessage:99:1|h[Show Message]|h", "Trader", "", "2. Trade - City", "", "", 0, 2, "Trade - City", 0, 99)
+		testNs:SetWorldDrawerOpen(true)
+		local worldScroll = testNs.messagePane.worldScrollFrame
+		assertEqual(#worldScroll.messages, 1)
+		assertTrue(string.find(worldScroll.messages[1], "|Hcensoredmessage:99:1|", 1, true) ~= nil)
+		onHyperlinkClick(worldScroll, "censoredmessage:99:1", "[Show Message]", "LeftButton")
+		assertEqual(testNs.history:Get("WORLD")[1].text, "wts [Thunderfury] cheap!!")
+		assertTrue(string.find(worldScroll.messages[1], "Trader", 1, true) ~= nil, "world sender preserved after reveal")
+		assertTrue(string.find(worldScroll.messages[1], "wts [Thunderfury] cheap!!", 1, true) ~= nil, "world revealed text shown")
+		testNs:SetWorldDrawerOpen(false)
+
+		-- Censored Utility message (arg11 = 105)
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "|Hcensoredmessage:105|h[Show Message]|h", "", "", "", "", "", 0, 0, "", 0, 105, false, nil)
+		testNs:HandleHyperlinkClick("censoredmessage:105", "[Show Message]", "LeftButton")
+		assertEqual(testNs.history:Get("UTILITY")[1].text, "system secret message revealed")
+		local utilMsgs = testNs.UI.UtilityFrame.scrollFrame.messages
+		assertTrue(#utilMsgs >= 1 and string.find(utilMsgs[1], "system secret message revealed", 1, true) ~= nil, "utility frame updated in place")
+
+		-- Secret GetChatLineText result must NOT corrupt history or crash
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "|Hcensoredmessage:200|h[Show Message]|h", "SecretPal", "", "", "", "", 0, 0, "", 0, 200, false, nil)
+		testNs:HandleHyperlinkClick("censoredmessage:200", "[Show Message]", "LeftButton")
+		assertEqual(testNs.history:Get("WHISPER:SecretPal")[1].text, "|Hcensoredmessage:200|h[Show Message]|h", "secret revealed text not persisted to History")
+
+		-- Stale lineID (not in WoW session cache) safely no-ops without error
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "|Hcensoredmessage:9999|h[Show Message]|h", "StalePal", "", "", "", "", 0, 0, "", 0, 9999, false, nil)
+		local prevCount = #uncensoredCalls
+		testNs:HandleHyperlinkClick("censoredmessage:9999", "[Show Message]", "LeftButton")
+		assertEqual(#uncensoredCalls, prevCount + 1)
+		assertEqual(testNs.history:Get("WHISPER:StalePal")[1].text, "|Hcensoredmessage:9999|h[Show Message]|h", "stale line keeps original placeholder safely")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.IsShiftKeyDown = savedIsShift
+	_G.IsModifiedClick = savedIsMod
+	_G.ChatFontNormal = savedChatFont
+	_G.SetItemRef = savedSetItemRef
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChatFrame
+	_G.C_ChatInfo = savedChatInfo
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------

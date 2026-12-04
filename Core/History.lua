@@ -71,6 +71,8 @@ local function copyRecord(record)
 		channelName = record.channelName,
 		channelIndex = record.channelIndex,
 		sourceChannel = record.sourceChannel,
+		lineID = record.lineID,
+		isCensored = record.isCensored,
 	}
 	if type(record.color) == "table" then
 		copy.color = {
@@ -136,6 +138,8 @@ function History:Add(channelId, entry)
 	local channelIndex = entry.channelIndex
 	local sourceChannel = entry.sourceChannel
 	local rawColor = entry.color
+	local lineID = entry.lineID
+	local isCensored = entry.isCensored
 
 	if checkSecret(self.isSecretFn, text)
 		or checkSecret(self.isSecretFn, author)
@@ -146,6 +150,8 @@ function History:Add(channelId, entry)
 		or checkSecret(self.isSecretFn, channelIndex)
 		or checkSecret(self.isSecretFn, sourceChannel)
 		or checkSecret(self.isSecretFn, rawColor)
+		or checkSecret(self.isSecretFn, lineID)
+		or checkSecret(self.isSecretFn, isCensored)
 	then
 		return false
 	end
@@ -169,6 +175,12 @@ function History:Add(channelId, entry)
 		return false
 	end
 	if sourceChannel ~= nil and type(sourceChannel) ~= "string" then
+		return false
+	end
+	if lineID ~= nil and type(lineID) ~= "number" then
+		return false
+	end
+	if isCensored ~= nil and type(isCensored) ~= "boolean" then
 		return false
 	end
 
@@ -200,6 +212,8 @@ function History:Add(channelId, entry)
 		channelName = channelName,
 		channelIndex = channelIndex,
 		sourceChannel = sourceChannel,
+		lineID = lineID,
+		isCensored = isCensored or nil,
 	})
 
 	while #list > self.maxPerChannel do
@@ -306,6 +320,47 @@ function History:GetMerged(channelIds, limit)
 		table_insert(result, collected[i].record)
 	end
 	return result
+end
+
+--- Replace the text of censored history records matching lineID with revealed text.
+--- Returns updatedCount and a set of modified channelIds.
+function History:UpdateTextByLineID(lineID, newText)
+	if checkSecret(self.isSecretFn, lineID)
+		or type(lineID) ~= "number"
+		or checkSecret(self.isSecretFn, newText)
+		or type(newText) ~= "string"
+		or newText == ""
+	then
+		return 0, {}
+	end
+
+	local idStr = tostring(lineID)
+	local exactToken = "|Hcensoredmessage:" .. idStr .. "|"
+	local colonToken = "|Hcensoredmessage:" .. idStr .. ":"
+	local updatedCount = 0
+	local changedChannels = {}
+
+	for channelId, list in pairs(self.storage) do
+		if type(list) == "table" then
+			for i = #list, 1, -1 do
+				local rec = list[i]
+				if type(rec) == "table" then
+					local hasLink = type(rec.text) == "string"
+						and (string.find(rec.text, exactToken, 1, true) ~= nil
+							or string.find(rec.text, colonToken, 1, true) ~= nil)
+					local matchesFlag = (rec.lineID == lineID and rec.isCensored == true)
+					if hasLink or matchesFlag then
+						rec.text = newText
+						rec.isCensored = nil
+						updatedCount = updatedCount + 1
+						changedChannels[channelId] = true
+					end
+				end
+			end
+		end
+	end
+
+	return updatedCount, changedChannels
 end
 
 ns.History = History
