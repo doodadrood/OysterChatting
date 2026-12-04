@@ -5140,6 +5140,1154 @@ runTest("History + Init: clicking [Show Message] (censoredmessage:<lineID>) unce
 	end
 end)
 
+runTest("Router + SlashParser + Config + Init + InputBar: full player, NPC, and boss emote support", function()
+	-- 1. Router routing & [S] quick-strip toggle
+	local r = Router.New()
+	for _, ev in ipairs({ "CHAT_MSG_EMOTE", "CHAT_MSG_TEXT_EMOTE", "CHAT_MSG_MONSTER_EMOTE", "CHAT_MSG_RAID_BOSS_EMOTE" }) do
+		local res = r:Route(ev)
+		assertNotNil(res, ev .. " routes")
+		assertEqual(res.kind, "SOCIAL", ev .. " kind")
+		assertEqual(res.channelId, "SAY", ev .. " channelId")
+		assertEqual(res.sidebarId, "SAY_YELL", ev .. " sidebarId")
+		assertTrue(res.includeInHome, ev .. " included in Home by default")
+		local expectNpc = (ev == "CHAT_MSG_MONSTER_EMOTE" or ev == "CHAT_MSG_RAID_BOSS_EMOTE")
+		assertEqual(res.isNpcEmote == true, expectNpc, ev .. " isNpcEmote flag")
+	end
+
+	r:ToggleQuickStrip("S")
+	assertFalse(r:Route("CHAT_MSG_EMOTE").includeInHome, "CHAT_MSG_EMOTE excluded via [S]")
+	assertFalse(r:Route("CHAT_MSG_TEXT_EMOTE").includeInHome, "CHAT_MSG_TEXT_EMOTE excluded via [S]")
+	assertFalse(r:Route("CHAT_MSG_MONSTER_EMOTE").includeInHome, "CHAT_MSG_MONSTER_EMOTE excluded via [S]")
+	assertFalse(r:Route("CHAT_MSG_RAID_BOSS_EMOTE").includeInHome, "CHAT_MSG_RAID_BOSS_EMOTE excluded via [S]")
+	r:ToggleQuickStrip("S")
+	assertTrue(r:Route("CHAT_MSG_TEXT_EMOTE").includeInHome, "CHAT_MSG_TEXT_EMOTE restored via [S]")
+
+	-- 2. SlashParser /e, /em, /emote, /me
+	for _, cmd in ipairs({ "/e waves", "/em dances", "/emote salutes", "/me cheers" }) do
+		local p = SlashParser.Parse(cmd)
+		assertNotNil(p, cmd .. " parsed")
+		assertEqual(p.chatType, "EMOTE", cmd .. " chatType")
+		assertEqual(p.channelId, "SAY", cmd .. " channelId")
+		assertEqual(p.label, "Emote", cmd .. " label")
+	end
+
+	-- 3. End-to-end Init + Config + InputBar emote formatting, routing, non-sticky target & combat DoEmote
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedSendChat = _G.SendChatMessage
+	local savedChatInfo = _G.C_ChatInfo
+	local savedHashEmote = _G.hash_EmoteTokenList
+	local savedDoEmote = _G.DoEmote
+	local savedSlashCmdList = _G.SlashCmdList
+	local savedSlashOyster = _G.SLASH_OYSTERCHAT1
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local secretStr = "__SECRET_EMOTE__"
+	local inCombat = false
+	local sentChats = {}
+	local doEmotes = {}
+
+	local function makeEmoteWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true, messages = {} }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() self.messages = {} end
+		function w:AddMessage(msg) table.insert(self.messages, msg) end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretStr end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 4000 end
+	_G.OysterChatDB = nil
+	_G.C_ChatInfo = {
+		SendChatMessage = function(msg, chatType, _, target)
+			table.insert(sentChats, { msg = msg, chatType = chatType, target = target })
+		end,
+	}
+	_G.SendChatMessage = nil
+	_G.hash_EmoteTokenList = { ["/BOW"] = "BOW", ["/THANK"] = "THANK" }
+	_G.DoEmote = function(token, target)
+		table.insert(doEmotes, { token = token, target = target })
+	end
+	_G.SlashCmdList = {}
+	_G.CreateFrame = function(wType, name)
+		return makeEmoteWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function(v) return v == secretStr end,
+			UI = {},
+		}
+		for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Config.lua", "Init.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		local scrollFrame = testNs.messagePane:GetScrollFrame()
+
+		-- FormatEntry + BuildCopyText for all 4 emote events (plus monster %s / %% / unescaped % / no %s)
+		local fmtTextEmote = testNs.FormatEntry({ ts = 0, author = "Player", text = "You bow before Thrall.", event = "CHAT_MSG_TEXT_EMOTE" })
+		assertTrue(string.find(fmtTextEmote, "|Hoysterchan:EMOTE::Emote|h[E]|h You bow before Thrall.", 1, true) ~= nil, "TEXT_EMOTE omits author colon prefix")
+		assertTrue(string.find(fmtTextEmote, "|Hplayer:", 1, true) == nil, "TEXT_EMOTE has no duplicate player link")
+
+		local fmtCustomEmote = testNs.FormatEntry({ ts = 0, author = "Thrall", text = "raises Doomhammer.", event = "CHAT_MSG_EMOTE" })
+		assertTrue(string.find(fmtCustomEmote, "|Hoysterchan:EMOTE::Emote|h[E]|h |Hplayer:Thrall|h[Thrall]|h raises Doomhammer.", 1, true) ~= nil, "EMOTE uses space with no colon")
+
+		local fmtMonster = testNs.FormatEntry({ ts = 0, author = "Onyxia", text = "%s takes in a deep breath...", event = "CHAT_MSG_MONSTER_EMOTE" })
+		assertTrue(string.find(fmtMonster, "[E] Onyxia takes in a deep breath...", 1, true) ~= nil, "MONSTER_EMOTE substitutes %s")
+		assertTrue(string.find(fmtMonster, "oysterchan:", 1, true) == nil, "MONSTER_EMOTE tag is not clickable send target")
+
+		local fmtBossEscaped = testNs.FormatEntry({ ts = 0, author = "Ragnaros", text = "%s drops to 50%% health!", event = "CHAT_MSG_RAID_BOSS_EMOTE" })
+		assertTrue(string.find(fmtBossEscaped, "[Boss] Ragnaros drops to 50% health!", 1, true) ~= nil, "RAID_BOSS_EMOTE handles %%")
+
+		local fmtBossUnescaped = testNs.FormatEntry({ ts = 0, author = "Ragnaros", text = "%s drops to 50% health!", event = "CHAT_MSG_RAID_BOSS_EMOTE" })
+		assertTrue(string.find(fmtBossUnescaped, "[Boss] Ragnaros drops to 50% health!", 1, true) ~= nil, "RAID_BOSS_EMOTE handles unescaped % safely")
+
+		local fmtBossNoFmt = testNs.FormatEntry({ ts = 0, author = "Environment", text = "The earth trembles!", event = "CHAT_MSG_RAID_BOSS_EMOTE" })
+		assertTrue(string.find(fmtBossNoFmt, "[Boss] The earth trembles!", 1, true) ~= nil, "RAID_BOSS_EMOTE without %s preserved")
+
+		local copyStr = testNs.Config.BuildCopyText({
+			{ author = "Player", text = "You bow before Thrall.", event = "CHAT_MSG_TEXT_EMOTE" },
+			{ author = "Thrall", text = "raises Doomhammer.", event = "CHAT_MSG_EMOTE" },
+			{ author = "Onyxia", text = "%s takes in a deep breath...", event = "CHAT_MSG_MONSTER_EMOTE" },
+			{ author = "Ragnaros", text = "%s drops to 50% health!", event = "CHAT_MSG_RAID_BOSS_EMOTE" },
+		})
+		assertEqual(copyStr, "[E] You bow before Thrall.\n[E] Thrall raises Doomhammer.\n[E] Onyxia takes in a deep breath...\n[Boss] Ragnaros drops to 50% health!", "BuildCopyText formats all 4 emote events")
+
+		-- HandleChatEvent ingestion into HOME & SAY_YELL, [S] mute, recentSpeakers & secret safety
+		testNs:SelectChannel("HOME")
+		testNs:HandleChatEvent("CHAT_MSG_TEXT_EMOTE", "You thank Jaina.", "Player")
+		testNs:HandleChatEvent("CHAT_MSG_EMOTE", "waves happily.", "Jaina")
+		testNs:HandleChatEvent("CHAT_MSG_MONSTER_EMOTE", "%s growls menacingly.", "Hogger")
+		testNs:HandleChatEvent("CHAT_MSG_RAID_BOSS_EMOTE", "%s begins to cast Flame Wreath!", "Shade of Aran")
+
+		assertEqual(#scrollFrame.messages, 4, "All 4 emotes displayed in HOME")
+		assertTrue(string.find(scrollFrame.messages[1], "You thank Jaina.", 1, true) ~= nil)
+		assertTrue(string.find(scrollFrame.messages[2], "[Jaina]|h waves happily.", 1, true) ~= nil)
+		assertTrue(string.find(scrollFrame.messages[3], "Hogger growls menacingly.", 1, true) ~= nil)
+		assertTrue(string.find(scrollFrame.messages[4], "[Boss] Shade of Aran begins to cast Flame Wreath!", 1, true) ~= nil)
+
+		-- NPC/boss names must NOT be added to recentSpeakers, player EMOTE/TEXT_EMOTE can be
+		local speakerSet = {}
+		for _, sp in ipairs(testNs.recentSpeakersOrder or {}) do
+			speakerSet[sp] = true
+		end
+		assertNil(speakerSet["Hogger"], "MONSTER_EMOTE author excluded from recentSpeakers")
+		assertNil(speakerSet["Shade of Aran"], "RAID_BOSS_EMOTE author excluded from recentSpeakers")
+		assertTrue(speakerSet["Jaina"] == true, "Player EMOTE speaker recorded")
+
+		-- Muting [S] hides emotes from HOME while keeping them in SAY_YELL
+		testNs:ToggleQuickStrip("S")
+		assertEqual(#scrollFrame.messages, 0, "Muting [S] hides emotes from HOME")
+		testNs:SelectChannel("SAY_YELL")
+		assertEqual(#scrollFrame.messages, 4, "Emotes still visible in SAY_YELL when [S] muted from HOME")
+		testNs:ToggleQuickStrip("S")
+		testNs:SelectChannel("HOME")
+
+		-- Secret emote payload is passed directly without crashing or polluting History
+		local countBeforeSecret = testNs.history:Count("SAY")
+		testNs:HandleChatEvent("CHAT_MSG_TEXT_EMOTE", secretStr, "SecretActor")
+		assertEqual(testNs.history:Count("SAY"), countBeforeSecret, "Secret emote not stored in History")
+		assertEqual(scrollFrame.messages[#scrollFrame.messages], secretStr, "Secret emote forwarded straight to MessagePane")
+
+		-- InputBar: /e sends EMOTE, resets non-sticky target to SAY in SAY_YELL, preserves lastSocialTarget = GUILD
+		testNs:SelectChannel("GUILD")
+		testNs:SelectChannel("HOME")
+		assertEqual(testNs.inputBar.lastSocialTarget.chatType, "GUILD")
+		testNs.inputBar:Focus("/e ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "SAY_YELL", "/e switches view to SAY_YELL")
+		assertEqual(testNs.inputBar.target.chatType, "EMOTE")
+		assertEqual(testNs.inputBar.lastSocialTarget.chatType, "GUILD", "EMOTE does not overwrite lastSocialTarget")
+
+		testNs.inputBar.editBox:SetText("salutes smartly.")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(#sentChats, 1)
+		assertEqual(sentChats[1].chatType, "EMOTE")
+		assertEqual(sentChats[1].msg, "salutes smartly.")
+		assertEqual(testNs.inputBar.target.chatType, "SAY", "Non-sticky EMOTE resets to SAY in SAY_YELL")
+		assertEqual(testNs.inputBar.lastSocialTarget.chatType, "GUILD", "lastSocialTarget remains GUILD after EMOTE send")
+
+		-- Switching back to HOME restores GUILD target
+		testNs:SelectChannel("HOME")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "HOME restores GUILD target")
+
+		-- Combat: /bow uses OysterChat 2-step SAFE confirmation and calls DoEmote("BOW", target)
+		inCombat = true
+		testNs.inputBar:OnCombatStart()
+		testNs.inputBar:Focus("/bow Thrall")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(#doEmotes, 0, "1st Enter prompts confirmation in combat")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(#doEmotes, 1, "2nd Enter executes DoEmote in combat")
+		assertEqual(doEmotes[1].token, "BOW")
+		assertEqual(doEmotes[1].target, "Thrall")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.SendChatMessage = savedSendChat
+	_G.C_ChatInfo = savedChatInfo
+	_G.hash_EmoteTokenList = savedHashEmote
+	_G.DoEmote = savedDoEmote
+	_G.SlashCmdList = savedSlashCmdList
+	_G.SLASH_OYSTERCHAT1 = savedSlashOyster
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Sidebar + Init: aggregate views clear covered channel unreads and skip redundant group unreads", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local function makeUnreadWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true, messages = {} }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() self.messages = {} end
+		function w:AddMessage(msg) table.insert(self.messages, msg) end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 5000 end
+	_G.OysterChatDB = nil
+	_G.CreateFrame = function(wType, name)
+		return makeUnreadWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+			UI = {},
+		}
+		for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Init.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		local yellGroup = testNs:SaveCustomGroup(nil, "YellGroup", { YELL = true, SAY = true })
+		assertNotNil(yellGroup, "custom group created")
+
+		-- 1. Receiving /yell, emote, and DMs while on GUILD increments SAY_YELL & DMs; clicking HOME clears SAY_YELL while keeping DMs
+		testNs:SelectChannel("GUILD")
+		testNs:HandleChatEvent("CHAT_MSG_YELL", "WTS ports!", "Money Longer")
+		testNs:HandleChatEvent("CHAT_MSG_TEXT_EMOTE", "You moo.", "Player")
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey", "Ripp")
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "hi", "Jaina", "", "", "", "", 0, 0, "", 0, 0, false, 77)
+		assertEqual(testNs.sidebar.unreadCounts["SAY_YELL"], 2, "SAY_YELL unread accumulated while on GUILD")
+		assertEqual(testNs.sidebar.unreadCounts[yellGroup.id], 2, "custom group unread accumulated while on GUILD")
+		assertEqual(testNs.sidebar.unreadCounts["WHISPER:Ripp"], 1, "Whisper unread incremented")
+		assertEqual(testNs.sidebar.unreadCounts["BN:77"], 1, "BNet DM unread incremented")
+
+		testNs:SelectChannel("HOME")
+		assertEqual(testNs.sidebar.unreadCounts["SAY_YELL"], 0, "clicking HOME clears SAY_YELL unread")
+		assertEqual(testNs.sidebar.unreadCounts[yellGroup.id], 0, "clicking HOME clears covered custom group unread")
+		assertEqual(testNs.sidebar.unreadCounts["WHISPER:Ripp"], 1, "Whisper DM unread preserved on HOME")
+		assertEqual(testNs.sidebar.unreadCounts["BN:77"], 1, "BNet DM unread preserved on HOME")
+
+		-- 2. While on HOME with [S] enabled, incoming /yell does NOT increment SAY_YELL or custom group containing YELL
+		testNs:HandleChatEvent("CHAT_MSG_YELL", "LFM UBRS!", "Burney Cinders")
+		assertEqual(testNs.sidebar.unreadCounts["SAY_YELL"], 0, "incoming /yell on HOME does not mark SAY_YELL unread")
+		assertEqual(testNs.sidebar.unreadCounts[yellGroup.id], 0, "incoming /yell on HOME does not mark custom group unread")
+
+		-- 3. Partial sub-channel clearing: [P] enabled and [R] muted in HOME
+		testNs:ToggleQuickStrip("R") -- mute Raid from HOME
+		testNs:SelectChannel("WHISPER:Ripp")
+		testNs:HandleChatEvent("CHAT_MSG_PARTY", "ready?", "Tank")
+		testNs:HandleChatEvent("CHAT_MSG_RAID", "pulling", "RL")
+		assertEqual(testNs.sidebar.unreadCounts["PARTY_RAID"], 2, "PARTY_RAID has 1 Party + 1 Raid unread")
+
+		testNs:SelectChannel("HOME")
+		assertEqual(testNs.sidebar.unreadCounts["PARTY_RAID"], 1, "HOME clears Party unread but keeps muted Raid unread")
+
+		testNs:ToggleQuickStrip("R") -- un-mute Raid while on HOME
+		assertEqual(testNs.sidebar.unreadCounts["PARTY_RAID"], 0, "un-muting [R] while on HOME clears remaining Raid unread")
+
+		-- 4. Custom group clearing: SAY while on GUILD increments SAY_YELL + custom group; clicking custom group clears both
+		testNs:SelectChannel("GUILD")
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "hello there", "Snowflakeman Sr")
+		assertEqual(testNs.sidebar.unreadCounts["SAY_YELL"], 1, "SAY_YELL incremented on GUILD")
+		assertEqual(testNs.sidebar.unreadCounts[yellGroup.id], 1, "custom group incremented on GUILD")
+
+		testNs:SelectChannel(yellGroup.id)
+		assertEqual(testNs.sidebar.unreadCounts[yellGroup.id], 0, "selecting custom group clears group unread")
+		assertEqual(testNs.sidebar.unreadCounts["SAY_YELL"], 0, "selecting custom group clears SAY_YELL when SAY was the unread channel")
+
+		-- 5. World drawer close: GUILD while on HOME with World drawer open increments GUILD;
+		--    closing World drawer clears GUILD, whereas switching to SAY_YELL does NOT clear GUILD.
+		testNs:SelectChannel("HOME")
+		testNs:SetWorldDrawerOpen(true)
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "summon ready", "Cabel Senior")
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 1, "GUILD unread incremented while World drawer open")
+
+		testNs:SetWorldDrawerOpen(false)
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 0, "closing World drawer back to HOME clears GUILD unread")
+
+		testNs:SetWorldDrawerOpen(true)
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "need 1 more", "Cabel Senior")
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 1, "GUILD unread incremented again while World drawer open")
+		testNs:SelectChannel("SAY_YELL")
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 1, "switching from World drawer to SAY_YELL does not clear GUILD unread")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("InputBar + Sidebar + Init: clickable grouping target dropdown and collapsible channel groupings", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedGetChanList = _G.GetChannelList
+	local savedGetChanName = _G.GetChannelName
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local function makeGroupingWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true, messages = {} }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() self.messages = {} end
+		function w:AddMessage(msg) table.insert(self.messages, msg) end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			function fs:IsShown() return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 6000 end
+	_G.OysterChatDB = nil
+	_G.GetChannelList = function()
+		return 5, "WarlockRaiders", false
+	end
+	_G.GetChannelName = function(n)
+		if n == 5 then return 5, "WarlockRaiders" end
+		return 0, nil
+	end
+	_G.CreateFrame = function(wType, name)
+		return makeGroupingWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		local function bootAddon(existingDB)
+			_G.OysterChatDB = existingDB
+			local n = {
+				History = History,
+				Router = Router,
+				SlashParser = SlashParser,
+				KeywordMatcher = KeywordMatcher,
+				AutoComplete = AutoComplete,
+				IsSecret = function() return false end,
+				UI = {},
+			}
+			for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Init.lua" }) do
+				local chunk, loadErr = loadfile(path)
+				assertNotNil(chunk, loadErr)
+				chunk("OysterChat", n)
+			end
+			n:InitializeDB()
+			n:InitializeUI()
+			n:RefreshJoinedChannels()
+			return n
+		end
+
+		local testNs = bootAddon(nil)
+		testNs:SelectChannel("HOME")
+
+		-- 1. Clicking InputBar.pill on HOME opens dropdown with Guild, Party, Raid, Say, Yell, WarlockRaiders
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Guild] >")
+		testNs.inputBar.pill:GetScript("OnClick")(testNs.inputBar.pill, "LeftButton")
+		assertTrue(testNs.inputBar.targetDropdownVisible, "clicking Home pill opens target dropdown")
+
+		local shownLabels = {}
+		local partyRow = nil
+		for _, r in ipairs(testNs.inputBar.targetDropdownRows) do
+			if r:IsShown() and r.targetOpt then
+				table.insert(shownLabels, r.targetOpt.label)
+				if r.targetOpt.chatType == "PARTY" then
+					partyRow = r
+				end
+			end
+		end
+		assertEqual(#shownLabels, 6, "Home dropdown lists Guild, Party, Raid, Say, Yell, and Channel 5")
+		assertNotNil(partyRow, "Party option present in Home dropdown")
+
+		partyRow:GetScript("OnClick")(partyRow, "LeftButton")
+		assertFalse(testNs.inputBar.targetDropdownVisible, "selecting option closes dropdown")
+		assertEqual(testNs.selectedView, "HOME", "view remains HOME")
+		assertEqual(testNs.inputBar.target.chatType, "PARTY", "send target switched to PARTY")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Party] >", "pill updated to [Home -> Party] >")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "editBox focused after selecting channel")
+
+		-- Muting [G] removes Guild from Home dropdown
+		testNs:ToggleQuickStrip("G")
+		testNs.inputBar.pill:GetScript("OnClick")(testNs.inputBar.pill, "LeftButton")
+		local hasGuild = false
+		for _, r in ipairs(testNs.inputBar.targetDropdownRows) do
+			if r:IsShown() and r.targetOpt and r.targetOpt.chatType == "GUILD" then
+				hasGuild = true
+			end
+		end
+		assertFalse(hasGuild, "muted Guild excluded from Home target dropdown")
+		testNs.inputBar:HideTargetDropdown()
+		testNs:ToggleQuickStrip("G")
+
+		-- 2. Custom GROUP:* pill dropdown lists only that group's channels and remembers target
+		local raidGroup = testNs:SaveCustomGroup(nil, "RaidOps", { PARTY = true, RAID = true })
+		testNs:SelectChannel(raidGroup.id)
+		testNs.inputBar.pill:GetScript("OnClick")(testNs.inputBar.pill, "LeftButton")
+		assertTrue(testNs.inputBar.targetDropdownVisible, "custom group pill opens dropdown")
+		local grpOptCount = 0
+		local raidRow = nil
+		for _, r in ipairs(testNs.inputBar.targetDropdownRows) do
+			if r:IsShown() and r.targetOpt then
+				grpOptCount = grpOptCount + 1
+				if r.targetOpt.chatType == "RAID" then
+					raidRow = r
+				end
+			end
+		end
+		assertEqual(grpOptCount, 2, "RaidOps dropdown has Party and Raid")
+		raidRow:GetScript("OnClick")(raidRow, "LeftButton")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[RaidOps -> Raid] >")
+		testNs:SelectChannel("HOME")
+		testNs:SelectChannel(raidGroup.id)
+		assertEqual(testNs.inputBar.pillText:GetText(), "[RaidOps -> Raid] >", "custom group remembers dropdown target")
+
+		-- 3. Context menu offers Collapse/Expand Grouping and collapses HOME cleanly
+		testNs:SelectChannel("HOME")
+		local homeRow = testNs.sidebar.channelRows[1]
+		assertEqual(homeRow.channelId, "HOME")
+		assertEqual(homeRow.collapseIndicator:GetText(), "-", "expanded Home shows '-' corner indicator")
+		assertTrue(homeRow.collapseIndicator:IsShown(), "Home collapseIndicator shown")
+
+		local homeMenu = testNs:BuildChannelContextMenuItems({ id = "HOME", kind = "HOME", label = "Home" })
+		local collapseItem = nil
+		for _, item in ipairs(homeMenu) do
+			if item.text == "Collapse Grouping" then
+				collapseItem = item
+				break
+			end
+		end
+		assertNotNil(collapseItem, "HOME context menu includes Collapse Grouping")
+		collapseItem.onClick()
+
+		assertTrue(testNs:IsGroupCollapsed("HOME"), "HOME is now collapsed")
+		assertTrue(testNs.db.profile.collapsedGroups["HOME"] == true, "collapsed state saved in DB")
+		assertEqual(testNs.sidebar.channelRows[1].collapseIndicator:GetText(), "+", "collapsed Home shows '+' corner indicator")
+
+		-- Verify sidebar hides GUILD, PARTY_RAID, SAY_YELL, and Home-included WarlockRaiders, keeping HOME + RaidOps
+		local visibleSidebarIds = {}
+		for _, def in ipairs(testNs:GetSidebarChannels()) do
+			visibleSidebarIds[def.id] = true
+		end
+		assertTrue(visibleSidebarIds["HOME"] == true, "HOME remains visible when collapsed")
+		assertTrue(visibleSidebarIds[raidGroup.id] == true, "custom group remains visible when HOME collapsed")
+		assertNil(visibleSidebarIds["GUILD"], "GUILD hidden while HOME collapsed")
+		assertNil(visibleSidebarIds["PARTY_RAID"], "PARTY_RAID hidden while HOME collapsed")
+		assertNil(visibleSidebarIds["SAY_YELL"], "SAY_YELL hidden while HOME collapsed")
+		assertNil(visibleSidebarIds["CUSTOM:warlockraiders"], "Home-included custom channel hidden while HOME collapsed")
+
+		-- Slash commands /p, /g, /y, /e, /5 route into HOME and show [Home -> ...]
+		testNs.inputBar:Focus("/p ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "HOME", "/p stays in collapsed HOME")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Party] >", "/p sets [Home -> Party] >")
+
+		testNs.inputBar:Focus("/g ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "HOME", "/g stays in collapsed HOME")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Guild] >")
+
+		testNs.inputBar:Focus("/y ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "HOME", "/y stays in collapsed HOME")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Yell] >")
+
+		testNs.inputBar:Focus("/e ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "HOME", "/e stays in collapsed HOME")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Emote] >")
+
+		testNs.inputBar:Focus("/5 ")
+		testNs.inputBar.editBox:GetScript("OnTextChanged")(testNs.inputBar.editBox, true)
+		assertEqual(testNs.selectedView, "HOME", "/5 stays in collapsed HOME")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Home -> Channel 5 (WarlockRaiders)] >")
+
+		-- Reload persistence: rebooting with saved DB keeps HOME collapsed
+		local savedProfileCopy = _G.OysterChatDB
+		local reloadedNs = bootAddon(savedProfileCopy)
+		assertTrue(reloadedNs:IsGroupCollapsed("HOME"), "HOME collapsed state survives /reload")
+		assertEqual(reloadedNs.sidebar.channelRows[1].collapseIndicator:GetText(), "+", "reloaded HOME still shows '+'")
+
+		-- Unread badge on collapsed HOME when viewing another channel/DM
+		reloadedNs:HandleChatEvent("CHAT_MSG_WHISPER", "ping", "Ripp")
+		reloadedNs:SelectChannel("WHISPER:Ripp")
+		reloadedNs:HandleChatEvent("CHAT_MSG_GUILD", "summon ready", "Cabel Senior")
+		assertEqual(reloadedNs.sidebar.unreadCounts["HOME"], 1, "collapsed HOME receives unread count when viewing DM")
+		reloadedNs:SelectChannel("HOME")
+		assertEqual(reloadedNs.sidebar.unreadCounts["HOME"], 0, "clicking collapsed HOME clears its unread count")
+
+		-- Expanding HOME restores child channels and normal /p view switching
+		local expandMenu = reloadedNs:BuildChannelContextMenuItems({ id = "HOME", kind = "HOME", label = "Home" })
+		local expandItem = nil
+		for _, item in ipairs(expandMenu) do
+			if item.text == "Expand Grouping" then
+				expandItem = item
+				break
+			end
+		end
+		assertNotNil(expandItem, "collapsed HOME context menu offers Expand Grouping")
+		expandItem.onClick()
+		assertFalse(reloadedNs:IsGroupCollapsed("HOME"), "HOME expanded")
+		assertEqual(reloadedNs.sidebar.channelRows[1].collapseIndicator:GetText(), "-", "expanded HOME shows '-'")
+
+		reloadedNs.inputBar:Focus("/p ")
+		reloadedNs.inputBar.editBox:GetScript("OnTextChanged")(reloadedNs.inputBar.editBox, true)
+		assertEqual(reloadedNs.selectedView, "PARTY_RAID", "expanded HOME lets /p switch to PARTY_RAID")
+		assertEqual(reloadedNs.inputBar.pillText:GetText(), "[Party] >")
+
+		-- Collapsing a custom GROUP:* hides its member channels and routes /p into [RaidOps -> Party] >
+		local grpRowObj = nil
+		for _, r in ipairs(reloadedNs.sidebar.channelRows) do
+			if r:IsShown() and r.channelId == raidGroup.id then
+				grpRowObj = r
+				break
+			end
+		end
+		assertNotNil(grpRowObj, "RaidOps sidebar row present")
+		assertEqual(grpRowObj.collapseIndicator:GetText(), "-", "expanded custom group shows '-'")
+
+		reloadedNs:SetGroupCollapsed(raidGroup.id, true)
+		assertTrue(reloadedNs:IsGroupCollapsed(raidGroup.id), "RaidOps collapsed")
+		local postGrpIds = {}
+		for _, def in ipairs(reloadedNs:GetSidebarChannels()) do
+			postGrpIds[def.id] = true
+		end
+		assertNil(postGrpIds["PARTY_RAID"], "PARTY_RAID hidden when RaidOps custom group is collapsed")
+		assertTrue(postGrpIds["GUILD"] == true, "non-member GUILD remains visible")
+
+		reloadedNs.inputBar:Focus("/p ")
+		reloadedNs.inputBar.editBox:GetScript("OnTextChanged")(reloadedNs.inputBar.editBox, true)
+		assertEqual(reloadedNs.selectedView, raidGroup.id, "/p routes into collapsed RaidOps custom group")
+		assertEqual(reloadedNs.inputBar.pillText:GetText(), "[RaidOps -> Party] >")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.GetChannelList = savedGetChanList
+	_G.GetChannelName = savedGetChanName
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Sidebar + Init: collapsed grouping bubbles up unreads, pre-existing unreads, World drawer unreads, and tooltip breakdown", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTooltip = _G.GameTooltip
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local tooltipLines = {}
+	local function makeBubbleWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true, messages = {} }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() self.messages = {} end
+		function w:AddMessage(msg) table.insert(self.messages, msg) end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			function fs:IsShown() return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 7000 end
+	_G.OysterChatDB = nil
+	_G.GameTooltip = {
+		SetOwner = function() tooltipLines = {} end,
+		AddLine = function(_, line) table.insert(tooltipLines, line) end,
+		Show = function() end,
+		Hide = function() end,
+	}
+	_G.CreateFrame = function(wType, name)
+		return makeBubbleWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+			UI = {},
+		}
+		for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Init.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 1. In DM window with HOME collapsed: 2 Guild + 1 Say bubble up to HOME == 3, compact/expanded badges & tooltip breakdown
+		testNs:SetGroupCollapsed("HOME", true)
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey", "Ripp")
+		testNs:SelectChannel("WHISPER:Ripp")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "first guild msg", "Cabel Senior")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "second guild msg", "Musta Void")
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "hello nearby", "Jawnny Sneak")
+
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 3, "HOME bubbles up 2 Guild + 1 Say unread")
+		testNs.sidebar:SetCompactMode(true)
+		local homeRow = testNs.sidebar.channelRows[1]
+		assertEqual(homeRow.channelId, "HOME")
+		assertEqual(homeRow.badge:GetText(), "3", "compact HOME badge displays '3'")
+		assertTrue(homeRow.badge:IsShown(), "compact HOME badge visible")
+
+		testNs.sidebar:SetCompactMode(false)
+		assertEqual(homeRow.badge:GetText(), "(3)", "expanded HOME badge displays '(3)'")
+
+		local breakdown = testNs:GetUnreadBreakdownForView("HOME")
+		assertEqual(#breakdown, 2, "breakdown has Guild and Say")
+		assertEqual(breakdown[1].label, "Guild")
+		assertEqual(breakdown[1].count, 2)
+		assertEqual(breakdown[2].label, "Say")
+		assertEqual(breakdown[2].count, 1)
+
+		homeRow:GetScript("OnEnter")(homeRow)
+		local hasUnreadLine, hasGuildLine, hasSayLine = false, false, false
+		for _, line in ipairs(tooltipLines) do
+			if line == "Unread: 3" then hasUnreadLine = true end
+			if line == "  Guild: 2" then hasGuildLine = true end
+			if line == "  Say: 1" then hasSayLine = true end
+		end
+		assertTrue(hasUnreadLine and hasGuildLine and hasSayLine, "hover tooltip lists total and per-channel unread breakdown")
+
+		testNs:SelectChannel("HOME")
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 0, "clicking HOME clears HOME unread")
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 0, "clicking HOME clears child GUILD unread")
+		assertEqual(testNs.sidebar.unreadCounts["SAY_YELL"], 0, "clicking HOME clears child SAY_YELL unread")
+
+		-- 2. Pre-existing unreads before collapsing: 2 Guild msgs arrive while expanded -> collapse -> HOME == 2 -> 3rd Guild -> HOME == 3 -> expand -> HOME == 0, GUILD == 3
+		testNs:SetGroupCollapsed("HOME", false)
+		testNs:SelectChannel("WHISPER:Ripp")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "pre 1", "Cabel Senior")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "pre 2", "Musta Void")
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 2, "expanded GUILD has 2 unread")
+		assertEqual(testNs.sidebar.unreadCounts["HOME"] or 0, 0, "expanded HOME has 0 unread")
+
+		testNs:SetGroupCollapsed("HOME", true)
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 2, "collapsing HOME immediately bubbles up 2 pre-existing Guild unreads")
+
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "post 3", "Cabel Senior")
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 3, "new Guild message increments collapsed HOME to 3")
+
+		testNs:SetGroupCollapsed("HOME", false)
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 0, "expanding HOME clears duplicate HOME badge")
+		assertEqual(testNs.sidebar.unreadCounts["GUILD"], 3, "expanded GUILD retains 3 unread")
+		testNs:SelectChannel("HOME")
+
+		-- 3. World drawer open over collapsed HOME: 2 Guild messages bubble onto HOME badge, closing drawer clears HOME
+		testNs:SetGroupCollapsed("HOME", true)
+		testNs:SetWorldDrawerOpen(true)
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "drawer 1", "Cabel Senior")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "drawer 2", "Musta Void")
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 2, "Guild messages while World drawer open bubble onto collapsed HOME")
+		assertEqual(testNs.sidebar.channelRows[1].badge:GetText(), "(2)", "HOME badge displays '(2)' while World drawer open")
+
+		testNs:SetWorldDrawerOpen(false)
+		assertEqual(testNs.sidebar.unreadCounts["HOME"], 0, "closing World drawer back to collapsed HOME clears HOME unread")
+
+		-- 4. Custom GROUP:* pre-existing unreads merge on collapse without double-counting
+		testNs:SetGroupCollapsed("HOME", false)
+		local guildGroup = testNs:SaveCustomGroup(nil, "GuildOnly", { GUILD = true })
+		testNs:SelectChannel("WHISPER:Ripp")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "grp 1", "Cabel Senior")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "grp 2", "Musta Void")
+		assertEqual(testNs.sidebar.unreadCounts[guildGroup.id], 2, "custom group already tracks 2 Guild unreads")
+		testNs:SetGroupCollapsed(guildGroup.id, true)
+		assertEqual(testNs.sidebar.unreadCounts[guildGroup.id], 2, "collapsing custom group preserves count 2 without double-counting")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.GameTooltip = savedTooltip
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------

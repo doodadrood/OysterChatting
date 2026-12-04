@@ -11,6 +11,7 @@ local ipairs = ipairs
 local tonumber = tonumber
 local tostring = tostring
 local string_find = string.find
+local string_format = string.format
 local string_gmatch = string.gmatch
 local string_gsub = string.gsub
 local string_lower = string.lower
@@ -30,6 +31,10 @@ local COPY_EVENT_TAGS = {
 	CHAT_MSG_INSTANCE_CHAT_LEADER = "[IL]",
 	CHAT_MSG_SAY = "[S]",
 	CHAT_MSG_YELL = "[Y]",
+	CHAT_MSG_EMOTE = "[E]",
+	CHAT_MSG_TEXT_EMOTE = "[E]",
+	CHAT_MSG_MONSTER_EMOTE = "[E]",
+	CHAT_MSG_RAID_BOSS_EMOTE = "[Boss]",
 	CHAT_MSG_WHISPER = "[W]",
 	CHAT_MSG_WHISPER_INFORM = "[To]",
 	CHAT_MSG_BN_WHISPER = "[BN]",
@@ -166,7 +171,28 @@ function Config.BuildCopyText(entries, isSecretFn)
 				end
 				local tagStr = tag and (tag .. " ") or ""
 				local cleanText = Config.StripWoWEscapes(text, isSecretFn)
-				if type(author) == "string" and author ~= "" then
+				if entry.event == "CHAT_MSG_TEXT_EMOTE" then
+					table_insert(lines, tsStr .. tagStr .. cleanText)
+				elseif entry.event == "CHAT_MSG_MONSTER_EMOTE" or entry.event == "CHAT_MSG_RAID_BOSS_EMOTE" then
+					local body = cleanText
+					if type(author) == "string" and author ~= "" then
+						local ok, res = pcall(string_format, cleanText, author)
+						if ok and type(res) == "string" then
+							body = res
+						else
+							body = string_gsub(cleanText, "%%s", function()
+								return author
+							end)
+						end
+					end
+					table_insert(lines, tsStr .. tagStr .. body)
+				elseif entry.event == "CHAT_MSG_EMOTE" then
+					if type(author) == "string" and author ~= "" then
+						table_insert(lines, tsStr .. tagStr .. author .. " " .. cleanText)
+					else
+						table_insert(lines, tsStr .. tagStr .. cleanText)
+					end
+				elseif type(author) == "string" and author ~= "" then
 					table_insert(lines, tsStr .. tagStr .. author .. ": " .. cleanText)
 				else
 					table_insert(lines, tsStr .. tagStr .. cleanText)

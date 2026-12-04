@@ -39,6 +39,10 @@ local SOCIAL_EVENT_MAP = {
 	CHAT_MSG_INSTANCE_CHAT_LEADER = { channelId = "RAID", sidebarId = "PARTY_RAID" },
 	CHAT_MSG_SAY = { channelId = "SAY", sidebarId = "SAY_YELL" },
 	CHAT_MSG_YELL = { channelId = "YELL", sidebarId = "SAY_YELL" },
+	CHAT_MSG_EMOTE = { channelId = "SAY", sidebarId = "SAY_YELL" },
+	CHAT_MSG_TEXT_EMOTE = { channelId = "SAY", sidebarId = "SAY_YELL" },
+	CHAT_MSG_MONSTER_EMOTE = { channelId = "SAY", sidebarId = "SAY_YELL", isNpcEmote = true },
+	CHAT_MSG_RAID_BOSS_EMOTE = { channelId = "SAY", sidebarId = "SAY_YELL", isNpcEmote = true },
 }
 
 local UTILITY_EVENTS = {
@@ -593,6 +597,7 @@ function Router:Route(event, meta)
 			targets = targets,
 			includeInHome = includeInHome,
 			strippedFromHome = isHomeEligible and isExcluded,
+			isNpcEmote = social.isNpcEmote or nil,
 		}
 	end
 

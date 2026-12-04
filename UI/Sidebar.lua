@@ -125,6 +125,12 @@ local function createRowButton(parent, onClick)
 	badge:Hide()
 	row.badge = badge
 
+	local collapseIndicator = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	collapseIndicator:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -2, 1)
+	collapseIndicator:SetJustifyH("RIGHT")
+	collapseIndicator:Hide()
+	row.collapseIndicator = collapseIndicator
+
 	if onClick then
 		row:SetScript("OnClick", onClick)
 	end
@@ -275,8 +281,8 @@ function Sidebar:SetSelected(channelId)
 	self:Refresh()
 end
 
-function Sidebar:IncrementUnread(sidebarId)
-	if not sidebarId or sidebarId == self.selectedId then
+function Sidebar:IncrementUnread(sidebarId, allowSelected)
+	if not sidebarId or (not allowSelected and sidebarId == self.selectedId) then
 		return
 	end
 	local nextCount = (self.unreadCounts[sidebarId] or 0) + 1
@@ -447,9 +453,21 @@ function Sidebar:AcquireChannelRow(index)
 			local unread = self.unreadCounts[btn.channelId] or 0
 			if unread > 0 then
 				GameTooltip:AddLine("Unread: " .. tostring(unread), 0.75, 0.90, 1.0)
+				if (def.kind == "HOME" or def.kind == "GROUP") and self.addon and self.addon.GetUnreadBreakdownForView then
+					local breakdown = self.addon:GetUnreadBreakdownForView(btn.channelId)
+					for _, item in ipairs(breakdown) do
+						GameTooltip:AddLine("  " .. item.label .. ": " .. tostring(item.count), 0.85, 0.92, 1.0)
+					end
+				end
 			end
-			GameTooltip:AddLine("Left-click: View channel", 0.75, 0.85, 0.95)
-			GameTooltip:AddLine("Right-click: Channel & icon options", 0.65, 0.65, 0.72)
+			if def.kind == "HOME" or def.kind == "GROUP" then
+				GameTooltip:AddLine(def.isCollapsed and "Grouping: Collapsed" or "Grouping: Expanded", 0.95, 0.84, 0.40)
+				GameTooltip:AddLine("Left-click: View channel", 0.75, 0.85, 0.95)
+				GameTooltip:AddLine("Right-click: Collapse/expand & options", 0.65, 0.65, 0.72)
+			else
+				GameTooltip:AddLine("Left-click: View channel", 0.75, 0.85, 0.95)
+				GameTooltip:AddLine("Right-click: Channel & icon options", 0.65, 0.65, 0.72)
+			end
 			GameTooltip:Show()
 		end
 	end)
@@ -846,6 +864,7 @@ function Sidebar:Refresh()
 		row.channelId = def.id
 		row.channelDef = def
 		row:SetHeight(compact and 24 or 20)
+		local isGrouping = (def.kind == "HOME" or def.kind == "GROUP")
 		row.label:ClearAllPoints()
 		if compact then
 			row.label:SetPoint("LEFT", row, "LEFT", 2, 0)
@@ -860,17 +879,47 @@ function Sidebar:Refresh()
 					row.badge:SetJustifyH("RIGHT")
 				end
 			end
+			if row.collapseIndicator then
+				if isGrouping then
+					row.collapseIndicator:ClearAllPoints()
+					row.collapseIndicator:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -2, 1)
+					row.collapseIndicator:SetText(def.isCollapsed and "+" or "-")
+					if def.isCollapsed then
+						row.collapseIndicator:SetTextColor(0.95, 0.82, 0.35)
+					else
+						row.collapseIndicator:SetTextColor(0.62, 0.62, 0.68)
+					end
+					row.collapseIndicator:Show()
+				else
+					row.collapseIndicator:Hide()
+				end
+			end
 		else
 			row.label:SetPoint("LEFT", row, "LEFT", 6, 0)
-			row.label:SetPoint("RIGHT", row, "RIGHT", -28, 0)
+			row.label:SetPoint("RIGHT", row, "RIGHT", isGrouping and -38 or -28, 0)
 			if row.label.SetJustifyH then
 				row.label:SetJustifyH("LEFT")
 			end
 			if row.badge then
 				row.badge:ClearAllPoints()
-				row.badge:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+				row.badge:SetPoint("RIGHT", row, "RIGHT", isGrouping and -16 or -4, 0)
 				if row.badge.SetJustifyH then
 					row.badge:SetJustifyH("RIGHT")
+				end
+			end
+			if row.collapseIndicator then
+				if isGrouping then
+					row.collapseIndicator:ClearAllPoints()
+					row.collapseIndicator:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+					row.collapseIndicator:SetText(def.isCollapsed and "+" or "-")
+					if def.isCollapsed then
+						row.collapseIndicator:SetTextColor(0.95, 0.82, 0.35)
+					else
+						row.collapseIndicator:SetTextColor(0.62, 0.62, 0.68)
+					end
+					row.collapseIndicator:Show()
+				else
+					row.collapseIndicator:Hide()
 				end
 			end
 		end

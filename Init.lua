@@ -13,6 +13,10 @@ local CHAT_EVENTS = {
 	"CHAT_MSG_INSTANCE_CHAT_LEADER",
 	"CHAT_MSG_SAY",
 	"CHAT_MSG_YELL",
+	"CHAT_MSG_EMOTE",
+	"CHAT_MSG_TEXT_EMOTE",
+	"CHAT_MSG_MONSTER_EMOTE",
+	"CHAT_MSG_RAID_BOSS_EMOTE",
 	"CHAT_MSG_WHISPER",
 	"CHAT_MSG_WHISPER_INFORM",
 	"CHAT_MSG_BN_WHISPER",
@@ -40,6 +44,10 @@ local FALLBACK_COLORS = {
 	CHAT_MSG_INSTANCE_CHAT_LEADER = { r = 1.00, g = 0.28, b = 0.04 },
 	CHAT_MSG_SAY = { r = 1.00, g = 1.00, b = 1.00 },
 	CHAT_MSG_YELL = { r = 1.00, g = 0.25, b = 0.25 },
+	CHAT_MSG_EMOTE = { r = 1.00, g = 0.50, b = 0.25 },
+	CHAT_MSG_TEXT_EMOTE = { r = 1.00, g = 0.50, b = 0.25 },
+	CHAT_MSG_MONSTER_EMOTE = { r = 1.00, g = 0.50, b = 0.25 },
+	CHAT_MSG_RAID_BOSS_EMOTE = { r = 1.00, g = 0.87, b = 0.00 },
 	CHAT_MSG_WHISPER = { r = 1.00, g = 0.50, b = 1.00 },
 	CHAT_MSG_WHISPER_INFORM = { r = 1.00, g = 0.50, b = 1.00 },
 	CHAT_MSG_BN_WHISPER = { r = 0.00, g = 0.80, b = 1.00 },
@@ -67,6 +75,10 @@ local EVENT_TAGS = {
 	CHAT_MSG_INSTANCE_CHAT_LEADER = "[IL]",
 	CHAT_MSG_SAY = "[S]",
 	CHAT_MSG_YELL = "[Y]",
+	CHAT_MSG_EMOTE = "[E]",
+	CHAT_MSG_TEXT_EMOTE = "[E]",
+	CHAT_MSG_MONSTER_EMOTE = "[E]",
+	CHAT_MSG_RAID_BOSS_EMOTE = "[Boss]",
 	CHAT_MSG_WHISPER = "[W]",
 	CHAT_MSG_WHISPER_INFORM = "[To]",
 	CHAT_MSG_BN_WHISPER = "[BN]",
@@ -87,6 +99,8 @@ local EVENT_SEND_TARGET = {
 	CHAT_MSG_INSTANCE_CHAT_LEADER = { chatType = "INSTANCE_CHAT", label = "Instance" },
 	CHAT_MSG_SAY = { chatType = "SAY", label = "Say" },
 	CHAT_MSG_YELL = { chatType = "YELL", label = "Yell" },
+	CHAT_MSG_EMOTE = { chatType = "EMOTE", label = "Emote" },
+	CHAT_MSG_TEXT_EMOTE = { chatType = "EMOTE", label = "Emote" },
 }
 
 local WORLD_CATEGORY_TAGS = {
@@ -168,6 +182,7 @@ local ATOMIC_TABLE_KEYS = {
 	unreadDMs = true,
 	pinnedDMs = true,
 	channelIcons = true,
+	collapsedGroups = true,
 }
 
 local function deepCopy(val)
@@ -219,6 +234,7 @@ local DEFAULT_DB = {
 		unreadDMs = {},
 		pinnedDMs = {},
 		channelIcons = {},
+		collapsedGroups = {},
 		minimap = { hide = false, minimapPos = 220 },
 		maxHistoryPerChannel = 50,
 		keywordWatchEnabled = true,
@@ -590,6 +606,22 @@ function ns:ResolveBNetTarget(tellTarget)
 	return nil
 end
 
+local function formatMonsterEmoteText(text, author)
+	if ns.IsSecret(text) or type(text) ~= "string" then
+		return text
+	end
+	if not ns.IsSecret(author) and type(author) == "string" and author ~= "" then
+		local ok, res = pcall(string.format, text, author)
+		if ok and type(res) == "string" then
+			return res
+		end
+		return string.gsub(text, "%%s", function()
+			return author
+		end)
+	end
+	return text
+end
+
 function ns.FormatEntry(entry)
 	if type(entry) ~= "table" or ns.IsSecret(entry.text) or type(entry.text) ~= "string" then
 		return nil
@@ -620,6 +652,18 @@ function ns.FormatEntry(entry)
 	end
 	local tagStr = tag and (tag .. " ") or ""
 	local author = entry.author
+	if entry.event == "CHAT_MSG_TEXT_EMOTE" then
+		return tsStr .. tagStr .. entry.text
+	elseif entry.event == "CHAT_MSG_MONSTER_EMOTE" or entry.event == "CHAT_MSG_RAID_BOSS_EMOTE" then
+		local body = formatMonsterEmoteText(entry.text, author)
+		return tsStr .. tagStr .. body
+	elseif entry.event == "CHAT_MSG_EMOTE" then
+		if not ns.IsSecret(author) and type(author) == "string" and author ~= "" then
+			local authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+			return tsStr .. tagStr .. authorDisplay .. " " .. entry.text
+		end
+		return tsStr .. tagStr .. entry.text
+	end
 	if not ns.IsSecret(author) and type(author) == "string" and author ~= "" then
 		local authorDisplay
 		if entry.event == "CHAT_MSG_BN_WHISPER" or entry.event == "CHAT_MSG_BN_WHISPER_INFORM" then
@@ -829,12 +873,35 @@ function ns:RenderActiveView()
 end
 
 function ns:SelectChannel(channelId)
+	local collapsedParent = self:ResolveCollapsedGroupForSidebarId(channelId)
+	if collapsedParent then
+		self:SwitchViewOnly(collapsedParent)
+		if self.inputBar and self.inputBar.SetTarget then
+			if channelId == "GUILD" then
+				self.inputBar:SetTarget("GUILD", nil, nil, "Guild", false)
+			elseif channelId == "PARTY_RAID" then
+				local inRaid = IsInRaid and IsInRaid()
+				self.inputBar:SetTarget(inRaid and "RAID" or "PARTY", nil, nil, inRaid and "Raid" or "Party", false)
+			elseif channelId == "SAY_YELL" then
+				self.inputBar:SetTarget("SAY", nil, nil, "Say", false)
+			elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
+				local info = self:GetCustomChannelInfo(channelId)
+				if info and type(info.index) == "number" and info.index > 0 then
+					self.inputBar:SetTarget("CHANNEL", info.index, nil, "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")", false)
+				else
+					self.inputBar:SetTargetFromView(collapsedParent)
+				end
+			end
+		end
+		return
+	end
 	if self.worldDrawerOpen then
-		self:SetWorldDrawerOpen(false)
+		self:SetWorldDrawerOpen(false, true)
 	end
 	self.selectedView = channelId or "HOME"
 	if self.sidebar then
 		self.sidebar:SetSelected(self.selectedView)
+		self:ClearUnreadsForView(self.selectedView)
 	end
 	self:RenderActiveView()
 	if self.inputBar then
@@ -854,7 +921,8 @@ function ns:ToggleQuickStrip(pillKey)
 	if ns.UI.MainFrame and ns.UI.MainFrame.UpdateQuickStripPills then
 		ns.UI.MainFrame:UpdateQuickStripPills(self.router)
 	end
-	if self.selectedView == "HOME" then
+	if (self.selectedView or "HOME") == "HOME" and not self.worldDrawerOpen then
+		self:ClearUnreadsForView("HOME")
 		self:RenderActiveView()
 	end
 end
@@ -982,7 +1050,11 @@ function ns:SetHomeChannelEnabled(channelId, enabled)
 		self.router:SetHomeChannels(self.db.profile.homeChannels)
 	end
 	if (self.selectedView or "HOME") == "HOME" and not self.worldDrawerOpen then
+		self:ClearUnreadsForView("HOME")
 		self:RenderActiveView()
+	end
+	if self.sidebar and self.sidebar.Refresh and self:IsGroupCollapsed("HOME") then
+		self.sidebar:Refresh()
 	end
 end
 
@@ -1497,19 +1569,47 @@ function ns:HandleHyperlinkClick(link, text, button)
 						or ("Channel " .. num .. " (" .. chanLabel .. ")")
 					if resolved then
 						if resolved.isWorld then
-							if not self.worldDrawerOpen then
+							local collapsedWorld = self:ResolveCollapsedGroupForChannel("WORLD")
+							if collapsedWorld then
+								self:SwitchViewOnly(collapsedWorld)
+							elseif not self.worldDrawerOpen then
 								self:SetWorldDrawerOpen(true)
 							end
 						elseif resolved.channelId and string.sub(resolved.channelId, 1, 7) == "CUSTOM:" then
-							self:SelectChannel(resolved.channelId)
+							local collapsedParent = self:ResolveCollapsedGroupForChannel(resolved.channelId)
+							if collapsedParent then
+								self:SwitchViewOnly(collapsedParent)
+							else
+								self:SelectChannel(resolved.channelId)
+							end
 						end
-					elseif not self.worldDrawerOpen then
-						self:SetWorldDrawerOpen(true)
+					else
+						local collapsedWorld = self:ResolveCollapsedGroupForChannel("WORLD")
+						if collapsedWorld then
+							self:SwitchViewOnly(collapsedWorld)
+						elseif not self.worldDrawerOpen then
+							self:SetWorldDrawerOpen(true)
+						end
 					end
 					self.inputBar:SetTarget("CHANNEL", num, nil, finalLabel, true)
 				end
 			else
-				if self.worldDrawerOpen then
+				local logicalChannel = nil
+				if chanType == "GUILD" or chanType == "OFFICER" then
+					logicalChannel = "GUILD"
+				elseif chanType == "PARTY" then
+					logicalChannel = "PARTY"
+				elseif chanType == "RAID" or chanType == "RAID_WARNING" or chanType == "INSTANCE_CHAT" then
+					logicalChannel = "RAID"
+				elseif chanType == "SAY" or chanType == "EMOTE" then
+					logicalChannel = "SAY"
+				elseif chanType == "YELL" then
+					logicalChannel = "YELL"
+				end
+				local collapsedParent = logicalChannel and self:ResolveCollapsedGroupForChannel(logicalChannel) or nil
+				if collapsedParent then
+					self:SwitchViewOnly(collapsedParent)
+				elseif self.worldDrawerOpen then
 					self:SetWorldDrawerOpen(false)
 				end
 				self.inputBar:SetTarget(chanType, nil, nil, chanLabel, true)
@@ -1818,7 +1918,7 @@ function ns:RenderWorldView(query)
 	end
 end
 
-function ns:SetWorldDrawerOpen(isOpen)
+function ns:SetWorldDrawerOpen(isOpen, skipClearUnreads)
 	self.worldDrawerOpen = isOpen and true or false
 	if ns.UI.MainFrame and ns.UI.MainFrame.SetWorldDrawerOpen then
 		ns.UI.MainFrame:SetWorldDrawerOpen(self.worldDrawerOpen)
@@ -1833,10 +1933,14 @@ function ns:SetWorldDrawerOpen(isOpen)
 			self.messagePane:SetWorldMode(true)
 			self.messagePane:SetKeywordWatchEnabled(self:IsKeywordWatchEnabled())
 		end
+		self:ClearUnreadsForChannels({ WORLD = true }, nil)
 		self:RenderWorldView()
 	else
 		if self.messagePane then
 			self.messagePane:SetWorldMode(false)
+		end
+		if not skipClearUnreads then
+			self:ClearUnreadsForView(self.selectedView or "HOME")
 		end
 	end
 end
@@ -2268,7 +2372,11 @@ function ns:SetCustomChannelInHome(customId, enabled)
 		self.router:SetCustomChannelInHome(customId, flag)
 	end
 	if (self.selectedView or "HOME") == "HOME" and not self.worldDrawerOpen then
+		self:ClearUnreadsForView("HOME")
 		self:RenderActiveView()
+	end
+	if self.sidebar and self.sidebar.Refresh and self:IsGroupCollapsed("HOME") then
+		self.sidebar:Refresh()
 	end
 end
 
@@ -2506,6 +2614,9 @@ function ns:DeleteCustomGroup(groupId)
 	if self.db.profile.hiddenChannels then
 		self.db.profile.hiddenChannels[groupId] = nil
 	end
+	if self.db.profile.collapsedGroups then
+		self.db.profile.collapsedGroups[groupId] = nil
+	end
 	if self.selectedView == groupId then
 		self:SelectChannel("HOME")
 	elseif self.sidebar and self.sidebar.Refresh then
@@ -2579,7 +2690,297 @@ function ns:OpenGroupPopup(groupId, preselectChannelId)
 	end
 end
 
+local function channelIdToSidebarId(channelId)
+	if channelId == "GUILD" then
+		return "GUILD"
+	elseif channelId == "PARTY" or channelId == "RAID" then
+		return "PARTY_RAID"
+	elseif channelId == "SAY" or channelId == "YELL" then
+		return "SAY_YELL"
+	elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
+		return channelId
+	end
+	return nil
+end
+
+function ns:IsGroupCollapsed(groupId)
+	if ns.IsSecret(groupId) or type(groupId) ~= "string" then
+		return false
+	end
+	local collapsed = self.db and self.db.profile and self.db.profile.collapsedGroups
+	return type(collapsed) == "table" and collapsed[groupId] == true
+end
+
+function ns:GetGroupingMemberChannels(groupId)
+	local members = {}
+	if groupId == "HOME" then
+		local homeCh = (self.router and self.router.homeChannels)
+			or (self.db and self.db.profile and self.db.profile.homeChannels)
+			or { GUILD = true, PARTY = true, RAID = true, SAY = true, YELL = true }
+		for ch, enabled in pairs(homeCh) do
+			if enabled == true then
+				members[ch] = true
+			end
+		end
+		for _, info in ipairs(self:GetAvailableCustomChannels()) do
+			if info and info.id and self:IsCustomChannelInHome(info.id) then
+				members[info.id] = true
+			end
+		end
+		local customHome = self.db and self.db.profile and self.db.profile.customChannelHome
+		if type(customHome) == "table" then
+			for cid, enabled in pairs(customHome) do
+				if enabled == true then
+					members[cid] = true
+				end
+			end
+		end
+	elseif type(groupId) == "string" and string.sub(groupId, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(groupId)
+		if grp and type(grp.channels) == "table" then
+			for ch, enabled in pairs(grp.channels) do
+				if enabled then
+					members[ch] = true
+				end
+			end
+		end
+	end
+	return members
+end
+
+function ns:GetCollapsedHiddenSidebarIds()
+	local hidden = {}
+	if self:IsGroupCollapsed("HOME") then
+		for ch in pairs(self:GetGroupingMemberChannels("HOME")) do
+			local sid = channelIdToSidebarId(ch)
+			if sid then
+				hidden[sid] = true
+			end
+		end
+	end
+	for _, grp in ipairs(self:GetCustomGroups()) do
+		if grp and grp.id and not self:IsChannelHidden(grp.id) and self:IsGroupCollapsed(grp.id) then
+			for ch in pairs(self:GetGroupingMemberChannels(grp.id)) do
+				local sid = channelIdToSidebarId(ch)
+				if sid then
+					hidden[sid] = true
+				end
+			end
+		end
+	end
+	return hidden
+end
+
+function ns:ResolveCollapsedGroupForChannel(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return nil
+	end
+	local cur = self.selectedView
+	if (cur == "HOME" or (type(cur) == "string" and string.sub(cur, 1, 6) == "GROUP:"))
+		and self:IsGroupCollapsed(cur)
+		and self:GetGroupingMemberChannels(cur)[channelId] == true
+	then
+		return cur
+	end
+	if self:IsGroupCollapsed("HOME") and self:GetGroupingMemberChannels("HOME")[channelId] == true then
+		return "HOME"
+	end
+	for _, grp in ipairs(self:GetCustomGroups()) do
+		if grp and grp.id and not self:IsChannelHidden(grp.id) and self:IsGroupCollapsed(grp.id) then
+			if type(grp.channels) == "table" and grp.channels[channelId] == true then
+				return grp.id
+			end
+		end
+	end
+	return nil
+end
+
+function ns:ResolveCollapsedGroupForSidebarId(sidebarId)
+	if sidebarId == "GUILD" then
+		return self:ResolveCollapsedGroupForChannel("GUILD")
+	elseif sidebarId == "PARTY_RAID" then
+		return self:ResolveCollapsedGroupForChannel("PARTY") or self:ResolveCollapsedGroupForChannel("RAID")
+	elseif sidebarId == "SAY_YELL" then
+		return self:ResolveCollapsedGroupForChannel("SAY") or self:ResolveCollapsedGroupForChannel("YELL")
+	elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 7) == "CUSTOM:" then
+		return self:ResolveCollapsedGroupForChannel(sidebarId)
+	end
+	return nil
+end
+
+function ns:SyncCollapsedGroupUnread(groupId)
+	if not self.sidebar or (self.selectedView == groupId and not self.worldDrawerOpen) then
+		return
+	end
+	local memberList
+	if groupId == "HOME" then
+		memberList = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+	elseif type(groupId) == "string" and string.sub(groupId, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(groupId)
+		memberList = grp and getGroupChannelIds(grp) or {}
+	else
+		return
+	end
+
+	self.unreadByChannel = self.unreadByChannel or {}
+	local groupMap = self.unreadByChannel[groupId] or {}
+	local seenFallbackSidebar = {}
+	for _, ch in ipairs(memberList) do
+		local sid = channelIdToSidebarId(ch)
+		local byChan = sid and self.unreadByChannel[sid] or nil
+		local childCount = 0
+		if type(byChan) == "table" and next(byChan) ~= nil then
+			childCount = byChan[ch] or 0
+		elseif sid and not seenFallbackSidebar[sid] and self.sidebar.unreadCounts
+			and type(self.sidebar.unreadCounts[sid]) == "number" and self.sidebar.unreadCounts[sid] > 0
+		then
+			seenFallbackSidebar[sid] = true
+			childCount = self.sidebar.unreadCounts[sid]
+		end
+		if type(childCount) == "number" and childCount > 0 then
+			groupMap[ch] = math.max(groupMap[ch] or 0, childCount)
+		end
+	end
+
+	local total = 0
+	for _, c in pairs(groupMap) do
+		if type(c) == "number" and c > 0 then
+			total = total + c
+		end
+	end
+	if total > 0 then
+		self.unreadByChannel[groupId] = groupMap
+		self.sidebar:SetUnreadCount(groupId, total)
+	end
+end
+
+function ns:GetUnreadBreakdownForView(viewId)
+	local out = {}
+	local byChan = self.unreadByChannel and viewId and self.unreadByChannel[viewId]
+	if type(byChan) ~= "table" then
+		return out
+	end
+	local seen = {}
+	local order = { "GUILD", "PARTY", "RAID", "SAY", "YELL", "WORLD" }
+	for _, ch in ipairs(order) do
+		local n = byChan[ch]
+		if type(n) == "number" and n > 0 then
+			seen[ch] = true
+			table.insert(out, {
+				channelId = ch,
+				label = formatChannelKeyShort(self, ch),
+				count = n,
+			})
+		end
+	end
+	local extras = {}
+	for ch, n in pairs(byChan) do
+		if not seen[ch] and type(ch) == "string" and type(n) == "number" and n > 0 then
+			table.insert(extras, ch)
+		end
+	end
+	table.sort(extras)
+	for _, ch in ipairs(extras) do
+		table.insert(out, {
+			channelId = ch,
+			label = formatChannelKeyShort(self, ch),
+			count = byChan[ch],
+		})
+	end
+	return out
+end
+
+function ns:SetGroupCollapsed(groupId, collapsed)
+	if not self.db or not self.db.profile then
+		return
+	end
+	if groupId ~= "HOME" and (type(groupId) ~= "string" or string.sub(groupId, 1, 6) ~= "GROUP:") then
+		return
+	end
+	self.db.profile.collapsedGroups = self.db.profile.collapsedGroups or {}
+	local flag = (collapsed == true)
+	self.db.profile.collapsedGroups[groupId] = flag and true or nil
+	local switchedToGroup = false
+	if flag and self:ResolveCollapsedGroupForSidebarId(self.selectedView) == groupId then
+		self:SwitchViewOnly(groupId)
+		switchedToGroup = true
+		if self.inputBar and self.inputBar.UpdatePill then
+			self.inputBar:UpdatePill()
+		end
+	end
+	if flag and not switchedToGroup then
+		self:SyncCollapsedGroupUnread(groupId)
+	elseif not flag and groupId == "HOME" then
+		if self.unreadByChannel then
+			self.unreadByChannel["HOME"] = nil
+		end
+		if self.sidebar and self.sidebar.ClearUnread then
+			self.sidebar:ClearUnread("HOME")
+		end
+	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
+end
+
+function ns:ToggleGroupCollapsed(groupId)
+	self:SetGroupCollapsed(groupId, not self:IsGroupCollapsed(groupId))
+end
+
+function ns:GetSendTargetsForView(viewId)
+	if self.worldDrawerOpen then
+		return {}
+	end
+	local targetView = viewId or self.selectedView or "HOME"
+	local out = {}
+	local function appendSendTarget(ch)
+		if ch == "GUILD" then
+			table.insert(out, { chatType = "GUILD", label = "Guild" })
+		elseif ch == "PARTY" then
+			table.insert(out, { chatType = "PARTY", label = "Party" })
+		elseif ch == "RAID" then
+			table.insert(out, { chatType = "RAID", label = "Raid" })
+		elseif ch == "SAY" then
+			table.insert(out, { chatType = "SAY", label = "Say" })
+		elseif ch == "YELL" then
+			table.insert(out, { chatType = "YELL", label = "Yell" })
+		elseif type(ch) == "string" and string.sub(ch, 1, 7) == "CUSTOM:" then
+			local info = self:GetCustomChannelInfo(ch)
+			if info and type(info.index) == "number" and info.index > 0 then
+				table.insert(out, {
+					chatType = "CHANNEL",
+					target = info.index,
+					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+				})
+			end
+		end
+	end
+
+	if targetView == "HOME" then
+		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		for _, ch in ipairs(activeChannels) do
+			appendSendTarget(ch)
+		end
+	elseif type(targetView) == "string" and string.sub(targetView, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(targetView)
+		if grp then
+			for _, ch in ipairs(getGroupChannelIds(grp)) do
+				appendSendTarget(ch)
+			end
+		end
+	elseif targetView == "PARTY_RAID" then
+		table.insert(out, { chatType = "PARTY", label = "Party" })
+		table.insert(out, { chatType = "RAID", label = "Raid" })
+	elseif targetView == "SAY_YELL" then
+		table.insert(out, { chatType = "SAY", label = "Say" })
+		table.insert(out, { chatType = "YELL", label = "Yell" })
+		table.insert(out, { chatType = "EMOTE", label = "Emote" })
+	end
+	return out
+end
+
 function ns:GetSidebarChannels()
+	local collapsedHidden = self:GetCollapsedHiddenSidebarIds()
 	local list = {
 		{
 			id = "HOME",
@@ -2588,6 +2989,7 @@ function ns:GetSidebarChannels()
 			label = "Home",
 			icon = self:GetChannelIcon("HOME"),
 			hasCustomIcon = self:HasCustomChannelIcon("HOME"),
+			isCollapsed = self:IsGroupCollapsed("HOME"),
 		},
 	}
 	local builtins = {
@@ -2596,7 +2998,7 @@ function ns:GetSidebarChannels()
 		{ id = "SAY_YELL", kind = "STATIC", prefix = "#", label = "Say / Yell" },
 	}
 	for _, def in ipairs(builtins) do
-		if not self:IsChannelHidden(def.id) then
+		if not self:IsChannelHidden(def.id) and not collapsedHidden[def.id] then
 			def.icon = self:GetChannelIcon(def.id)
 			def.hasCustomIcon = self:HasCustomChannelIcon(def.id)
 			table.insert(list, def)
@@ -2611,11 +3013,12 @@ function ns:GetSidebarChannels()
 				label = grp.name or grp.id,
 				icon = self:GetChannelIcon(grp.id),
 				hasCustomIcon = self:HasCustomChannelIcon(grp.id),
+				isCollapsed = self:IsGroupCollapsed(grp.id),
 			})
 		end
 	end
 	for _, info in ipairs(self:GetAvailableCustomChannels()) do
-		if info and info.id and not self:IsChannelHidden(info.id) then
+		if info and info.id and not self:IsChannelHidden(info.id) and not collapsedHidden[info.id] then
 			table.insert(list, {
 				id = info.id,
 				kind = "CUSTOM",
@@ -2640,6 +3043,12 @@ function ns:BuildChannelContextMenuItems(channelDef)
 
 	if kind == "HOME" then
 		table.insert(items, { text = "Home Feed", isTitle = true })
+		table.insert(items, {
+			text = self:IsGroupCollapsed("HOME") and "Expand Grouping" or "Collapse Grouping",
+			onClick = function()
+				self:ToggleGroupCollapsed("HOME")
+			end,
+		})
 		local qsDefs = {
 			{ key = "G", label = "Include Guild" },
 			{ key = "P", label = "Include Party" },
@@ -2713,6 +3122,12 @@ function ns:BuildChannelContextMenuItems(channelDef)
 		end
 	elseif kind == "GROUP" then
 		table.insert(items, { text = def.label or "Channel Grouping", isTitle = true })
+		table.insert(items, {
+			text = self:IsGroupCollapsed(id) and "Expand Grouping" or "Collapse Grouping",
+			onClick = function()
+				self:ToggleGroupCollapsed(id)
+			end,
+		})
 		table.insert(items, {
 			text = "Edit Grouping...",
 			onClick = function()
@@ -2802,11 +3217,12 @@ function ns:SwitchViewOnly(viewId)
 		return
 	end
 	if self.worldDrawerOpen then
-		self:SetWorldDrawerOpen(false)
+		self:SetWorldDrawerOpen(false, true)
 	end
 	self.selectedView = viewId
 	if self.sidebar then
 		self.sidebar:SetSelected(self.selectedView)
+		self:ClearUnreadsForView(self.selectedView)
 	end
 	self:RenderActiveView()
 	if self.inputBar then
@@ -2825,18 +3241,25 @@ function ns:OnSlashTargetApplied(parsed)
 		end
 	elseif parsed.chatType == "CHANNEL" then
 		if parsed.isWorldChannel or parsed.channelId == "WORLD" then
-			if not self.worldDrawerOpen then
+			local collapsedWorld = self:ResolveCollapsedGroupForChannel("WORLD")
+			if collapsedWorld then
+				self:SwitchViewOnly(collapsedWorld)
+			elseif not self.worldDrawerOpen then
 				self:SetWorldDrawerOpen(true)
 			end
 		elseif type(parsed.channelId) == "string" and string.sub(parsed.channelId, 1, 7) == "CUSTOM:" then
-			self:SwitchViewOnly(parsed.channelId)
+			self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel(parsed.channelId) or parsed.channelId)
 		end
 	elseif parsed.chatType == "GUILD" or parsed.chatType == "OFFICER" then
-		self:SwitchViewOnly("GUILD")
-	elseif parsed.chatType == "PARTY" or parsed.chatType == "RAID" or parsed.chatType == "RAID_WARNING" or parsed.chatType == "INSTANCE_CHAT" then
-		self:SwitchViewOnly("PARTY_RAID")
-	elseif parsed.chatType == "SAY" or parsed.chatType == "YELL" then
-		self:SwitchViewOnly("SAY_YELL")
+		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("GUILD") or "GUILD")
+	elseif parsed.chatType == "PARTY" then
+		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("PARTY") or "PARTY_RAID")
+	elseif parsed.chatType == "RAID" or parsed.chatType == "RAID_WARNING" or parsed.chatType == "INSTANCE_CHAT" then
+		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("RAID") or "PARTY_RAID")
+	elseif parsed.chatType == "SAY" or parsed.chatType == "EMOTE" then
+		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("SAY") or "SAY_YELL")
+	elseif parsed.chatType == "YELL" then
+		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("YELL") or "SAY_YELL")
 	elseif parsed.chatType == "WHISPER" then
 		local targetName = (not ns.IsSecret(parsed.target) and type(parsed.target) == "string" and parsed.target ~= "") and parsed.target or nil
 		local chanId = parsed.channelId or (targetName and ("WHISPER:" .. targetName) or nil)
@@ -2879,14 +3302,151 @@ function ns:IsViewShowingRoute(selectedView, route)
 	return selectedView == route.channelId
 end
 
-function ns:IncrementGroupUnreads(route)
-	if not self.sidebar or not route or route.direction == "OUT" or route.isGuildSystemNotice then
+function ns:RecordSidebarUnread(sidebarId, channelId, allowSelected)
+	if not self.sidebar or not sidebarId then
 		return
 	end
+	if not allowSelected and self.sidebar.GetSelected and sidebarId == self.sidebar:GetSelected() then
+		return
+	end
+	self.sidebar:IncrementUnread(sidebarId, allowSelected)
+	if not ns.IsSecret(channelId) and type(channelId) == "string" and channelId ~= "" then
+		self.unreadByChannel = self.unreadByChannel or {}
+		self.unreadByChannel[sidebarId] = self.unreadByChannel[sidebarId] or {}
+		self.unreadByChannel[sidebarId][channelId] = (self.unreadByChannel[sidebarId][channelId] or 0) + 1
+	end
+end
+
+function ns:GetVisibleChannelsForView(viewId)
+	local visible = {}
+	local targetView = viewId or self.selectedView or "HOME"
+	if targetView == "HOME" then
+		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		for _, ch in ipairs(activeChannels) do
+			visible[ch] = true
+		end
+	elseif targetView == "GUILD" then
+		visible.GUILD = true
+	elseif targetView == "PARTY_RAID" then
+		visible.PARTY = true
+		visible.RAID = true
+	elseif targetView == "SAY_YELL" then
+		visible.SAY = true
+		visible.YELL = true
+	elseif type(targetView) == "string" and string.sub(targetView, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(targetView)
+		if grp and type(grp.channels) == "table" then
+			for ch, enabled in pairs(grp.channels) do
+				if enabled then
+					visible[ch] = true
+				end
+			end
+		end
+	elseif type(targetView) == "string" and targetView ~= "" then
+		visible[targetView] = true
+	end
+	return visible
+end
+
+function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
+	if not self.sidebar or type(visibleChannels) ~= "table" then
+		return
+	end
+	self.unreadByChannel = self.unreadByChannel or {}
+	if activeViewId then
+		self.unreadByChannel[activeViewId] = nil
+	end
+	local unreadCounts = self.sidebar.unreadCounts
+	if type(unreadCounts) ~= "table" then
+		return
+	end
+
+	local toUpdate = {}
+	if activeViewId and type(unreadCounts[activeViewId]) == "number" and unreadCounts[activeViewId] > 0 then
+		toUpdate[activeViewId] = 0
+	end
+	for sidebarId, count in pairs(unreadCounts) do
+		if type(count) == "number" and count > 0 and sidebarId ~= activeViewId then
+			local byChan = self.unreadByChannel[sidebarId]
+			if type(byChan) == "table" and next(byChan) ~= nil then
+				local removedAny = false
+				local remaining = 0
+				for ch, chCount in pairs(byChan) do
+					if visibleChannels[ch] then
+						byChan[ch] = nil
+						removedAny = true
+					elseif type(chCount) == "number" and chCount > 0 then
+						remaining = remaining + chCount
+					end
+				end
+				if removedAny then
+					if remaining <= 0 then
+						self.unreadByChannel[sidebarId] = nil
+						toUpdate[sidebarId] = 0
+					else
+						toUpdate[sidebarId] = remaining
+					end
+				end
+			else
+				local covered = false
+				if sidebarId == "GUILD" and visibleChannels.GUILD == true then
+					covered = true
+				elseif sidebarId == "PARTY_RAID" and visibleChannels.PARTY == true and visibleChannels.RAID == true then
+					covered = true
+				elseif sidebarId == "SAY_YELL" and visibleChannels.SAY == true and visibleChannels.YELL == true then
+					covered = true
+				elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 7) == "CUSTOM:" and visibleChannels[sidebarId] == true then
+					covered = true
+				elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 6) == "GROUP:" then
+					local grp = self:GetCustomGroup(sidebarId)
+					if grp and type(grp.channels) == "table" then
+						local hasAny = false
+						local allVisible = true
+						for ch, enabled in pairs(grp.channels) do
+							if enabled then
+								hasAny = true
+								if not visibleChannels[ch] then
+									allVisible = false
+									break
+								end
+							end
+						end
+						if hasAny and allVisible then
+							covered = true
+						end
+					end
+				end
+				if covered then
+					self.unreadByChannel[sidebarId] = nil
+					toUpdate[sidebarId] = 0
+				end
+			end
+		end
+	end
+
+	for sidebarId, newCount in pairs(toUpdate) do
+		if newCount <= 0 then
+			self.sidebar:ClearUnread(sidebarId)
+		else
+			self.sidebar:SetUnreadCount(sidebarId, newCount)
+		end
+	end
+end
+
+function ns:ClearUnreadsForView(viewId)
+	local targetView = viewId or self.selectedView or "HOME"
+	self:ClearUnreadsForChannels(self:GetVisibleChannelsForView(targetView), targetView)
+end
+
+function ns:IncrementGroupUnreads(route, isAlreadyVisible)
+	if isAlreadyVisible or not self.sidebar or not route or route.direction == "OUT" or route.isGuildSystemNotice then
+		return
+	end
+	local allowSelected = (self.worldDrawerOpen == true)
 	for _, grp in ipairs(self:GetCustomGroups()) do
 		if grp and grp.id and type(grp.channels) == "table" and grp.channels[route.channelId] == true then
 			if (self.selectedView ~= grp.id) or self.worldDrawerOpen then
-				self.sidebar:IncrementUnread(grp.id)
+				self:RecordSidebarUnread(grp.id, route.channelId, allowSelected)
 			end
 		end
 	end
@@ -3353,7 +3913,7 @@ function ns:HandleChatEvent(event, ...)
 		displayAuthor = playerName
 	end
 
-	if not hasSecret and route.kind ~= "UTILITY" and not route.isBNet and not route.isGuildSystemNotice then
+	if not hasSecret and route.kind ~= "UTILITY" and not route.isBNet and not route.isGuildSystemNotice and not route.isNpcEmote then
 		self:RecordRecentSpeaker(displayAuthor)
 	end
 
@@ -3435,7 +3995,7 @@ function ns:HandleChatEvent(event, ...)
 			elseif showInGroupView and self.messagePane then
 				self.messagePane:AddMessage(text, color.r, color.g, color.b)
 			end
-			self:IncrementGroupUnreads(route)
+			self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInGroupView)
 			return
 		end
 
@@ -3493,7 +4053,7 @@ function ns:HandleChatEvent(event, ...)
 				end
 			end
 		end
-		self:IncrementGroupUnreads(route)
+		self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInGroupView)
 		return
 	end
 
@@ -3507,9 +4067,13 @@ function ns:HandleChatEvent(event, ...)
 			self.messagePane:AddMessage(text, color.r, color.g, color.b)
 		end
 		if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and self.sidebar then
-			self.sidebar:IncrementUnread(route.sidebarId)
+			local allowSelected = (self.worldDrawerOpen == true)
+			self:RecordSidebarUnread(route.sidebarId, route.channelId, allowSelected)
+			if route.includeInHome and self:IsGroupCollapsed("HOME") and ((self.selectedView ~= "HOME") or self.worldDrawerOpen) then
+				self:RecordSidebarUnread("HOME", route.channelId, allowSelected)
+			end
 		end
-		self:IncrementGroupUnreads(route)
+		self:IncrementGroupUnreads(route, isVisibleInMain)
 		if route.kind == "DM" and route.direction == "IN" and self.toast then
 			local safeTitle
 			if route.isBNet then
@@ -3527,10 +4091,17 @@ function ns:HandleChatEvent(event, ...)
 		return
 	end
 
+	local entryAuthor = displayAuthor
+	local entryText = text
+	if route.isNpcEmote then
+		entryText = formatMonsterEmoteText(text, displayAuthor)
+		entryAuthor = nil
+	end
+
 	local entry = {
 		ts = now,
-		author = displayAuthor,
-		text = text,
+		author = entryAuthor,
+		text = entryText,
 		event = event,
 		color = color,
 		bnetID = (not ns.IsSecret(bnSenderID)) and bnSenderID or nil,
@@ -3549,9 +4120,13 @@ function ns:HandleChatEvent(event, ...)
 		self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 	end
 	if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and not route.isStatusReply and self.sidebar then
-		self.sidebar:IncrementUnread(route.sidebarId)
+		local allowSelected = (self.worldDrawerOpen == true)
+		self:RecordSidebarUnread(route.sidebarId, route.channelId, allowSelected)
+		if route.includeInHome and self:IsGroupCollapsed("HOME") and ((self.selectedView ~= "HOME") or self.worldDrawerOpen) then
+			self:RecordSidebarUnread("HOME", route.channelId, allowSelected)
+		end
 	end
-	self:IncrementGroupUnreads(route)
+	self:IncrementGroupUnreads(route, isVisibleInMain)
 
 	if route.isGuildSystemNotice and route.guildNoticePlayer and route.guildNoticeStatus then
 		local existingDmId = self:FindExistingDMChannelId(route.guildNoticePlayer, true)

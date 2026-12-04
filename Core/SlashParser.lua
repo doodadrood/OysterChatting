@@ -27,6 +27,10 @@ local SIMPLE_COMMANDS = {
 	say = { chatType = "SAY", channelId = "SAY", label = "Say" },
 	y = { chatType = "YELL", channelId = "YELL", label = "Yell" },
 	yell = { chatType = "YELL", channelId = "YELL", label = "Yell" },
+	e = { chatType = "EMOTE", channelId = "SAY", label = "Emote" },
+	em = { chatType = "EMOTE", channelId = "SAY", label = "Emote" },
+	emote = { chatType = "EMOTE", channelId = "SAY", label = "Emote" },
+	me = { chatType = "EMOTE", channelId = "SAY", label = "Emote" },
 	h = { chatType = "HOME", channelId = "HOME", label = "Home", isViewOnly = true },
 	home = { chatType = "HOME", channelId = "HOME", label = "Home", isViewOnly = true },
 }

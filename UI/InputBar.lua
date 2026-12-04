@@ -18,6 +18,7 @@ local TARGET_COLORS = {
 	INSTANCE_CHAT = { 1.0, 0.50, 0.0 },
 	SAY = { 1.0, 1.0, 1.0 },
 	YELL = { 1.0, 0.25, 0.25 },
+	EMOTE = { 1.0, 0.50, 0.25 },
 	WHISPER = { 1.0, 0.50, 1.0 },
 	BN_WHISPER = { 0.0, 0.80, 1.0 },
 	CHANNEL = { 1.0, 0.75, 0.75 },
@@ -71,6 +72,12 @@ local function resolveSlashCommand(text)
 			end
 		end
 	end
+	if hash_EmoteTokenList and type(hash_EmoteTokenList[cmdUpper]) == "string" and type(DoEmote) == "function" then
+		local emoteToken = hash_EmoteTokenList[cmdUpper]
+		return "SAFE", function(emoteArgs)
+			DoEmote(emoteToken, (emoteArgs ~= "" and emoteArgs) or nil)
+		end, cmdRaw, args
+	end
 	return "BLIZZARD_NATIVE", nil, cmdRaw, args
 end
 
@@ -95,6 +102,8 @@ function InputBar:Create(parent, addon)
 	self.autoCompleteIndex = 1
 	self.autoCompleteVisible = false
 	self.autoCompleteRows = {}
+	self.targetDropdownVisible = false
+	self.targetDropdownRows = {}
 
 	local defaultSocial = (IsInGuild and IsInGuild()) and "GUILD" or "SAY"
 	local defaultLabel = (defaultSocial == "GUILD") and "Guild" or "Say"
@@ -170,9 +179,39 @@ function InputBar:Create(parent, addon)
 	end
 	self.typingBadge = typingBadge
 
-	local pill = CreateFrame("Frame", nil, bar)
+	local pill = CreateFrame("Button", nil, bar)
 	pill:SetHeight(20)
 	pill:SetPoint("LEFT", bar, "LEFT", 6, 0)
+	if pill.EnableMouse then
+		pill:EnableMouse(true)
+	end
+	if pill.RegisterForClicks then
+		pill:RegisterForClicks("LeftButtonUp")
+	end
+	if pill.CreateTexture then
+		local pillHl = pill:CreateTexture(nil, "HIGHLIGHT")
+		if pillHl then
+			pillHl:SetAllPoints()
+			pillHl:SetColorTexture(0.78, 0.65, 0.32, 0.16)
+		end
+	end
+	pill:SetScript("OnClick", function()
+		self:ToggleTargetDropdown()
+	end)
+	pill:SetScript("OnEnter", function(btn)
+		local targets = addon and addon.GetSendTargetsForView and addon:GetSendTargetsForView(self.currentViewId)
+		if type(targets) == "table" and #targets >= 2 and GameTooltip and GameTooltip.SetOwner then
+			GameTooltip:SetOwner(btn, "ANCHOR_TOPLEFT")
+			GameTooltip:AddLine("Switch Chat Channel", 1, 0.84, 0.35)
+			GameTooltip:AddLine("Click to choose which channel to type into", 0.78, 0.86, 0.96, true)
+			GameTooltip:Show()
+		end
+	end)
+	pill:SetScript("OnLeave", function()
+		if GameTooltip and GameTooltip.Hide then
+			GameTooltip:Hide()
+		end
+	end)
 	self.pill = pill
 
 	local pillText = pill:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -289,6 +328,7 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnEnterPressed", function(box)
+		self:HideTargetDropdown()
 		if IsControlKeyDown and IsControlKeyDown() then
 			self:HideAutoComplete()
 			self.pendingCombatSlash = nil
@@ -417,6 +457,23 @@ function InputBar:Create(parent, addon)
 			pcall(sendChatCompat, text, t.chatType or "SAY", t.target)
 		end
 
+		if t.chatType == "EMOTE" then
+			if self.currentViewId == "SAY_YELL" then
+				self.target = { chatType = "SAY", target = nil, bnetID = nil, label = "Say" }
+			else
+				local social = self.lastSocialTarget
+				if social then
+					self.target = {
+						chatType = social.chatType,
+						target = nil,
+						bnetID = nil,
+						label = social.label,
+					}
+				end
+			end
+			self:UpdatePill()
+		end
+
 		box:AddHistoryLine(text)
 		box:SetText("")
 		box:ClearFocus()
@@ -424,6 +481,10 @@ function InputBar:Create(parent, addon)
 
 	editBox:SetScript("OnEscapePressed", function(box)
 		self.pendingCombatSlash = nil
+		if self.targetDropdownVisible then
+			self:HideTargetDropdown()
+			return
+		end
 		if self.autoCompleteVisible then
 			self:HideAutoComplete()
 			return
@@ -757,6 +818,15 @@ function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
 			label = label or chatType,
 		}
 	end
+	if type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+		self.lastGroupTargets = self.lastGroupTargets or {}
+		self.lastGroupTargets[self.currentViewId] = {
+			chatType = self.target.chatType,
+			target = self.target.target,
+			bnetID = self.target.bnetID,
+			label = self.target.label,
+		}
+	end
 	self:HideAutoComplete()
 	self:UpdatePill()
 	if focusNow ~= false then
@@ -807,6 +877,7 @@ function InputBar:ApplyParsedTarget(parsed)
 end
 
 function InputBar:SetTargetFromView(channelId, dmInfo)
+	self:HideTargetDropdown()
 	self.pendingCombatSlash = nil
 	self.currentViewId = channelId or "HOME"
 	if self.currentViewId == "HOME" then
@@ -898,7 +969,7 @@ function InputBar:UpdatePill()
 	local t = self.target
 	local inWorldDrawer = self.addon and self.addon.worldDrawerOpen == true
 	local basePrefix
-	if inWorldDrawer or t.chatType == "WHISPER" or t.chatType == "BN_WHISPER" or t.chatType == "CHANNEL" then
+	if inWorldDrawer or t.chatType == "WHISPER" or t.chatType == "BN_WHISPER" then
 		basePrefix = t.label or t.chatType or "Say"
 	elseif self.currentViewId == "HOME" then
 		basePrefix = "Home -> " .. (t.label or "Say")
@@ -1177,6 +1248,7 @@ function InputBar:RefreshAutoCompleteHighlight()
 end
 
 function InputBar:ShowAutoComplete(matches)
+	self:HideTargetDropdown()
 	if not self.autoCompleteFrame or type(matches) ~= "table" or #matches == 0 then
 		self:HideAutoComplete()
 		return
@@ -1231,6 +1303,192 @@ function InputBar:HideAutoComplete()
 	if self.autoCompleteFrame then
 		self.autoCompleteFrame:Hide()
 	end
+end
+
+function InputBar:EnsureTargetDropdown()
+	if self.targetDropdown then
+		return self.targetDropdown
+	end
+	local catcherParent = UIParent or self.bar
+	local catcher = CreateFrame("Button", nil, catcherParent)
+	catcher:SetAllPoints()
+	if catcher.SetFrameStrata then
+		catcher:SetFrameStrata("DIALOG")
+	end
+	if catcher.SetFrameLevel then
+		catcher:SetFrameLevel(90)
+	end
+	if catcher.EnableMouse then
+		catcher:EnableMouse(true)
+	end
+	if catcher.RegisterForClicks then
+		catcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	end
+	catcher:Hide()
+	catcher:SetScript("OnClick", function()
+		self:HideTargetDropdown()
+	end)
+	self.targetDropdownCatcher = catcher
+
+	local dd = CreateFrame("Frame", "OysterChatTargetDropdown", catcherParent, "BackdropTemplate")
+	dd:SetSize(180, 40)
+	dd:SetPoint("BOTTOMLEFT", self.bar, "TOPLEFT", 0, 4)
+	if dd.SetFrameStrata then
+		dd:SetFrameStrata("DIALOG")
+	end
+	if dd.SetFrameLevel then
+		dd:SetFrameLevel(100)
+	end
+	if dd.SetClampedToScreen then
+		dd:SetClampedToScreen(true)
+	end
+	if dd.EnableMouse then
+		dd:EnableMouse(true)
+	end
+	if ns.UI and ns.UI.ApplyClassicBackdrop then
+		ns.UI.ApplyClassicBackdrop(dd, 0.96, 0.95)
+	elseif dd.SetBackdrop then
+		dd:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 16,
+			edgeSize = 14,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		dd:SetBackdropColor(0.05, 0.05, 0.07, 0.96)
+		dd:SetBackdropBorderColor(0.78, 0.65, 0.32, 0.95)
+	end
+
+	if UISpecialFrames then
+		table.insert(UISpecialFrames, "OysterChatTargetDropdown")
+	end
+
+	dd:SetScript("OnHide", function()
+		self.targetDropdownVisible = false
+		if self.targetDropdownCatcher and self.targetDropdownCatcher.Hide then
+			self.targetDropdownCatcher:Hide()
+		end
+	end)
+
+	dd:Hide()
+	self.targetDropdown = dd
+	return dd
+end
+
+function InputBar:HideTargetDropdown()
+	self.targetDropdownVisible = false
+	if self.targetDropdown and self.targetDropdown.Hide then
+		self.targetDropdown:Hide()
+	end
+	if self.targetDropdownCatcher and self.targetDropdownCatcher.Hide then
+		self.targetDropdownCatcher:Hide()
+	end
+end
+
+function InputBar:ToggleTargetDropdown()
+	if self.targetDropdownVisible then
+		self:HideTargetDropdown()
+		return
+	end
+	local targets = self.addon and self.addon.GetSendTargetsForView and self.addon:GetSendTargetsForView(self.currentViewId)
+	if type(targets) ~= "table" or #targets < 2 then
+		if self.editBox and self.editBox.SetFocus then
+			self.editBox:SetFocus()
+		end
+		return
+	end
+
+	self:HideAutoComplete()
+	local dd = self:EnsureTargetDropdown()
+	for _, row in ipairs(self.targetDropdownRows) do
+		row:Hide()
+	end
+
+	local cur = self.target or {}
+	local maxWidth = 140
+	local rowHeight = 20
+	for i, opt in ipairs(targets) do
+		local row = self.targetDropdownRows[i]
+		if not row then
+			row = CreateFrame("Button", nil, dd)
+			row:SetHeight(rowHeight)
+			if row.RegisterForClicks then
+				row:RegisterForClicks("LeftButtonUp")
+			end
+
+			local bg = row:CreateTexture(nil, "BACKGROUND")
+			bg:SetAllPoints()
+			bg:SetColorTexture(0.78, 0.65, 0.32, 0)
+			row.bg = bg
+
+			local hl = row:CreateTexture(nil, "HIGHLIGHT")
+			hl:SetAllPoints()
+			hl:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+			row.hl = hl
+
+			local label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			label:SetPoint("LEFT", row, "LEFT", 6, 0)
+			label:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+			label:SetJustifyH("LEFT")
+			if label.SetWordWrap then
+				label:SetWordWrap(false)
+			end
+			row.label = label
+
+			row:SetScript("OnClick", function(b)
+				if b.targetOpt then
+					local chosen = b.targetOpt
+					self:HideTargetDropdown()
+					self:SetTarget(chosen.chatType, chosen.target, chosen.bnetID, chosen.label, true)
+				end
+			end)
+			self.targetDropdownRows[i] = row
+		end
+
+		row.targetOpt = opt
+		local isActive = (opt.chatType == cur.chatType) and (opt.chatType ~= "CHANNEL" or opt.target == cur.target)
+		local displayText = (isActive and "> " or "  ") .. (opt.label or opt.chatType)
+		row.label:SetText(displayText)
+
+		local r, g, b
+		if ChatTypeInfo then
+			local info = nil
+			if opt.chatType == "CHANNEL" and type(opt.target) == "number" then
+				info = ChatTypeInfo["CHANNEL" .. tostring(opt.target)]
+			elseif type(opt.chatType) == "string" then
+				info = ChatTypeInfo[opt.chatType]
+			end
+			if info and type(info.r) == "number" and type(info.g) == "number" and type(info.b) == "number" then
+				r, g, b = info.r, info.g, info.b
+			end
+		end
+		if not r then
+			local c = TARGET_COLORS[opt.chatType] or TARGET_COLORS.SAY
+			r, g, b = c[1], c[2], c[3]
+		end
+		row.label:SetTextColor(r, g, b)
+		row.bg:SetColorTexture(0.78, 0.65, 0.32, isActive and 0.22 or 0)
+
+		local sw = (row.label.GetStringWidth and row.label:GetStringWidth()) or (#displayText * 6)
+		if sw + 24 > maxWidth then
+			maxWidth = math.min(280, sw + 24)
+		end
+
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", dd, "TOPLEFT", 6, -(6 + (i - 1) * rowHeight))
+		row:SetPoint("TOPRIGHT", dd, "TOPRIGHT", -6, -(6 + (i - 1) * rowHeight))
+		row:Show()
+	end
+
+	dd:SetSize(maxWidth, 12 + #targets * rowHeight)
+	dd:ClearAllPoints()
+	dd:SetPoint("BOTTOMLEFT", self.bar, "TOPLEFT", 0, 4)
+	if self.targetDropdownCatcher and self.targetDropdownCatcher.Show then
+		self.targetDropdownCatcher:Show()
+	end
+	dd:Show()
+	self.targetDropdownVisible = true
 end
 
 function InputBar:CommitAutoCompleteCandidate(candidate)
