@@ -17,6 +17,8 @@ local CHAT_EVENTS = {
 	"CHAT_MSG_WHISPER_INFORM",
 	"CHAT_MSG_BN_WHISPER",
 	"CHAT_MSG_BN_WHISPER_INFORM",
+	"CHAT_MSG_AFK",
+	"CHAT_MSG_DND",
 	"CHAT_MSG_CHANNEL",
 	"CHAT_MSG_LOOT",
 	"CHAT_MSG_COMBAT_XP_GAIN",
@@ -42,6 +44,8 @@ local FALLBACK_COLORS = {
 	CHAT_MSG_WHISPER_INFORM = { r = 1.00, g = 0.50, b = 1.00 },
 	CHAT_MSG_BN_WHISPER = { r = 0.00, g = 0.80, b = 1.00 },
 	CHAT_MSG_BN_WHISPER_INFORM = { r = 0.00, g = 0.80, b = 1.00 },
+	CHAT_MSG_AFK = { r = 0.90, g = 0.72, b = 0.40 },
+	CHAT_MSG_DND = { r = 0.90, g = 0.72, b = 0.40 },
 	CHAT_MSG_CHANNEL = { r = 1.00, g = 0.75, b = 0.75 },
 	CHAT_MSG_LOOT = { r = 0.00, g = 0.67, b = 0.00 },
 	CHAT_MSG_COMBAT_XP_GAIN = { r = 0.44, g = 0.44, b = 1.00 },
@@ -67,6 +71,8 @@ local EVENT_TAGS = {
 	CHAT_MSG_WHISPER_INFORM = "[To]",
 	CHAT_MSG_BN_WHISPER = "[BN]",
 	CHAT_MSG_BN_WHISPER_INFORM = "[To BN]",
+	CHAT_MSG_AFK = "[AFK]",
+	CHAT_MSG_DND = "[DND]",
 }
 
 local EVENT_SEND_TARGET = {
@@ -785,7 +791,11 @@ function ns:GetPaneTitle(channelId)
 	elseif self.sidebar then
 		local dm = self.sidebar:GetDMInfo(channelId)
 		if dm then
-			return "@ " .. (dm.displayName or channelId) .. (dm.isBNet and " (BN)" or "")
+			local isOffline = self.IsDMOffline and self:IsDMOffline(channelId) == true
+			if dm.isBNet then
+				return "@ " .. (dm.displayName or channelId) .. (isOffline and " (BN - Offline)" or " (BN)")
+			end
+			return "@ " .. (dm.displayName or channelId) .. (isOffline and " (Offline)" or "")
 		end
 	end
 	return tostring(channelId or "# Home")
@@ -1680,7 +1690,7 @@ function ns:GetWhisperCandidates()
 		if okNum and not ns.IsSecret(totalMembers) and type(totalMembers) == "number" and totalMembers > 0 then
 			local cap = math.min(totalMembers, 500)
 			for i = 1, cap do
-				local okRow, fullName, _, _, _, _, _, _, isOnline, _, classFile = pcall(GetGuildRosterInfo, i)
+				local okRow, fullName, _, _, _, _, _, _, _, isOnline, _, classFile = pcall(GetGuildRosterInfo, i)
 				if okRow and not ns.IsSecret(fullName) then
 					local clean = stripPlayerRealm(fullName, realm)
 					if clean and not isSelf(clean) then
@@ -1773,7 +1783,9 @@ end
 
 function ns:RefreshGuildRosterCache()
 	local set = {}
+	local onlineMap = {}
 	self.guildMemberSet = set
+	self.guildMemberOnline = onlineMap
 	if IsInGuild and not IsInGuild() then
 		return set
 	end
@@ -1787,15 +1799,208 @@ function ns:RefreshGuildRosterCache()
 	end
 	local cap = math.min(totalMembers, 1000)
 	for i = 1, cap do
-		local okRow, fullName = pcall(GetGuildRosterInfo, i)
+		local okRow, fullName, _, _, _, _, _, _, _, isOnline = pcall(GetGuildRosterInfo, i)
 		if okRow and not ns.IsSecret(fullName) then
 			local clean = stripPlayerRealm(fullName, realm)
 			if clean and clean ~= "" then
-				set[string.lower(clean)] = true
+				local lower = string.lower(clean)
+				set[lower] = true
+				onlineMap[lower] = (not ns.IsSecret(isOnline) and isOnline == true)
 			end
 		end
 	end
+	if self.sidebar then
+		self:RefreshDMOnlineStatuses()
+	end
 	return set
+end
+
+function ns:SetDMOfflineOverride(channelId, isOfflineOrNil)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return
+	end
+	self.dmOfflineOverrides = self.dmOfflineOverrides or {}
+	if isOfflineOrNil == true then
+		self.dmOfflineOverrides[channelId] = true
+	else
+		self.dmOfflineOverrides[channelId] = nil
+	end
+end
+
+function ns:FindExistingDMChannelId(targetName, existingOnly)
+	local realm = self.router and self.router.playerRealm or ""
+	local clean = stripPlayerRealm(targetName, realm) or targetName
+	if ns.IsSecret(clean) or type(clean) ~= "string" or clean == "" then
+		return nil
+	end
+	local lower = string.lower(clean)
+	if self.sidebar and self.sidebar.activeDMs then
+		local exactKey = "WHISPER:" .. clean
+		if self.sidebar.activeDMs[exactKey] then
+			return exactKey
+		end
+		for cid, dm in pairs(self.sidebar.activeDMs) do
+			if type(cid) == "string" and string.sub(cid, 1, 8) == "WHISPER:" then
+				local raw = string.sub(cid, 9)
+				if string.lower(raw) == lower then
+					return cid
+				end
+				if dm and not ns.IsSecret(dm.displayName) and type(dm.displayName) == "string" and string.lower(dm.displayName) == lower then
+					return cid
+				end
+			end
+		end
+	end
+	if existingOnly then
+		return nil
+	end
+	return "WHISPER:" .. clean
+end
+
+function ns:IsPlayerKnownOffline(targetName, isBNet, bnetID)
+	if isBNet then
+		if not ns.IsSecret(bnetID) and bnetID ~= nil then
+			if C_BattleNet and C_BattleNet.GetAccountInfoByID then
+				local ok, info = pcall(C_BattleNet.GetAccountInfoByID, bnetID)
+				if ok and type(info) == "table" and not ns.IsSecret(info) then
+					local gInfo = info.gameAccountInfo
+					if type(gInfo) == "table" and not ns.IsSecret(gInfo) and not ns.IsSecret(gInfo.isOnline) and type(gInfo.isOnline) == "boolean" then
+						return gInfo.isOnline == false
+					end
+				end
+			end
+			if BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendAccountInfo then
+				local okNum, numBN = pcall(BNGetNumFriends)
+				if okNum and not ns.IsSecret(numBN) and type(numBN) == "number" and numBN > 0 then
+					for i = 1, numBN do
+						local okInfo, info = pcall(C_BattleNet.GetFriendAccountInfo, i)
+						if okInfo and type(info) == "table" and not ns.IsSecret(info) and not ns.IsSecret(info.bnetAccountID) and info.bnetAccountID == bnetID then
+							local gInfo = info.gameAccountInfo
+							if type(gInfo) == "table" and not ns.IsSecret(gInfo) and not ns.IsSecret(gInfo.isOnline) and type(gInfo.isOnline) == "boolean" then
+								return gInfo.isOnline == false
+							end
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	if ns.IsSecret(targetName) or type(targetName) ~= "string" or targetName == "" then
+		return false
+	end
+	local realm = self.router and self.router.playerRealm or ""
+	local clean = stripPlayerRealm(targetName, realm) or targetName
+	local lower = string.lower(clean)
+
+	if self.guildMemberSet and self.guildMemberSet[lower] then
+		return (self.guildMemberOnline and self.guildMemberOnline[lower]) == false
+	end
+
+	if C_FriendList and C_FriendList.GetFriendInfo then
+		local ok, info = pcall(C_FriendList.GetFriendInfo, clean)
+		if ok and type(info) == "table" and not ns.IsSecret(info) and not ns.IsSecret(info.connected) and info.connected ~= nil then
+			return info.connected == false
+		end
+	end
+
+	if self.dmOfflineOverrides then
+		if self.dmOfflineOverrides["WHISPER:" .. clean] == true or self.dmOfflineOverrides["WHISPER:" .. targetName] == true then
+			return true
+		end
+		for cid, flagged in pairs(self.dmOfflineOverrides) do
+			if flagged and type(cid) == "string" and string.sub(cid, 1, 8) == "WHISPER:" and string.lower(string.sub(cid, 9)) == lower then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function ns:IsDMOffline(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	if self.dmOfflineOverrides and self.dmOfflineOverrides[channelId] == true then
+		return true
+	end
+	local dm = self.sidebar and self.sidebar:GetDMInfo(channelId) or nil
+	if dm then
+		return self:IsPlayerKnownOffline(dm.displayName or channelId, dm.isBNet, dm.bnetID)
+	end
+	if string.sub(channelId, 1, 8) == "WHISPER:" then
+		return self:IsPlayerKnownOffline(string.sub(channelId, 9), false, nil)
+	elseif string.sub(channelId, 1, 3) == "BN:" then
+		local rawId = string.sub(channelId, 4)
+		return self:IsPlayerKnownOffline(nil, true, tonumber(rawId) or rawId)
+	end
+	return false
+end
+
+function ns:RefreshDMOnlineStatuses()
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
+	if self.messagePane and not self.worldDrawerOpen and type(self.selectedView) == "string" then
+		if string.sub(self.selectedView, 1, 8) == "WHISPER:" or string.sub(self.selectedView, 1, 3) == "BN:" then
+			self.messagePane:SetHeader(self:GetPaneTitle(self.selectedView))
+		end
+	end
+	if self.inputBar and self.inputBar.UpdatePill then
+		self.inputBar:UpdatePill()
+	end
+end
+
+function ns:RecordWhisperAttempt(chatType, target, bnetID)
+	if ns.IsSecret(chatType) or ns.IsSecret(target) or ns.IsSecret(bnetID) then
+		return
+	end
+	local chanId = nil
+	if chatType == "BN_WHISPER" and bnetID ~= nil then
+		chanId = "BN:" .. tostring(bnetID)
+	elseif chatType == "WHISPER" and type(target) == "string" and target ~= "" then
+		chanId = self:FindExistingDMChannelId(target, false) or ("WHISPER:" .. target)
+	end
+	self.lastWhisperAttempt = {
+		chatType = chatType,
+		target = target,
+		bnetID = bnetID,
+		channelId = chanId,
+		ts = time and time() or 0,
+	}
+end
+
+function ns:AppendDMSystemMessage(channelId, text, color, now, ensureInSidebar, displayName)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return
+	end
+	if ns.IsSecret(text) or type(text) ~= "string" or text == "" then
+		return
+	end
+	local ts = now or (time and time() or 0)
+	local c = color or { r = 1.0, g = 0.45, b = 0.35 }
+	if ensureInSidebar and self.sidebar and not self.sidebar:GetDMInfo(channelId) then
+		local name = (not ns.IsSecret(displayName) and type(displayName) == "string" and displayName ~= "")
+			and displayName
+			or string.sub(channelId, 9)
+		self.sidebar:EnsureDM(channelId, name, false, nil, ts)
+	end
+	local entry = {
+		ts = ts,
+		author = nil,
+		text = text,
+		event = "CHAT_MSG_SYSTEM",
+		color = c,
+	}
+	if self.history then
+		self.history:Add(channelId, entry)
+	end
+	local formatted = ns.FormatEntry(entry)
+	if formatted and self.messagePane and not self.worldDrawerOpen and self.selectedView == channelId then
+		self.messagePane:AddMessage(formatted, c.r, c.g, c.b)
+	end
 end
 
 function ns:IsGuildMemberName(name)
@@ -3021,6 +3226,7 @@ function ns:HandleChatEvent(event, ...)
 	local hasSecret = ns.IsSecret(text) or ns.IsSecret(playerName)
 
 	local displayAuthor = route.author
+	local dmWasOffline = false
 	if route.kind == "DM" then
 		if route.isBNet then
 			displayAuthor = self:ResolveBNetName(bnSenderID, not ns.IsSecret(playerName) and playerName or nil)
@@ -3028,11 +3234,29 @@ function ns:HandleChatEvent(event, ...)
 			displayAuthor = playerName
 		end
 
+		if not route.isStatusReply then
+			dmWasOffline = (self.dmOfflineOverrides and self.dmOfflineOverrides[route.channelId] == true)
+			self:SetDMOfflineOverride(route.channelId, nil)
+			if not route.isBNet and type(displayAuthor) == "string" and displayAuthor ~= "" and self.guildMemberOnline then
+				local lowerAuthor = string.lower(displayAuthor)
+				if self.guildMemberSet and self.guildMemberSet[lowerAuthor] then
+					if self.guildMemberOnline[lowerAuthor] == false then
+						dmWasOffline = true
+					end
+					self.guildMemberOnline[lowerAuthor] = true
+				end
+			end
+		end
+
 		if self.sidebar then
 			self.sidebar:EnsureDM(route.channelId, displayAuthor, route.isBNet, bnSenderID, now)
 		end
 
-		if route.direction == "IN" and not route.isSecretAuthor then
+		if dmWasOffline then
+			self:RefreshDMOnlineStatuses()
+		end
+
+		if route.direction == "IN" and not route.isSecretAuthor and not route.isStatusReply then
 			if route.isBNet and not ns.IsSecret(bnSenderID) then
 				self.lastReply = {
 					chatType = "BN_WHISPER",
@@ -3076,6 +3300,46 @@ function ns:HandleChatEvent(event, ...)
 		local formatted = ns.FormatEntry(entry)
 		if formatted and ns.UI.UtilityFrame then
 			ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
+		end
+
+		if event == "CHAT_MSG_SYSTEM" and type(text) == "string" then
+			local realm = self.router and self.router.playerRealm or ""
+			local errTarget, errKind = nil, nil
+			if ns.Router and ns.Router.ExtractWhisperError then
+				errTarget, errKind = ns.Router.ExtractWhisperError(text, realm, ns.IsSecret)
+			end
+			if errTarget then
+				local dmChanId = self:FindExistingDMChannelId(errTarget, false)
+				if errKind == "OFFLINE" and dmChanId then
+					self:SetDMOfflineOverride(dmChanId, true)
+				end
+				if dmChanId then
+					self:AppendDMSystemMessage(dmChanId, text, { r = 1.0, g = 0.45, b = 0.35 }, now, true, errTarget)
+					self:RefreshDMOnlineStatuses()
+				end
+			else
+				local lowerText = string.lower(text)
+				local wrongFaction = (_G and not ns.IsSecret(_G.CHAT_WRONG_FACTION) and type(_G.CHAT_WRONG_FACTION) == "string" and text == _G.CHAT_WRONG_FACTION)
+				if self.lastWhisperAttempt and self.lastWhisperAttempt.channelId
+					and (now - (self.lastWhisperAttempt.ts or 0)) <= 2
+					and (wrongFaction or string.find(lowerText, "cannot whisper", 1, true) or string.find(lowerText, "currently ignoring", 1, true))
+				then
+					self:AppendDMSystemMessage(self.lastWhisperAttempt.channelId, text, { r = 1.0, g = 0.45, b = 0.35 }, now, false)
+				elseif ns.Router and ns.Router.ExtractOnlineOfflinePlayer then
+					local noticePlayer, noticeStatus = ns.Router.ExtractOnlineOfflinePlayer(text, nil, nil, realm, ns.IsSecret)
+					if noticePlayer and noticeStatus then
+						local existingDmId = self:FindExistingDMChannelId(noticePlayer, true)
+						if existingDmId then
+							self:SetDMOfflineOverride(existingDmId, noticeStatus == "OFFLINE" and true or nil)
+							local msgColor = (noticeStatus == "OFFLINE")
+								and { r = 0.72, g = 0.72, b = 0.76 }
+								or { r = 0.55, g = 0.94, b = 0.55 }
+							self:AppendDMSystemMessage(existingDmId, text, msgColor, now, false)
+							self:RefreshDMOnlineStatuses()
+						end
+					end
+				end
+			end
 		end
 		return
 	end
@@ -3201,13 +3465,28 @@ function ns:HandleChatEvent(event, ...)
 	if formatted and self.messagePane and matchesView then
 		self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 	end
-	if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and self.sidebar then
+	if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and not route.isStatusReply and self.sidebar then
 		self.sidebar:IncrementUnread(route.sidebarId)
 	end
 	self:IncrementGroupUnreads(route)
 
+	if route.isGuildSystemNotice and route.guildNoticePlayer and route.guildNoticeStatus then
+		local existingDmId = self:FindExistingDMChannelId(route.guildNoticePlayer, true)
+		if existingDmId then
+			self:SetDMOfflineOverride(existingDmId, route.guildNoticeStatus == "OFFLINE" and true or nil)
+			if self.guildMemberOnline then
+				self.guildMemberOnline[string.lower(route.guildNoticePlayer)] = (route.guildNoticeStatus ~= "OFFLINE")
+			end
+			local msgColor = (route.guildNoticeStatus == "OFFLINE")
+				and { r = 0.72, g = 0.72, b = 0.76 }
+				or { r = 0.55, g = 0.94, b = 0.55 }
+			self:AppendDMSystemMessage(existingDmId, text, msgColor, now, false)
+			self:RefreshDMOnlineStatuses()
+		end
+	end
+
 	-- Floating Toasts for incoming DMs and Guild/Party/Raid mentions
-	if route.kind == "DM" and route.direction == "IN" and self.toast then
+	if route.kind == "DM" and route.direction == "IN" and not route.isStatusReply and self.toast then
 		local toastTitle = route.isBNet
 			and ("Battle.net - " .. (displayAuthor or "Friend"))
 			or ("Whisper from " .. (displayAuthor or "Player"))
@@ -3247,6 +3526,10 @@ eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("UPDATE_CHAT_WINDOWS")
 eventFrame:RegisterEvent("UPDATE_FLOATING_CHAT_WINDOWS")
 eventFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
+eventFrame:RegisterEvent("FRIENDLIST_UPDATE")
+eventFrame:RegisterEvent("BN_FRIEND_INFO_CHANGED")
+eventFrame:RegisterEvent("BN_FRIEND_ACCOUNT_ONLINE")
+eventFrame:RegisterEvent("BN_FRIEND_ACCOUNT_OFFLINE")
 eventFrame:RegisterEvent("CHANNEL_UI_UPDATE")
 eventFrame:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE")
 eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -3295,6 +3578,8 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 	elseif event == "GUILD_ROSTER_UPDATE" then
 		ns:RefreshGuildRosterCache()
+	elseif event == "FRIENDLIST_UPDATE" or event == "BN_FRIEND_INFO_CHANGED" or event == "BN_FRIEND_ACCOUNT_ONLINE" or event == "BN_FRIEND_ACCOUNT_OFFLINE" then
+		ns:RefreshDMOnlineStatuses()
 	elseif event == "CHANNEL_UI_UPDATE" or event == "CHAT_MSG_CHANNEL_NOTICE" then
 		ns:RefreshJoinedChannels()
 	elseif event == "UPDATE_CHAT_WINDOWS" or event == "UPDATE_FLOATING_CHAT_WINDOWS" then

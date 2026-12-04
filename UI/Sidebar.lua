@@ -529,6 +529,9 @@ function Sidebar:AcquireDMRow(index)
 					name = name .. " (Battle.net)"
 				end
 				GameTooltip:AddLine(name, 1, 0.84, 0.35)
+				if self.addon and self.addon.IsDMOffline and self.addon:IsDMOffline(btn.channelId) then
+					GameTooltip:AddLine("Status: Offline", 0.88, 0.46, 0.42)
+				end
 				local unread = self.unreadCounts[btn.channelId] or 0
 				if unread > 0 then
 					GameTooltip:AddLine("Unread: " .. tostring(unread), 1.0, 0.55, 1.0)
@@ -970,6 +973,7 @@ function Sidebar:Refresh()
 
 			local selected = (self.selectedId == channelId)
 			local unread = self.unreadCounts[channelId] or 0
+			local isOffline = self.addon and self.addon.IsDMOffline and self.addon:IsDMOffline(channelId) == true
 
 			if compact then
 				row.label:ClearAllPoints()
@@ -989,6 +993,9 @@ function Sidebar:Refresh()
 				elseif unread > 0 then
 					row.bg:SetColorTexture(0.45, 0.22, 0.45, 0.24)
 					row.label:SetTextColor(1, 0.95, 1)
+				elseif isOffline then
+					row.bg:SetColorTexture(0, 0, 0, 0)
+					row.label:SetTextColor(0.54, 0.54, 0.58)
 				elseif dm.isBNet then
 					row.bg:SetColorTexture(0, 0, 0, 0)
 					row.label:SetTextColor(0.55, 0.85, 1.0)
@@ -1015,8 +1022,13 @@ function Sidebar:Refresh()
 				if dm.isBNet then
 					nameText = nameText .. " (BN)"
 				end
+				if isOffline then
+					nameText = nameText .. " (Off)"
+				end
 				local pinPrefix = (self.addon and self.addon.IsDMPinned and self.addon:IsDMPinned(channelId)) and "|cffd4af37*|r " or ""
-				local dotIcon = "|TInterface\\FriendsFrame\\StatusIcon-Online:11:11|t "
+				local dotIcon = isOffline
+					and "|TInterface\\FriendsFrame\\StatusIcon-Offline:11:11|t "
+					or "|TInterface\\FriendsFrame\\StatusIcon-Online:11:11|t "
 				row.label:SetText(dotIcon .. pinPrefix .. nameText)
 
 				if selected then
@@ -1025,6 +1037,9 @@ function Sidebar:Refresh()
 				elseif unread > 0 then
 					row.bg:SetColorTexture(0.45, 0.22, 0.45, 0.20)
 					row.label:SetTextColor(1, 0.95, 1)
+				elseif isOffline then
+					row.bg:SetColorTexture(0, 0, 0, 0)
+					row.label:SetTextColor(0.54, 0.54, 0.58)
 				else
 					row.bg:SetColorTexture(0, 0, 0, 0)
 					row.label:SetTextColor(0.84, 0.84, 0.88)

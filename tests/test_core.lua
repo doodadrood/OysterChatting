@@ -4573,6 +4573,275 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 	end
 end)
 
+runTest("Router + Init + Sidebar + InputBar: routes whisper errors & AFK/DND into DMs and tracks live Online/Offline status", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedGetNumGuildMembers = _G.GetNumGuildMembers
+	local savedGetGuildRosterInfo = _G.GetGuildRosterInfo
+	local savedBattleNet = _G.C_BattleNet
+	local savedFriendList = _G.C_FriendList
+	local savedSendChat = _G.SendChatMessage
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local guildRows = {
+		{ name = "GuildPal-Stormrage", online = false },
+	}
+	local bnetOnline = false
+	local secretStr = "__SECRET_ERR__"
+	local sentChats = {}
+
+	local function makeStatusWidget(wType, name)
+		local scripts = {}
+		local w = { wType = wType, name = name, text = "", focused = false, shown = true, messages = {}, header = "" }
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint() end
+		function w:ClearAllPoints() end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetResizeBounds() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetJustifyH() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterEvent() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks() end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:Clear() end
+		function w:AddMessage(msg) table.insert(self.messages, msg) end
+		function w:AddHistoryLine() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:SetCursorPosition() end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true }
+			function fs:SetPoint() end
+			function fs:ClearAllPoints() end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretStr end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 2000 end
+	_G.OysterChatDB = nil
+	_G.GetNumGuildMembers = function() return #guildRows end
+	_G.GetGuildRosterInfo = function(i)
+		local row = guildRows[i]
+		if row then
+			-- Real WoW 11-value signature: name, rank, rankIndex, level, class, zone, note, officernote (#8), online (#9), status (#10), classFileName (#11)
+			return row.name, "Member", 1, 60, "Mage", "Stormwind", "", "", row.online, 0, "MAGE"
+		end
+	end
+	_G.C_BattleNet = {
+		GetAccountInfoByID = function(id)
+			if id == 77 then
+				return { accountName = "Jaina", gameAccountInfo = { isOnline = bnetOnline } }
+			end
+			return nil
+		end,
+	}
+	_G.C_FriendList = {
+		GetFriendInfo = function() return nil end,
+	}
+	_G.SendChatMessage = function(msg, chatType, _, target)
+		table.insert(sentChats, { msg = msg, chatType = chatType, target = target })
+	end
+	_G.CreateFrame = makeStatusWidget
+
+	local ok, err = pcall(function()
+		-- 1. Router.ExtractWhisperError unit assertions & secret guard
+		local n1, k1 = Router.ExtractWhisperError("No player named 'So Co' is currently playing.", "Stormrage", function(v) return v == secretStr end)
+		assertEqual(n1, "So Co")
+		assertEqual(k1, "OFFLINE")
+
+		local n2, k2 = Router.ExtractWhisperError("So Co is ignoring you.", "Stormrage", function(v) return v == secretStr end)
+		assertEqual(n2, "So Co")
+		assertEqual(k2, "IGNORED")
+
+		local n3, k3 = Router.ExtractWhisperError("More than one player matches 'So'.", "Stormrage", function(v) return v == secretStr end)
+		assertEqual(n3, "So")
+		assertEqual(k3, "AMBIGUOUS")
+
+		local nSec, kSec = Router.ExtractWhisperError(secretStr, "Stormrage", function(v) return v == secretStr end)
+		assertNil(nSec)
+		assertNil(kSec)
+
+		-- 2. End-to-end Whisper error routing + DM Offline status across MessagePane, Sidebar, InputBar
+		local testNs = { UI = {}, History = History, Router = Router, SlashParser = SlashParser, KeywordMatcher = KeywordMatcher, AutoComplete = AutoComplete }
+		loadfile("UI/MainFrame.lua")("OysterChat", testNs)
+		loadfile("UI/Sidebar.lua")("OysterChat", testNs)
+		loadfile("UI/MessagePane.lua")("OysterChat", testNs)
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		loadfile("Init.lua")("OysterChat", testNs)
+
+		testNs:InitializeDB()
+		testNs.router.playerRealm = "Stormrage"
+		testNs.mainFrame = testNs.UI.MainFrame:Create(testNs)
+		testNs.sidebar = testNs.UI.Sidebar:Create(testNs.mainFrame.sidebarContainer, testNs)
+		testNs.messagePane = testNs.UI.MessagePane:Create(testNs.mainFrame.paneContainer, testNs)
+		testNs.inputBar = testNs.UI.InputBar:Create(testNs.mainFrame.inputContainer, testNs)
+		testNs:RefreshGuildRosterCache()
+
+		testNs.sidebar:EnsureDM("WHISPER:So Co", "So Co", false, nil, 1990)
+		testNs:SelectChannel("WHISPER:So Co")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[So Co] >")
+
+		-- Send whisper and receive system error
+		testNs.inputBar.editBox:SetText("hell ye")
+		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
+		assertEqual(#sentChats, 1)
+
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "No player named 'So Co' is currently playing.")
+		local soHistory = testNs.history:Get("WHISPER:So Co")
+		assertEqual(#soHistory, 1, "system error saved into WHISPER:So Co DM history")
+		assertEqual(soHistory[1].text, "No player named 'So Co' is currently playing.")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 1, "system error displayed directly in active DM pane")
+		assertTrue(testNs:IsDMOffline("WHISPER:So Co"), "So Co flagged offline")
+		assertEqual(testNs:GetPaneTitle("WHISPER:So Co"), "@ So Co (Offline)")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[So Co (Offline)] >")
+
+		-- Check Sidebar DM row shows StatusIcon-Offline & (Off)
+		local soRowLabel = nil
+		for _, row in ipairs(testNs.sidebar.dmRows) do
+			if row:IsShown() and row.channelId == "WHISPER:So Co" then
+				soRowLabel = row.label:GetText()
+			end
+		end
+		assertNotNil(soRowLabel)
+		assertTrue(string.find(soRowLabel, "StatusIcon-Offline", 1, true) ~= nil, "sidebar DM shows offline icon")
+		assertTrue(string.find(soRowLabel, "(Off)", 1, true) ~= nil, "sidebar DM appends (Off)")
+
+		-- AFK reply routes into WHISPER:So Co without setting lastReply
+		testNs.lastReply = nil
+		testNs:HandleChatEvent("CHAT_MSG_AFK", "Grabbing coffee", "So Co")
+		assertEqual(#testNs.history:Get("WHISPER:So Co"), 2, "CHAT_MSG_AFK saved into DM")
+		assertNil(testNs.lastReply, "CHAT_MSG_AFK does not overwrite lastReply")
+
+		-- Coming back online via system notice or whisper clears Offline status
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "[So Co] has come online.")
+		assertFalse(testNs:IsDMOffline("WHISPER:So Co"), "online system notice restores online status")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[So Co] >")
+
+		-- 3. Proactive Offline checks for Guild Roster & Battle.net DMs
+		testNs.sidebar:EnsureDM("WHISPER:GuildPal", "GuildPal", false, nil, 2001)
+		testNs.sidebar:EnsureDM("BN:77", "Jaina", true, 77, 2002)
+		assertTrue(testNs:IsDMOffline("WHISPER:GuildPal"), "offline guildie proactively flagged offline")
+		assertTrue(testNs:IsDMOffline("BN:77"), "offline BNet friend proactively flagged offline")
+		assertEqual(testNs:GetPaneTitle("BN:77"), "@ Jaina (BN - Offline)")
+
+		testNs:SelectChannel("BN:77")
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Jaina (BN) (Offline)] >")
+
+		-- Guildie comes online & BNet friend comes online -> Refresh flips them back online
+		guildRows[1].online = true
+		bnetOnline = true
+		testNs:RefreshGuildRosterCache()
+		assertFalse(testNs:IsDMOffline("WHISPER:GuildPal"))
+		assertFalse(testNs:IsDMOffline("BN:77"))
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Jaina (BN)] >")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.GetNumGuildMembers = savedGetNumGuildMembers
+	_G.GetGuildRosterInfo = savedGetGuildRosterInfo
+	_G.C_BattleNet = savedBattleNet
+	_G.C_FriendList = savedFriendList
+	_G.SendChatMessage = savedSendChat
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------

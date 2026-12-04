@@ -402,10 +402,16 @@ function InputBar:Create(parent, addon)
 		self.pendingCombatSlash = nil
 		local t = self.target
 		if t.chatType == "BN_WHISPER" and t.bnetID then
+			if addon and addon.RecordWhisperAttempt then
+				addon:RecordWhisperAttempt("BN_WHISPER", t.target, t.bnetID)
+			end
 			if BNSendWhisper then
 				pcall(BNSendWhisper, t.bnetID, text)
 			end
 		elseif t.chatType == "WHISPER" and t.target then
+			if addon and addon.RecordWhisperAttempt then
+				addon:RecordWhisperAttempt("WHISPER", t.target, nil)
+			end
 			pcall(sendChatCompat, text, "WHISPER", t.target)
 		else
 			pcall(sendChatCompat, text, t.chatType or "SAY", t.target)
@@ -904,6 +910,14 @@ function InputBar:UpdatePill()
 		basePrefix = t.label or t.chatType or "Say"
 	end
 
+	local targetOffline = false
+	if (t.chatType == "WHISPER" or t.chatType == "BN_WHISPER") and self.addon and self.addon.IsPlayerKnownOffline then
+		targetOffline = self.addon:IsPlayerKnownOffline(t.target, t.chatType == "BN_WHISPER", t.bnetID) == true
+	end
+	if targetOffline then
+		basePrefix = basePrefix .. " (Offline)"
+	end
+
 	if self.inCombat then
 		self.pillText:SetText("[Combat -> " .. basePrefix .. "] >")
 	else
@@ -925,6 +939,9 @@ function InputBar:UpdatePill()
 	if not r then
 		local c = TARGET_COLORS[t.chatType] or TARGET_COLORS.SAY
 		r, g, b = c[1], c[2], c[3]
+	end
+	if targetOffline and not self.inCombat then
+		r, g, b = r * 0.72, g * 0.65, b * 0.72
 	end
 
 	local focused = self.isFocused == true

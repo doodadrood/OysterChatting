@@ -345,6 +345,57 @@ function Router.ExtractOnlineOfflinePlayer(text, onlineFormat, offlineFormat, pl
 	return nil, nil
 end
 
+--- Extract target player name and error kind ("OFFLINE"|"IGNORED"|"AMBIGUOUS") from whisper error CHAT_MSG_SYSTEM text (secret-safe).
+function Router.ExtractWhisperError(text, playerRealm, isSecretFn, formats)
+	if checkSecret(isSecretFn, text) or type(text) ~= "string" or text == "" then
+		return nil, nil
+	end
+	formats = type(formats) == "table" and formats or {}
+
+	local function matchFmt(fmtOverride, globalKey, fallbackPattern)
+		local fmt = (not checkSecret(isSecretFn, fmtOverride) and type(fmtOverride) == "string") and fmtOverride
+			or (_G and not checkSecret(isSecretFn, _G[globalKey]) and _G[globalKey])
+		local pat = formatStringToPattern(fmt)
+		if pat then
+			local m1, m2 = string_match(text, pat)
+			if m1 then
+				local picked = (m2 and m2 ~= "") and m2 or m1
+				local name = cleanExtractedPlayer(picked, playerRealm)
+				if name then
+					return name
+				end
+			end
+		end
+		if fallbackPattern then
+			local fb = string_match(text, fallbackPattern)
+			if fb then
+				local name = cleanExtractedPlayer(fb, playerRealm)
+				if name then
+					return name
+				end
+			end
+		end
+		return nil
+	end
+
+	local notFound = matchFmt(formats.notFound, "ERR_CHAT_PLAYER_NOT_FOUND_S", "^No player named '(.+)' is currently playing%.?$")
+	if notFound then
+		return notFound, "OFFLINE"
+	end
+
+	local ignored = matchFmt(formats.ignored, "CHAT_IGNORED", "^(.+) is ignoring you%.?$")
+	if ignored then
+		return ignored, "IGNORED"
+	end
+
+	local ambiguous = matchFmt(formats.ambiguous, "ERR_CHAT_PLAYER_AMBIGUOUS_S", "^More than one player matches '(.+)'")
+	if ambiguous then
+		return ambiguous, "AMBIGUOUS"
+	end
+
+	return nil, nil
+end
+
 --- Create a new chat event router.
 function Router.New(opts)
 	opts = opts or {}
@@ -545,8 +596,9 @@ function Router:Route(event, meta)
 		}
 	end
 
-	if event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" then
+	if event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" or event == "CHAT_MSG_AFK" or event == "CHAT_MSG_DND" then
 		local direction = (event == "CHAT_MSG_WHISPER_INFORM") and "OUT" or "IN"
+		local isStatusReply = (event == "CHAT_MSG_AFK" or event == "CHAT_MSG_DND")
 		local rawAuthor = meta.author
 		if checkSecret(self.isSecretFn, rawAuthor) then
 			return {
@@ -554,6 +606,7 @@ function Router:Route(event, meta)
 				kind = "DM",
 				isBNet = false,
 				direction = direction,
+				isStatusReply = isStatusReply,
 				channelId = "WHISPER:SECRET",
 				sidebarId = "WHISPER:SECRET",
 				targets = { "WHISPER:SECRET" },
@@ -571,6 +624,7 @@ function Router:Route(event, meta)
 			kind = "DM",
 			isBNet = false,
 			direction = direction,
+			isStatusReply = isStatusReply,
 			author = author,
 			channelId = channelId,
 			sidebarId = channelId,
