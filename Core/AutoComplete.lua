@@ -20,6 +20,11 @@ local WHISPER_COMMANDS = {
 	tell = true,
 }
 
+local INVITE_COMMANDS = {
+	inv = true,
+	invite = true,
+}
+
 local type = type
 local pcall = pcall
 local ipairs = ipairs
@@ -179,7 +184,34 @@ function AutoComplete.ExtractWhisperQuery(text, isSecretFn)
 	}
 end
 
---- Filter and rank whisper autocomplete candidates safely (skipping any secret values).
+--- Extract an active player-name autocomplete query for whisper (`/w`, `/t`, ...) or invite (`/inv`, `/invite`) commands.
+function AutoComplete.ExtractSlashNameQuery(text, isSecretFn)
+	if checkSecret(isSecretFn, text) or type(text) ~= "string" then
+		return nil
+	end
+	local rawCmd, rest = string_match(text, "^/(%a+)%s+(.*)$")
+	if not rawCmd then
+		return nil
+	end
+	local lowerCmd = string_lower(rawCmd)
+	if WHISPER_COMMANDS[lowerCmd] then
+		return {
+			kind = "WHISPER",
+			command = "/" .. lowerCmd,
+			query = rest or "",
+		}
+	end
+	if INVITE_COMMANDS[lowerCmd] then
+		return {
+			kind = "INVITE",
+			command = "/" .. lowerCmd,
+			query = rest or "",
+		}
+	end
+	return nil
+end
+
+--- Filter and rank autocomplete candidates safely (skipping any secret values).
 function AutoComplete.FilterCandidates(candidates, query, opts, isSecretFn)
 	if checkSecret(isSecretFn, candidates) or checkSecret(isSecretFn, query) or type(candidates) ~= "table" then
 		return {}
@@ -190,16 +222,19 @@ function AutoComplete.FilterCandidates(candidates, query, opts, isSecretFn)
 
 	opts = type(opts) == "table" and opts or {}
 	local maxResults = (type(opts.maxResults) == "number" and opts.maxResults >= 1) and opts.maxResults or 8
+	local excludeBNet = opts.excludeBNet == true
 	local trimmed = query and trim(query) or ""
 	local lowerQuery = string_lower(trimmed)
 
 	local deduped = deduplicateCandidates(candidates, isSecretFn)
 	local scored = {}
 	for _, c in ipairs(deduped) do
-		local score = computeMatchScore(c, lowerQuery)
-		if score ~= nil then
-			c.matchScore = score
-			table_insert(scored, c)
+		if not (excludeBNet and c.chatType == "BN_WHISPER") then
+			local score = computeMatchScore(c, lowerQuery)
+			if score ~= nil then
+				c.matchScore = score
+				table_insert(scored, c)
+			end
 		end
 	end
 

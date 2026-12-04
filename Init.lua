@@ -1731,6 +1731,9 @@ function ns:OpenCopyPopup(source)
 	if source == "UTILITY" then
 		entries = self.history and self.history:Get("UTILITY") or {}
 		title = "Loot & System"
+	elseif source == "COMBAT" then
+		entries = self.combatLogEntries or {}
+		title = "Combat Log"
 	else
 		entries, title = self:GetCurrentViewEntries()
 	end
@@ -4005,6 +4008,8 @@ function ns:InitializeUI()
 		self.minimapButton = ns.UI.MinimapButton:Create(self)
 	end
 	self:HookDefaultChatOutput()
+	self:HookCombatLogOutput()
+	self:HookSystemQueryTriggers()
 	self:ApplyDefaultChatSuppression()
 end
 
@@ -4104,6 +4109,215 @@ function ns:HookDefaultChatOutput()
 		self.defaultChatHooked = true
 		hooksecurefunc(primary, "AddMessage", function(_, text, r, g, b, id)
 			self:HandleDefaultChatAddMessage(text, r, g, b, id)
+		end)
+	end
+end
+
+local function matchesCombatFilter(entry, mode)
+	if mode == "ALL" or mode == nil then
+		return true
+	end
+	if type(entry) ~= "table" then
+		return false
+	end
+	if entry.isDeathMarker then
+		return true
+	end
+	local txt = entry.text
+	if entry.isSecretLine or ns.IsSecret(txt) or type(txt) ~= "string" then
+		return false
+	end
+	local lower = string.lower(txt)
+	if mode == "TO_ME" then
+		if string.find(lower, "you die", 1, true)
+			or string.find(lower, "you suffer", 1, true)
+			or string.find(lower, "you are afflicted", 1, true)
+			or string.find(lower, "you take", 1, true)
+			or string.find(lower, "you gain", 1, true)
+			or string.find(lower, "you lose", 1, true)
+			or string.find(lower, "heals you", 1, true)
+			or string.find(lower, "hits you", 1, true)
+			or string.find(lower, "crits you", 1, true)
+			or string.find(lower, "misses you", 1, true)
+			or string.find(lower, "kills you", 1, true)
+			or string.find(lower, "afflicts you", 1, true)
+			or string.find(lower, " you[%p%s]")
+			or string.find(lower, " you$")
+			or string.find(lower, " your ", 1, true)
+		then
+			return true
+		end
+		return false
+	elseif mode == "MY_ACTIONS" then
+		if string.find(lower, "you suffer", 1, true)
+			or string.find(lower, "you die", 1, true)
+			or string.find(lower, "you are afflicted", 1, true)
+		then
+			return false
+		end
+		if string.find(lower, "^%[?[%d:]*%]?%s*your ")
+			or string.find(lower, "^%[?[%d:]*%]?%s*you ")
+		then
+			return true
+		end
+		return false
+	end
+	return true
+end
+
+function ns:GetFilteredCombatLogEntries(mode)
+	local all = self.combatLogEntries or {}
+	local active = mode or self.combatFilterMode or "ALL"
+	if active == "ALL" then
+		return all
+	end
+	if active == "DEATHS" then
+		local included = {}
+		for i = 1, #all do
+			local e = all[i]
+			if e and e.isDeathMarker then
+				local startIdx = math.max(1, i - 12)
+				for j = startIdx, i do
+					included[j] = true
+				end
+			end
+		end
+		local out = {}
+		for i = 1, #all do
+			if included[i] then
+				table.insert(out, all[i])
+			end
+		end
+		return out
+	end
+	local out = {}
+	for i = 1, #all do
+		local e = all[i]
+		if matchesCombatFilter(e, active) then
+			table.insert(out, e)
+		end
+	end
+	return out
+end
+
+function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker)
+	if self.forwardingCombatLog or text == nil then
+		return
+	end
+	local isSecret = ns.IsSecret(text)
+	if not isSecret and (type(text) ~= "string" or text == "") then
+		return
+	end
+	local color = {
+		r = (not ns.IsSecret(r) and type(r) == "number") and r or 1,
+		g = (not ns.IsSecret(g) and type(g) == "number") and g or 1,
+		b = (not ns.IsSecret(b) and type(b) == "number") and b or 1,
+	}
+	self.forwardingCombatLog = true
+	self.combatLogEntries = self.combatLogEntries or {}
+	local rec = {
+		ts = time and time() or 0,
+		text = text,
+		color = color,
+		isSecretLine = isSecret and true or nil,
+		isDeathMarker = isDeathMarker and true or nil,
+	}
+	table.insert(self.combatLogEntries, rec)
+	while #self.combatLogEntries > 300 do
+		table.remove(self.combatLogEntries, 1)
+	end
+	local activeMode = self.combatFilterMode or "ALL"
+	if ns.UI.UtilityFrame then
+		if activeMode == "DEATHS" and isDeathMarker and ns.UI.UtilityFrame.RenderCombatHistory then
+			ns.UI.UtilityFrame:RenderCombatHistory(self:GetFilteredCombatLogEntries("DEATHS"))
+		elseif activeMode == "ALL" or isDeathMarker or (activeMode ~= "DEATHS" and matchesCombatFilter(rec, activeMode)) then
+			if ns.UI.UtilityFrame.AddCombatMessage then
+				ns.UI.UtilityFrame:AddCombatMessage(text, color.r, color.g, color.b)
+			end
+		end
+	end
+	self.forwardingCombatLog = false
+end
+
+function ns:HookCombatLogOutput()
+	if self.combatLogHooked or not hooksecurefunc then
+		return
+	end
+	local combatFrame = _G and _G.ChatFrame2
+	if combatFrame and type(combatFrame.AddMessage) == "function" then
+		self.combatLogHooked = true
+		hooksecurefunc(combatFrame, "AddMessage", function(_, text, r, g, b)
+			self:HandleCombatLogAddMessage(text, r, g, b)
+		end)
+	end
+end
+
+function ns:ClearCombatLog()
+	self.combatLogEntries = {}
+	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.ClearCombat then
+		ns.UI.UtilityFrame:ClearCombat()
+	end
+end
+
+function ns:SelectCombatLogFilter(mode)
+	if type(mode) ~= "string" or mode == "" then
+		return
+	end
+	self.combatFilterMode = mode
+	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.SetCombatFilterMode then
+		ns.UI.UtilityFrame:SetCombatFilterMode(mode)
+	end
+	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.RenderCombatHistory then
+		ns.UI.UtilityFrame:RenderCombatHistory(self:GetFilteredCombatLogEntries(mode))
+	end
+end
+
+function ns:RecordCombatDeathMarker()
+	local tsText = (date and date("%H:%M:%S")) or ""
+	local marker = (tsText ~= "") and ("--- You died (" .. tsText .. ") ---") or "--- You died ---"
+	self:HandleCombatLogAddMessage(marker, 1.0, 0.25, 0.25, true)
+end
+
+function ns:ArmSystemMirrorWindow(durationSec)
+	local now = time and time() or 0
+	local dur = (type(durationSec) == "number" and durationSec > 0) and durationSec or 4
+	local untilTs = now + dur
+	if type(self.expectingSystemMirrorUntil) ~= "number" or untilTs > self.expectingSystemMirrorUntil then
+		self.expectingSystemMirrorUntil = untilTs
+	end
+end
+
+function ns:IsSystemMirrorArmed(now)
+	if type(self.expectingSystemMirrorUntil) ~= "number" then
+		return false
+	end
+	local cur = (type(now) == "number") and now or (time and time() or 0)
+	return cur <= self.expectingSystemMirrorUntil
+end
+
+function ns:HookSystemQueryTriggers()
+	if self.systemQueryHooksInstalled or not hooksecurefunc then
+		return
+	end
+	self.systemQueryHooksInstalled = true
+	if C_FriendList and type(C_FriendList.SendWho) == "function" then
+		hooksecurefunc(C_FriendList, "SendWho", function()
+			self:ArmSystemMirrorWindow(4)
+		end)
+	end
+	if type(_G and _G.SendWho) == "function" then
+		hooksecurefunc("SendWho", function()
+			self:ArmSystemMirrorWindow(4)
+		end)
+	end
+	if type(_G and _G.RequestTimePlayed) == "function" then
+		hooksecurefunc("RequestTimePlayed", function()
+			self:ArmSystemMirrorWindow(4)
+		end)
+	end
+	if type(_G and _G.RandomRoll) == "function" then
+		hooksecurefunc("RandomRoll", function()
+			self:ArmSystemMirrorWindow(4)
 		end)
 	end
 end
@@ -4244,6 +4458,13 @@ function ns:HandleChatEvent(event, ...)
 			if ns.UI.UtilityFrame then
 				ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
 			end
+			if event == "CHAT_MSG_SYSTEM" and self.messagePane and self:IsSystemMirrorArmed(now) then
+				if self.worldDrawerOpen then
+					self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
+				else
+					self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+				end
+			end
 			return
 		end
 		local entry = {
@@ -4264,6 +4485,25 @@ function ns:HandleChatEvent(event, ...)
 		end
 
 		if event == "CHAT_MSG_SYSTEM" and type(text) == "string" then
+			local shouldMirror = (ns.Router and ns.Router.IsMainChatSystemNotice and ns.Router.IsMainChatSystemNotice(text, ns.IsSecret))
+				or self:IsSystemMirrorArmed(now)
+			if formatted and self.messagePane and shouldMirror then
+				if self.worldDrawerOpen then
+					self.displayedWorldAddonOutputs = self.displayedWorldAddonOutputs or {}
+					table.insert(self.displayedWorldAddonOutputs, entry)
+					while #self.displayedWorldAddonOutputs > 50 do
+						table.remove(self.displayedWorldAddonOutputs, 1)
+					end
+					self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
+				else
+					self.displayedMainAddonOutputs = self.displayedMainAddonOutputs or {}
+					table.insert(self.displayedMainAddonOutputs, entry)
+					while #self.displayedMainAddonOutputs > 50 do
+						table.remove(self.displayedMainAddonOutputs, 1)
+					end
+					self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+				end
+			end
 			local realm = self.router and self.router.playerRealm or ""
 			local errTarget, errKind = nil, nil
 			if ns.Router and ns.Router.ExtractWhisperError then
@@ -4544,6 +4784,9 @@ eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 pcall(eventFrame.RegisterEvent, eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_DEAD")
+pcall(eventFrame.RegisterEvent, eventFrame, "WHO_LIST_UPDATE")
+pcall(eventFrame.RegisterEvent, eventFrame, "TIME_PLAYED_MSG")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -4590,6 +4833,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 	elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
 		ns:RefreshChatLockdownState()
+	elseif event == "PLAYER_DEAD" then
+		ns:RecordCombatDeathMarker()
+	elseif event == "WHO_LIST_UPDATE" or event == "TIME_PLAYED_MSG" then
+		ns:ArmSystemMirrorWindow(4)
 	elseif event == "GUILD_ROSTER_UPDATE" then
 		ns:RefreshGuildRosterCache()
 	elseif event == "FRIENDLIST_UPDATE" or event == "BN_FRIEND_INFO_CHANGED" or event == "BN_FRIEND_ACCOUNT_ONLINE" or event == "BN_FRIEND_ACCOUNT_OFFLINE" then

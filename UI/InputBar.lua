@@ -160,6 +160,8 @@ function InputBar:Create(parent, addon)
 	self.pendingNativeDockSync = false
 	self.savedNativeLayout = nil
 	self.savedNativeBorderAlphas = {}
+	self.openingNativeChat = false
+	self.syncingFromNative = false
 	self.lastLinkInsertTime = nil
 	self.lastLinkInsertText = nil
 	self.pendingBNetTellTarget = nil
@@ -502,6 +504,14 @@ function InputBar:Create(parent, addon)
 				return
 			end
 			self.pendingCombatSlash = nil
+			if addon and addon.ArmSystemMirrorWindow then
+				local cmdLower = string.lower(text)
+				if string.find(cmdLower, "^/who") or string.find(cmdLower, "^/played")
+					or string.find(cmdLower, "^/roll") or string.find(cmdLower, "^/random")
+				then
+					addon:ArmSystemMirrorWindow(4)
+				end
+			end
 			box:AddHistoryLine(text)
 			box:SetText("")
 			box:ClearFocus()
@@ -721,6 +731,7 @@ function InputBar:Create(parent, addon)
 		end
 
 		ChatFrame1EditBox:HookScript("OnEditFocusLost", function(nativeBox)
+			self:SyncTargetFromNativeBox(nativeBox)
 			self.allowNativeChatOnce = false
 			self:SetDockedNativeFocusVisual(false)
 			if self.nativeDocked then
@@ -873,6 +884,35 @@ function InputBar:Create(parent, addon)
 	self:ClearFocus()
 	if self.inCombat then
 		self:OnCombatStart()
+	end
+	if not self.nativeHeaderHooked and hooksecurefunc then
+		self.nativeHeaderHooked = true
+		if type(_G and _G.ChatEdit_UpdateHeader) == "function" then
+			hooksecurefunc("ChatEdit_UpdateHeader", function(eb)
+				self:SyncTargetFromNativeBox(eb)
+			end)
+		end
+		if ChatFrame1EditBox and type(ChatFrame1EditBox.UpdateHeader) == "function" then
+			hooksecurefunc(ChatFrame1EditBox, "UpdateHeader", function(eb)
+				self:SyncTargetFromNativeBox(eb)
+			end)
+		end
+		if type(_G and _G.ChatEdit_ParseText) == "function" then
+			hooksecurefunc("ChatEdit_ParseText", function(eb)
+				if eb and eb.GetText and addon and addon.ArmSystemMirrorWindow then
+					local raw = eb:GetText()
+					if not (addon.IsSecret and addon.IsSecret(raw)) and type(raw) == "string" then
+						local cmdLower = string.lower(raw)
+						if string.find(cmdLower, "^/who") or string.find(cmdLower, "^/played")
+							or string.find(cmdLower, "^/roll") or string.find(cmdLower, "^/random")
+						then
+							addon:ArmSystemMirrorWindow(4)
+						end
+					end
+				end
+				self:SyncTargetFromNativeBox(eb)
+			end)
+		end
 	end
 	self:SyncNativeEditBoxDock()
 	return self
@@ -1135,8 +1175,134 @@ function InputBar:OpenNativeChat(prefill)
 	end
 	local openFn = (ChatFrameUtil and ChatFrameUtil.OpenChat) or ChatFrame_OpenChat
 	if openFn then
-		openFn(prefill or "")
+		self.openingNativeChat = true
+		pcall(openFn, prefill or "")
+		self.openingNativeChat = false
 	end
+end
+
+local NATIVE_CHAT_TYPE_MAP = {
+	GUILD = { channelId = "GUILD", label = "Guild", isSocial = true },
+	OFFICER = { channelId = "GUILD", label = "Officer", isSocial = true },
+	PARTY = { channelId = "PARTY", label = "Party", isSocial = true },
+	RAID = { channelId = "RAID", label = "Raid", isSocial = true },
+	RAID_WARNING = { channelId = "RAID", label = "Raid Warning", isSocial = true },
+	INSTANCE_CHAT = { channelId = "RAID", label = "Instance / BG", isSocial = true },
+	SAY = { channelId = "SAY", label = "Say", isSocial = true },
+	YELL = { channelId = "YELL", label = "Yell", isSocial = true },
+	EMOTE = { channelId = "SAY", label = "Emote", isSocial = false },
+}
+
+function InputBar:SyncTargetFromNativeBox(nativeBox)
+	if not nativeBox or nativeBox ~= ChatFrame1EditBox or self.executingSilentSlash or self.openingNativeChat or self.syncingFromNative then
+		return
+	end
+	local nativeActive = self.allowNativeChatOnce
+		or self.nativeDockedFocused
+		or self:IsChatMessagingLockdown()
+		or (nativeBox.HasFocus and nativeBox:HasFocus() == true)
+	if not nativeActive or not nativeBox.GetAttribute then
+		return
+	end
+
+	local isSecretFn = self.addon and self.addon.IsSecret or nil
+	local rawType = nativeBox:GetAttribute("chatType")
+	local rawChannel = nativeBox:GetAttribute("channelTarget")
+	local rawTell = nativeBox:GetAttribute("tellTarget")
+
+	local chatType = (not (isSecretFn and isSecretFn(rawType)) and type(rawType) == "string" and rawType ~= "") and rawType or nil
+	if not chatType then
+		return
+	end
+	local channelTarget = (not (isSecretFn and isSecretFn(rawChannel)) and type(rawChannel) == "number") and rawChannel or nil
+	local tellTarget = (not (isSecretFn and isSecretFn(rawTell)) and type(rawTell) == "string" and rawTell ~= "") and rawTell or nil
+
+	local parsed = nil
+	local mapped = NATIVE_CHAT_TYPE_MAP[chatType]
+	if mapped then
+		parsed = {
+			chatType = chatType,
+			channelId = mapped.channelId,
+			target = nil,
+			bnetID = nil,
+			label = mapped.label,
+			isReply = false,
+		}
+	elseif chatType == "CHANNEL" and channelTarget and channelTarget > 0 then
+		local resolved = self.addon and self.addon.ResolveChannelNumber and self.addon:ResolveChannelNumber(channelTarget) or nil
+		local shortName = resolved and (resolved.shortName or resolved.name) or nil
+		local label = shortName
+			and ("Channel " .. tostring(channelTarget) .. " (" .. shortName .. ")")
+			or ("Channel " .. tostring(channelTarget))
+		local channelId = (resolved and resolved.channelId) or "WORLD"
+		local isWorldChannel = (resolved and resolved.isWorld ~= nil) and (resolved.isWorld == true) or true
+		parsed = {
+			chatType = "CHANNEL",
+			channelId = channelId,
+			target = channelTarget,
+			bnetID = nil,
+			label = label,
+			isWorldChannel = isWorldChannel,
+			isReply = false,
+		}
+	elseif chatType == "WHISPER" and tellTarget then
+		parsed = {
+			chatType = "WHISPER",
+			channelId = "WHISPER:" .. tellTarget,
+			target = tellTarget,
+			bnetID = nil,
+			label = tellTarget,
+			isReply = false,
+		}
+	elseif chatType == "BN_WHISPER" and tellTarget then
+		local resolved = self.addon and self.addon.ResolveBNetTarget and self.addon:ResolveBNetTarget(tellTarget) or nil
+		if not resolved or resolved.bnetID == nil then
+			return
+		end
+		parsed = {
+			chatType = "BN_WHISPER",
+			channelId = "BN:" .. tostring(resolved.bnetID),
+			target = resolved.displayName,
+			bnetID = resolved.bnetID,
+			label = (resolved.displayName or tostring(resolved.bnetID)) .. " (BN)",
+			isReply = false,
+		}
+	else
+		return
+	end
+
+	local cur = self.target or {}
+	if cur.chatType == parsed.chatType and cur.target == parsed.target and cur.bnetID == parsed.bnetID then
+		return
+	end
+
+	self.syncingFromNative = true
+	self.target = {
+		chatType = parsed.chatType,
+		target = parsed.target,
+		bnetID = parsed.bnetID,
+		label = parsed.label or parsed.chatType,
+	}
+	if mapped and mapped.isSocial then
+		self.lastSocialTarget = {
+			chatType = parsed.chatType,
+			label = parsed.label or parsed.chatType,
+		}
+	end
+	if type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+		self.lastGroupTargets = self.lastGroupTargets or {}
+		self.lastGroupTargets[self.currentViewId] = {
+			chatType = self.target.chatType,
+			target = self.target.target,
+			bnetID = self.target.bnetID,
+			label = self.target.label,
+		}
+	end
+	if self.addon and self.addon.OnSlashTargetApplied then
+		self.addon:OnSlashTargetApplied(parsed)
+	end
+	self:UpdatePill()
+	self.syncingFromNative = false
 end
 
 function InputBar:IsChatMessagingLockdown()
@@ -1179,7 +1345,9 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 			or (type(ChatFrame_ReplyTell) == "function" and ChatFrame_ReplyTell)
 			or nil
 		if replyFn then
+			self.openingNativeChat = true
 			pcall(replyFn)
+			self.openingNativeChat = false
 			if body ~= "" and ChatFrame1EditBox and ChatFrame1EditBox.SetText then
 				ChatFrame1EditBox:SetText(body)
 				if ChatFrame1EditBox.SetCursorPosition then
@@ -1194,7 +1362,9 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 			or (type(ChatFrame_SendTell) == "function" and ChatFrame_SendTell)
 			or nil
 		if tellFn then
+			self.openingNativeChat = true
 			pcall(tellFn, target.target)
+			self.openingNativeChat = false
 			self.pendingWhisperTellTarget = nil
 			self.pendingWhisperTellTime = nil
 			if body ~= "" and ChatFrame1EditBox and ChatFrame1EditBox.SetText then
@@ -1212,7 +1382,9 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 		or (type(ChatFrame_OpenChat) == "function" and ChatFrame_OpenChat)
 		or nil
 	if openFn then
+		self.openingNativeChat = true
 		pcall(openFn, prefix .. body)
+		self.openingNativeChat = false
 		return true
 	end
 	return false
@@ -1753,6 +1925,8 @@ function InputBar:HideAutoComplete()
 	self.autoCompleteVisible = false
 	self.autoCompleteMatches = {}
 	self.autoCompleteIndex = 1
+	self.autoCompleteKind = "WHISPER"
+	self.autoCompleteCommand = nil
 	if self.autoCompleteFrame then
 		self.autoCompleteFrame:Hide()
 	end
@@ -1948,6 +2122,20 @@ function InputBar:CommitAutoCompleteCandidate(candidate)
 	if not candidate then
 		return
 	end
+	if self.autoCompleteKind == "INVITE" then
+		local targetName = candidate.name or candidate.displayName or ""
+		local cmd = self.autoCompleteCommand or "/inv"
+		local filled = cmd .. " " .. targetName
+		self:HideAutoComplete()
+		if self.editBox then
+			self.editBox:SetText(filled)
+			if self.editBox.SetCursorPosition then
+				self.editBox:SetCursorPosition(#filled)
+			end
+			self.editBox:SetFocus()
+		end
+		return
+	end
 	if candidate.chatType == "BN_WHISPER" and candidate.bnetID ~= nil then
 		local display = candidate.displayName or candidate.name or tostring(candidate.bnetID)
 		self.target = {
@@ -1990,19 +2178,32 @@ end
 
 function InputBar:UpdateAutoComplete(text)
 	local acMod = (ns and ns.AutoComplete) or (self.addon and self.addon.AutoComplete)
-	if not acMod or not acMod.ExtractWhisperQuery or not acMod.FilterCandidates then
+	if not acMod or not acMod.FilterCandidates then
 		self:HideAutoComplete()
 		return
 	end
 	local isSecretFn = self.addon and self.addon.IsSecret or nil
-	local wq = acMod.ExtractWhisperQuery(text, isSecretFn)
+	local wq = nil
+	if acMod.ExtractSlashNameQuery then
+		wq = acMod.ExtractSlashNameQuery(text, isSecretFn)
+	elseif acMod.ExtractWhisperQuery then
+		wq = acMod.ExtractWhisperQuery(text, isSecretFn)
+		if wq then
+			wq.kind = "WHISPER"
+		end
+	end
 	if not wq then
 		self:HideAutoComplete()
 		return
 	end
 	local candidates = self.addon and self.addon.GetWhisperCandidates and self.addon:GetWhisperCandidates() or {}
-	local matches = acMod.FilterCandidates(candidates, wq.query, { maxResults = MAX_AUTOCOMPLETE_ROWS }, isSecretFn)
+	local matches = acMod.FilterCandidates(candidates, wq.query, {
+		maxResults = MAX_AUTOCOMPLETE_ROWS,
+		excludeBNet = (wq.kind == "INVITE"),
+	}, isSecretFn)
 	if #matches > 0 then
+		self.autoCompleteKind = wq.kind or "WHISPER"
+		self.autoCompleteCommand = wq.command
 		self:ShowAutoComplete(matches)
 	else
 		self:HideAutoComplete()

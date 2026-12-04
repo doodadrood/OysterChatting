@@ -211,15 +211,45 @@ function MainFrame:Create(addon)
 	end)
 	frame.sidebarToggleBtn = sidebarToggleBtn
 
-	local icon = header:CreateTexture(nil, "ARTWORK")
-	icon:SetSize(18, 18)
-	icon:SetPoint("LEFT", sidebarToggleBtn, "RIGHT", 5, 0)
+	local iconBtn = CreateFrame("Button", nil, header)
+	iconBtn:SetSize(18, 18)
+	iconBtn:SetPoint("LEFT", sidebarToggleBtn, "RIGHT", 5, 0)
+	if iconBtn.RegisterForClicks then
+		iconBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	end
+
+	local icon = iconBtn:CreateTexture(nil, "ARTWORK")
+	icon:SetAllPoints()
 	icon:SetTexture("Interface\\Icons\\INV_Misc_Shell_03")
 	icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+	local iconHighlight = iconBtn:CreateTexture(nil, "HIGHLIGHT")
+	iconHighlight:SetAllPoints()
+	iconHighlight:SetColorTexture(1, 0.88, 0.45, 0.25)
+
+	iconBtn:SetScript("OnClick", function()
+		if addon and addon.OpenConfig then
+			addon:OpenConfig()
+		end
+	end)
+	iconBtn:SetScript("OnEnter", function(btn)
+		if GameTooltip and GameTooltip.SetOwner then
+			GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+			GameTooltip:AddLine("OysterChat Settings", 1, 0.82, 0)
+			GameTooltip:AddLine("Click to open OysterChat options.", 0.75, 0.85, 0.95, true)
+			GameTooltip:Show()
+		end
+	end)
+	iconBtn:SetScript("OnLeave", function()
+		if GameTooltip and GameTooltip.Hide then
+			GameTooltip:Hide()
+		end
+	end)
+	frame.iconBtn = iconBtn
 	frame.icon = icon
 
 	local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	title:SetPoint("LEFT", icon, "RIGHT", 6, 0)
+	title:SetPoint("LEFT", iconBtn, "RIGHT", 6, 0)
 	title:SetText("OysterChat")
 	title:SetTextColor(1, 0.84, 0.35)
 	frame.title = title

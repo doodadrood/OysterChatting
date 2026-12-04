@@ -138,6 +138,8 @@ local function formatStringToPattern(fmt)
 	local escaped = string_gsub(fmt, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
 	escaped = string_gsub(escaped, "%%%%%d+%%%$s", "(.-)")
 	escaped = string_gsub(escaped, "%%%%s", "(.-)")
+	escaped = string_gsub(escaped, "%%%%%d+%%%$d", "(%%d+)")
+	escaped = string_gsub(escaped, "%%%%d", "(%%d+)")
 	return "^" .. escaped .. "$"
 end
 
@@ -398,6 +400,55 @@ function Router.ExtractWhisperError(text, playerRealm, isSecretFn, formats)
 	end
 
 	return nil, nil
+end
+
+--- Detect interactive system chat lines (/who results, /roll, /played) that should also echo into the main chat pane.
+function Router.IsMainChatSystemNotice(text, isSecretFn, formats)
+	if checkSecret(isSecretFn, text) or type(text) ~= "string" or text == "" then
+		return false
+	end
+	formats = type(formats) == "table" and formats or {}
+
+	local function matchesGlobalFmt(overrideVal, globalKey)
+		local fmt = (not checkSecret(isSecretFn, overrideVal) and type(overrideVal) == "string") and overrideVal
+			or (_G and not checkSecret(isSecretFn, _G[globalKey]) and _G[globalKey])
+		local pat = formatStringToPattern(fmt)
+		if pat and string_match(text, pat) then
+			return true
+		end
+		return false
+	end
+
+	if matchesGlobalFmt(formats.whoList, "WHO_LIST_FORMAT")
+		or matchesGlobalFmt(formats.whoListGuild, "WHO_LIST_GUILD_FORMAT")
+		or matchesGlobalFmt(formats.whoNumResults, "WHO_NUM_RESULTS")
+		or matchesGlobalFmt(formats.whoNumResultsP1, "WHO_NUM_RESULTS_P1")
+		or matchesGlobalFmt(formats.whoNumResultsP1P2, "WHO_NUM_RESULTS_P1_P2")
+	then
+		return true
+	end
+	if string_match(text, "^|Hplayer:[^|]+|h%[[^%]]+%]|h:%s+Level%s+%d+")
+		or string_match(text, "^%[[^%]]+%]:%s+Level%s+%d+")
+		or string_match(text, "^%d+%s+players?%s+total")
+	then
+		return true
+	end
+
+	if matchesGlobalFmt(formats.randomRoll, "RANDOM_ROLL_RESULT")
+		or string_match(text, "^.+%s+rolls%s+%d+%s+%(%d+%-%d+%)%.?$")
+	then
+		return true
+	end
+
+	if matchesGlobalFmt(formats.timePlayedTotal, "TIME_PLAYED_TOTAL")
+		or matchesGlobalFmt(formats.timePlayedLevel, "TIME_PLAYED_LEVEL")
+		or string_match(text, "^Total time played:")
+		or string_match(text, "^Time played this level:")
+	then
+		return true
+	end
+
+	return false
 end
 
 --- Create a new chat event router.
