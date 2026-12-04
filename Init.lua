@@ -444,6 +444,69 @@ function ns.IsSecret(val)
 	return false
 end
 
+function ns:IsChatMessagingLockdown()
+	if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function" then
+		local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+		if ok and not ns.IsSecret(locked) and locked == true then
+			return true
+		end
+	end
+	if C_RestrictedActions and type(C_RestrictedActions.IsAddOnRestrictionActive) == "function"
+		and Enum and Enum.AddOnRestrictionType
+	then
+		local rChat = Enum.AddOnRestrictionType.Chat
+		if rChat ~= nil then
+			local okChat, activeChat = pcall(C_RestrictedActions.IsAddOnRestrictionActive, rChat)
+			if okChat and not ns.IsSecret(activeChat) and activeChat == true then
+				return true
+			end
+		end
+		local rPvP = Enum.AddOnRestrictionType.PvPMatch
+		if rPvP ~= nil then
+			local okPvP, activePvP = pcall(C_RestrictedActions.IsAddOnRestrictionActive, rPvP)
+			if okPvP and not ns.IsSecret(activePvP) and activePvP == true then
+				return true
+			end
+		end
+	end
+	if type(IsInInstance) == "function" then
+		local okInst, inInst, instType = pcall(IsInInstance)
+		if okInst and not ns.IsSecret(inInst) and inInst == true
+			and not ns.IsSecret(instType) and (instType == "pvp" or instType == "arena")
+		then
+			return true
+		end
+	end
+	return false
+end
+
+function ns:RefreshChatLockdownState()
+	if self.inputBar and self.inputBar.UpdateLockdownState then
+		self.inputBar:UpdateLockdownState()
+	end
+	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
+		self.inputBar:SyncNativeEditBoxDock()
+	end
+end
+
+function ns:IsInInstanceGroup()
+	if type(IsInGroup) == "function" and LE_PARTY_CATEGORY_INSTANCE ~= nil then
+		local ok, inInstGrp = pcall(IsInGroup, LE_PARTY_CATEGORY_INSTANCE)
+		if ok and not ns.IsSecret(inInstGrp) and inInstGrp == true then
+			return true
+		end
+	end
+	if type(IsInInstance) == "function" then
+		local okInst, inInst, instType = pcall(IsInInstance)
+		if okInst and not ns.IsSecret(inInst) and inInst == true
+			and not ns.IsSecret(instType) and (instType == "pvp" or instType == "arena")
+		then
+			return true
+		end
+	end
+	return false
+end
+
 function ns:GetChatColor(event, channelIndex, worldCategory)
 	if event == "CHAT_MSG_CHANNEL" then
 		if ChatTypeInfo and not ns.IsSecret(channelIndex) and type(channelIndex) == "number" and channelIndex > 0 then
@@ -607,10 +670,25 @@ function ns:ResolveBNetTarget(tellTarget)
 end
 
 local function formatMonsterEmoteText(text, author)
-	if ns.IsSecret(text) or type(text) ~= "string" then
+	local textSecret = ns.IsSecret(text)
+	local authorSecret = ns.IsSecret(author)
+	if textSecret or authorSecret then
+		if not textSecret and type(text) ~= "string" then
+			return text
+		end
+		local hasAuthor = (author ~= nil) and (authorSecret or (type(author) == "string" and author ~= ""))
+		if hasAuthor then
+			local ok, res = pcall(string.format, text, author)
+			if ok and res ~= nil then
+				return res
+			end
+		end
 		return text
 	end
-	if not ns.IsSecret(author) and type(author) == "string" and author ~= "" then
+	if type(text) ~= "string" then
+		return text
+	end
+	if type(author) == "string" and author ~= "" then
 		local ok, res = pcall(string.format, text, author)
 		if ok and type(res) == "string" then
 			return res
@@ -623,11 +701,19 @@ local function formatMonsterEmoteText(text, author)
 end
 
 function ns.FormatEntry(entry)
-	if type(entry) ~= "table" or ns.IsSecret(entry.text) or type(entry.text) ~= "string" then
+	if type(entry) ~= "table" then
+		return nil
+	end
+	if entry.isSecretLine == true then
+		return entry.text
+	end
+	local textSecret = ns.IsSecret(entry.text)
+	local authorSecret = ns.IsSecret(entry.author)
+	if not textSecret and type(entry.text) ~= "string" then
 		return nil
 	end
 	local tsStr = ""
-	if type(entry.ts) == "number" and date then
+	if not ns.IsSecret(entry.ts) and type(entry.ts) == "number" and date then
 		tsStr = "|cff888888[" .. date("%H:%M", entry.ts) .. "]|r "
 	end
 	local tag = EVENT_TAGS[entry.event]
@@ -651,20 +737,89 @@ function ns.FormatEntry(entry)
 		end
 	end
 	local tagStr = tag and (tag .. " ") or ""
+	local prefix = tsStr .. tagStr
 	local author = entry.author
+
+	if textSecret or authorSecret then
+		if entry.event == "CHAT_MSG_TEXT_EMOTE" then
+			local ok, res = pcall(function()
+				return prefix .. entry.text
+			end)
+			return (ok and res ~= nil) and res or entry.text
+		elseif entry.event == "CHAT_MSG_MONSTER_EMOTE" or entry.event == "CHAT_MSG_RAID_BOSS_EMOTE" then
+			local body = formatMonsterEmoteText(entry.text, author)
+			local ok, res = pcall(function()
+				return prefix .. body
+			end)
+			return (ok and res ~= nil) and res or entry.text
+		elseif entry.event == "CHAT_MSG_EMOTE" then
+			if not authorSecret and type(author) == "string" and author ~= "" then
+				local authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+				local ok, res = pcall(function()
+					return prefix .. authorDisplay .. " " .. entry.text
+				end)
+				if ok and res ~= nil then
+					return res
+				end
+			elseif authorSecret and type(author) == "string" then
+				local ok, res = pcall(function()
+					return prefix .. "[" .. author .. "] " .. entry.text
+				end)
+				if ok and res ~= nil then
+					return res
+				end
+			end
+			local okFb, resFb = pcall(function()
+				return prefix .. entry.text
+			end)
+			return (okFb and resFb ~= nil) and resFb or entry.text
+		end
+
+		if not authorSecret and type(author) == "string" and author ~= "" then
+			local authorDisplay
+			if entry.event == "CHAT_MSG_BN_WHISPER" or entry.event == "CHAT_MSG_BN_WHISPER_INFORM" then
+				if not ns.IsSecret(entry.bnetID) and entry.bnetID ~= nil then
+					authorDisplay = "|Hoysterbn:" .. tostring(entry.bnetID) .. ":" .. author .. "|h[" .. author .. "]|h"
+				else
+					authorDisplay = "[" .. author .. "]"
+				end
+			else
+				authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+			end
+			local ok, res = pcall(function()
+				return prefix .. authorDisplay .. ": " .. entry.text
+			end)
+			if ok and res ~= nil then
+				return res
+			end
+		elseif authorSecret and type(author) == "string" then
+			local ok, res = pcall(function()
+				return prefix .. "[" .. author .. "]: " .. entry.text
+			end)
+			if ok and res ~= nil then
+				return res
+			end
+		end
+
+		local okPlain, resPlain = pcall(function()
+			return prefix .. entry.text
+		end)
+		return (okPlain and resPlain ~= nil) and resPlain or entry.text
+	end
+
 	if entry.event == "CHAT_MSG_TEXT_EMOTE" then
-		return tsStr .. tagStr .. entry.text
+		return prefix .. entry.text
 	elseif entry.event == "CHAT_MSG_MONSTER_EMOTE" or entry.event == "CHAT_MSG_RAID_BOSS_EMOTE" then
 		local body = formatMonsterEmoteText(entry.text, author)
-		return tsStr .. tagStr .. body
+		return prefix .. body
 	elseif entry.event == "CHAT_MSG_EMOTE" then
-		if not ns.IsSecret(author) and type(author) == "string" and author ~= "" then
+		if type(author) == "string" and author ~= "" then
 			local authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
-			return tsStr .. tagStr .. authorDisplay .. " " .. entry.text
+			return prefix .. authorDisplay .. " " .. entry.text
 		end
-		return tsStr .. tagStr .. entry.text
+		return prefix .. entry.text
 	end
-	if not ns.IsSecret(author) and type(author) == "string" and author ~= "" then
+	if type(author) == "string" and author ~= "" then
 		local authorDisplay
 		if entry.event == "CHAT_MSG_BN_WHISPER" or entry.event == "CHAT_MSG_BN_WHISPER_INFORM" then
 			if not ns.IsSecret(entry.bnetID) and entry.bnetID ~= nil then
@@ -675,9 +830,9 @@ function ns.FormatEntry(entry)
 		else
 			authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
 		end
-		return tsStr .. tagStr .. authorDisplay .. ": " .. entry.text
+		return prefix .. authorDisplay .. ": " .. entry.text
 	end
-	return tsStr .. tagStr .. entry.text
+	return prefix .. entry.text
 end
 
 function ns:GetDMAutoDismissSeconds()
@@ -845,6 +1000,108 @@ function ns:GetPaneTitle(channelId)
 	return tostring(channelId or "# Home")
 end
 
+function ns:AddVolatileSecretMessage(channelId, ts, formattedText, color)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" or formattedText == nil then
+		return
+	end
+	self.volatileSecretHistory = self.volatileSecretHistory or {}
+	local list = self.volatileSecretHistory[channelId]
+	if not list then
+		list = {}
+		self.volatileSecretHistory[channelId] = list
+	end
+	self.volatileSecretSeq = (self.volatileSecretSeq or 0) + 1
+	local safeColor = nil
+	if type(color) == "table" and not ns.IsSecret(color) then
+		safeColor = {
+			r = (not ns.IsSecret(color.r) and type(color.r) == "number") and color.r or 1,
+			g = (not ns.IsSecret(color.g) and type(color.g) == "number") and color.g or 1,
+			b = (not ns.IsSecret(color.b) and type(color.b) == "number") and color.b or 1,
+		}
+	end
+	table.insert(list, {
+		ts = (not ns.IsSecret(ts) and type(ts) == "number") and ts or 0,
+		seq = self.volatileSecretSeq,
+		text = formattedText,
+		color = safeColor,
+		isSecretLine = true,
+	})
+	local maxItems = (self.history and self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50
+	while #list > maxItems do
+		table.remove(list, 1)
+	end
+end
+
+function ns:MergeWithVolatileSecrets(entries, channelIds, limit)
+	if type(self.volatileSecretHistory) ~= "table" or type(channelIds) ~= "table" then
+		return entries
+	end
+	local hasAny = false
+	for _, channelId in ipairs(channelIds) do
+		local vlist = self.volatileSecretHistory[channelId]
+		if type(vlist) == "table" and #vlist > 0 then
+			hasAny = true
+			break
+		end
+	end
+	if not hasAny then
+		return entries
+	end
+
+	local combined = {}
+	local baseSeq = 0
+	if type(entries) == "table" then
+		for i = 1, #entries do
+			local e = entries[i]
+			if e then
+				baseSeq = baseSeq + 1
+				table.insert(combined, {
+					ts = (type(e.ts) == "number") and e.ts or 0,
+					kindOrder = 0,
+					seq = baseSeq,
+					record = e,
+				})
+			end
+		end
+	end
+	for _, channelId in ipairs(channelIds) do
+		local vlist = self.volatileSecretHistory[channelId]
+		if type(vlist) == "table" then
+			for i = 1, #vlist do
+				local v = vlist[i]
+				if v then
+					table.insert(combined, {
+						ts = (type(v.ts) == "number") and v.ts or 0,
+						kindOrder = 1,
+						seq = v.seq or i,
+						record = v,
+					})
+				end
+			end
+		end
+	end
+	table.sort(combined, function(a, b)
+		if a.ts ~= b.ts then
+			return a.ts < b.ts
+		end
+		if a.kindOrder ~= b.kindOrder then
+			return a.kindOrder < b.kindOrder
+		end
+		return a.seq < b.seq
+	end)
+
+	local maxItems = (type(limit) == "number" and limit >= 1) and limit or 50
+	local startIdx = 1
+	if #combined > maxItems then
+		startIdx = #combined - maxItems + 1
+	end
+	local out = {}
+	for i = startIdx, #combined do
+		table.insert(out, combined[i].record)
+	end
+	return out
+end
+
 function ns:RenderActiveView()
 	if not self.messagePane or not self.history then
 		return
@@ -854,21 +1111,27 @@ function ns:RenderActiveView()
 	self.messagePane:SetHeader(self:GetPaneTitle(viewId))
 
 	local entries
+	local channelIds
 	local limit = self.db and self.db.profile and self.db.profile.maxHistoryPerChannel or 50
 	if viewId == "HOME" then
-		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
-		entries = self.history:GetMerged(activeChannels, limit)
+		channelIds = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		entries = self.history:GetMerged(channelIds, limit)
 	elseif viewId == "PARTY_RAID" then
-		entries = self.history:GetMerged({ "PARTY", "RAID" }, limit)
+		channelIds = { "PARTY", "RAID" }
+		entries = self.history:GetMerged(channelIds, limit)
 	elseif viewId == "SAY_YELL" then
-		entries = self.history:GetMerged({ "SAY", "YELL" }, limit)
+		channelIds = { "SAY", "YELL" }
+		entries = self.history:GetMerged(channelIds, limit)
 	elseif type(viewId) == "string" and string.sub(viewId, 1, 6) == "GROUP:" then
 		local grp = self:GetCustomGroup(viewId)
-		entries = grp and self.history:GetMerged(getGroupChannelIds(grp), limit) or {}
+		channelIds = grp and getGroupChannelIds(grp) or {}
+		entries = grp and self.history:GetMerged(channelIds, limit) or {}
 	else
+		channelIds = { viewId }
 		entries = self.history:Get(viewId)
 	end
 
+	entries = self:MergeWithVolatileSecrets(entries, channelIds, limit)
 	self.messagePane:RenderHistory(entries, ns.FormatEntry)
 end
 
@@ -880,8 +1143,12 @@ function ns:SelectChannel(channelId)
 			if channelId == "GUILD" then
 				self.inputBar:SetTarget("GUILD", nil, nil, "Guild", false)
 			elseif channelId == "PARTY_RAID" then
-				local inRaid = IsInRaid and IsInRaid()
-				self.inputBar:SetTarget(inRaid and "RAID" or "PARTY", nil, nil, inRaid and "Raid" or "Party", false)
+				if self:IsInInstanceGroup() then
+					self.inputBar:SetTarget("INSTANCE_CHAT", nil, nil, "Instance / BG", false)
+				else
+					local inRaid = IsInRaid and IsInRaid()
+					self.inputBar:SetTarget(inRaid and "RAID" or "PARTY", nil, nil, inRaid and "Raid" or "Party", false)
+				end
 			elseif channelId == "SAY_YELL" then
 				self.inputBar:SetTarget("SAY", nil, nil, "Say", false)
 			elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
@@ -930,6 +1197,9 @@ end
 function ns:DismissDM(channelId)
 	if not channelId or not self.sidebar then
 		return
+	end
+	if self.volatileSecretHistory then
+		self.volatileSecretHistory[channelId] = nil
 	end
 	self.sidebar:RemoveDM(channelId)
 	if self.selectedView == channelId then
@@ -1065,6 +1335,9 @@ function ns:ShowWindows()
 	if self.utilityFrame and self.utilityFrame.Show then
 		self.utilityFrame:Show()
 	end
+	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
+		self.inputBar:SyncNativeEditBoxDock()
+	end
 end
 
 function ns:HideWindows()
@@ -1073,6 +1346,9 @@ function ns:HideWindows()
 	end
 	if self.utilityFrame and self.utilityFrame.Hide then
 		self.utilityFrame:Hide()
+	end
+	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
+		self.inputBar:SyncNativeEditBoxDock()
 	end
 end
 
@@ -1336,6 +1612,10 @@ function ns:ApplyDefaultChatSuppression()
 			end
 		end
 	end
+
+	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
+		self.inputBar:SyncNativeEditBoxDock()
+	end
 end
 
 function ns:SetSuppressDefaultChat(enabled)
@@ -1518,7 +1798,9 @@ function ns:UncensorChatLineByID(lineID)
 	end
 	if updatedCount and updatedCount > 0 then
 		if changedChannels["UTILITY"] and ns.UI.UtilityFrame and ns.UI.UtilityFrame.RenderHistory then
-			ns.UI.UtilityFrame:RenderHistory(self.history:Get("UTILITY"), ns.FormatEntry)
+			local utilLimit = (self.history and self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50
+			local utilEntries = self:MergeWithVolatileSecrets(self.history:Get("UTILITY"), { "UTILITY" }, utilLimit)
+			ns.UI.UtilityFrame:RenderHistory(utilEntries, ns.FormatEntry)
 		end
 		if self.worldDrawerOpen then
 			if changedChannels["WORLD"] then
@@ -1913,6 +2195,8 @@ function ns:RenderWorldView(query)
 		self.messagePane:SetWorldHeader(string.format("# World / Trade - %d / %d matches", #filtered, #allEntries))
 		self.messagePane:RenderWorldHistory(filtered, ns.FormatEntry)
 	else
+		local worldLimit = (self.history and self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50
+		allEntries = self:MergeWithVolatileSecrets(allEntries, { "WORLD" }, worldLimit)
 		self.messagePane:SetWorldHeader("# World / Trade (General, Trade, Services, LFG)")
 		self.messagePane:RenderWorldHistory(allEntries, ns.FormatEntry)
 	end
@@ -2648,6 +2932,9 @@ function ns:GetDefaultSendTargetForGroup(groupId)
 		return { chatType = "SAY", label = "Say" }
 	end
 	local ch = grp.channels
+	if ch.RAID and self:IsInInstanceGroup() then
+		return { chatType = "INSTANCE_CHAT", label = "Instance / BG" }
+	end
 	if ch.RAID and IsInRaid and IsInRaid() then
 		return { chatType = "RAID", label = "Raid" }
 	end
@@ -2939,6 +3226,9 @@ function ns:GetSendTargetsForView(viewId)
 		elseif ch == "PARTY" then
 			table.insert(out, { chatType = "PARTY", label = "Party" })
 		elseif ch == "RAID" then
+			if self:IsInInstanceGroup() then
+				table.insert(out, { chatType = "INSTANCE_CHAT", label = "Instance / BG" })
+			end
 			table.insert(out, { chatType = "RAID", label = "Raid" })
 		elseif ch == "SAY" then
 			table.insert(out, { chatType = "SAY", label = "Say" })
@@ -2969,6 +3259,9 @@ function ns:GetSendTargetsForView(viewId)
 			end
 		end
 	elseif targetView == "PARTY_RAID" then
+		if self:IsInInstanceGroup() then
+			table.insert(out, { chatType = "INSTANCE_CHAT", label = "Instance / BG" })
+		end
 		table.insert(out, { chatType = "PARTY", label = "Party" })
 		table.insert(out, { chatType = "RAID", label = "Raid" })
 	elseif targetView == "SAY_YELL" then
@@ -3571,7 +3864,7 @@ function ns:BuildDMContextMenuItems(channelId)
 			self:DismissDM(channelId)
 		end,
 	})
-	if not dm.isBNet and string.sub(channelId, 1, 8) == "WHISPER:" then
+	if not dm.isBNet and string.sub(channelId, 1, 8) == "WHISPER:" and channelId ~= "WHISPER:SECRET" then
 		table.insert(items, {
 			text = "Ignore " .. displayName,
 			onClick = function()
@@ -3726,15 +4019,29 @@ function ns:HandleDefaultChatAddMessage(text, r, g, b, id)
 	end
 
 	if ns.IsSecret(text) then
+		local color = {
+			r = (not ns.IsSecret(r) and type(r) == "number") and r or 1,
+			g = (not ns.IsSecret(g) and type(g) == "number") and g or 1,
+			b = (not ns.IsSecret(b) and type(b) == "number") and b or 1,
+		}
+		local now = time and time() or 0
+		local formatted = ns.FormatEntry({
+			ts = now,
+			author = nil,
+			text = text,
+			event = "ADDON_OUTPUT",
+			color = color,
+		}) or text
+		self:AddVolatileSecretMessage("UTILITY", now, formatted, color)
 		self.forwardingDefaultChat = true
 		if ns.UI.UtilityFrame then
-			ns.UI.UtilityFrame:AddMessage(text, 1, 1, 1)
+			ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
 		end
 		if self.messagePane then
 			if self.worldDrawerOpen then
-				self.messagePane:AddWorldMessage(text, 1, 1, 1)
+				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
 			else
-				self.messagePane:AddMessage(text, 1, 1, 1)
+				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 			end
 		end
 		self.forwardingDefaultChat = false
@@ -3886,7 +4193,14 @@ function ns:HandleChatEvent(event, ...)
 		end
 
 		if self.sidebar then
-			self.sidebar:EnsureDM(route.channelId, displayAuthor, route.isBNet, bnSenderID, now)
+			local dmLabel = displayAuthor
+			if route.channelId == "WHISPER:SECRET" and not dmLabel then
+				dmLabel = "Whispers (BG)"
+			elseif route.channelId == "BN:SECRET" and (not dmLabel or route.isSecretAuthor) then
+				dmLabel = "BNet (BG)"
+			end
+			local safeBnId = (not ns.IsSecret(bnSenderID)) and bnSenderID or nil
+			self.sidebar:EnsureDM(route.channelId, dmLabel, route.isBNet, safeBnId, now)
 		end
 
 		if dmWasOffline then
@@ -3919,8 +4233,16 @@ function ns:HandleChatEvent(event, ...)
 
 	if route.kind == "UTILITY" then
 		if hasSecret then
+			local formatted = ns.FormatEntry({
+				ts = now,
+				author = nil,
+				text = text,
+				event = event,
+				color = color,
+			}) or text
+			self:AddVolatileSecretMessage("UTILITY", now, formatted, color)
 			if ns.UI.UtilityFrame then
-				ns.UI.UtilityFrame:AddMessage(text, color.r, color.g, color.b)
+				ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
 			end
 			return
 		end
@@ -3990,10 +4312,22 @@ function ns:HandleChatEvent(event, ...)
 			and self:IsViewShowingRoute(self.selectedView, route)
 
 		if hasSecret then
+			local secretAuthor = displayAuthor or (ns.IsSecret(playerName) and playerName or nil)
+			local formatted = ns.FormatEntry({
+				ts = now,
+				author = secretAuthor,
+				text = text,
+				event = event,
+				color = color,
+				channelName = route.channelName,
+				channelIndex = safeIndex,
+				sourceChannel = route.worldCategory,
+			}) or text
+			self:AddVolatileSecretMessage("WORLD", now, formatted, color)
 			if self.worldDrawerOpen and self.messagePane and (self.messagePane:GetWorldSearchQuery() == "") then
-				self.messagePane:AddWorldMessage(text, color.r, color.g, color.b)
+				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
 			elseif showInGroupView and self.messagePane then
-				self.messagePane:AddMessage(text, color.r, color.g, color.b)
+				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 			end
 			self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInGroupView)
 			return
@@ -4063,8 +4397,24 @@ function ns:HandleChatEvent(event, ...)
 	local isVisibleInMain = (not self.worldDrawerOpen) and matchesView
 
 	if hasSecret then
+		local secretAuthor = nil
+		if not route.isGuildSystemNotice and event ~= "CHAT_MSG_TEXT_EMOTE" then
+			secretAuthor = displayAuthor or (ns.IsSecret(playerName) and playerName or nil)
+		end
+		local formatted = ns.FormatEntry({
+			ts = now,
+			author = secretAuthor,
+			text = text,
+			event = event,
+			color = color,
+			bnetID = (not ns.IsSecret(bnSenderID)) and bnSenderID or nil,
+			channelName = route.channelName,
+			channelIndex = safeIndex,
+			sourceChannel = route.sourceChannel or route.worldCategory,
+		}) or text
+		self:AddVolatileSecretMessage(route.channelId, now, formatted, color)
 		if self.messagePane and matchesView then
-			self.messagePane:AddMessage(text, color.r, color.g, color.b)
+			self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 		end
 		if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and self.sidebar then
 			local allowSelected = (self.worldDrawerOpen == true)
@@ -4192,6 +4542,8 @@ eventFrame:RegisterEvent("CHANNEL_UI_UPDATE")
 eventFrame:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE")
 eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+pcall(eventFrame.RegisterEvent, eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -4206,6 +4558,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:InitializeUI()
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		ns:ApplyDefaultChatSuppression()
+		ns:RefreshChatLockdownState()
 		if ns.uiInitialized then
 			ns:SetSidebarMode(ns:GetSidebarMode())
 		end
@@ -4232,8 +4585,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			C_Timer.After(0.25, function()
 				ns:ApplyDefaultChatSuppression()
 				ns:RefreshJoinedChannels()
+				ns:RefreshChatLockdownState()
 			end)
 		end
+	elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
+		ns:RefreshChatLockdownState()
 	elseif event == "GUILD_ROSTER_UPDATE" then
 		ns:RefreshGuildRosterCache()
 	elseif event == "FRIENDLIST_UPDATE" or event == "BN_FRIEND_INFO_CHANGED" or event == "BN_FRIEND_ACCOUNT_ONLINE" or event == "BN_FRIEND_ACCOUNT_OFFLINE" then
@@ -4246,6 +4602,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if ns.inputBar then
 			ns.inputBar:OnCombatStart()
 		end
+		ns:RefreshChatLockdownState()
 		if ns.toast then
 			ns.toast:OnCombatStart()
 		end
@@ -4253,6 +4610,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if ns.inputBar then
 			ns.inputBar:OnCombatEnd()
 		end
+		ns:RefreshChatLockdownState()
 		if ns.toast then
 			ns.toast:OnCombatEnd()
 		end

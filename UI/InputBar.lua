@@ -20,6 +20,7 @@ local TARGET_COLORS = {
 	YELL = { 1.0, 0.25, 0.25 },
 	EMOTE = { 1.0, 0.50, 0.25 },
 	WHISPER = { 1.0, 0.50, 1.0 },
+	REPLY = { 1.0, 0.50, 1.0 },
 	BN_WHISPER = { 0.0, 0.80, 1.0 },
 	CHANNEL = { 1.0, 0.75, 0.75 },
 }
@@ -30,6 +31,67 @@ local function sendChatCompat(msg, chatType, target)
 	elseif SendChatMessage then
 		SendChatMessage(msg, chatType, nil, target)
 	end
+end
+
+local function collectNativeBorderRegions(nativeBox)
+	local regions = {}
+	local seen = {}
+	local function add(r)
+		if r and not seen[r] and r.SetAlpha then
+			seen[r] = true
+			table.insert(regions, r)
+		end
+	end
+	local globalSuffixes = { "Left", "Mid", "Right", "FocusLeft", "FocusMid", "FocusRight" }
+	local boxName = nativeBox and nativeBox.GetName and nativeBox:GetName()
+	if _G and type(boxName) == "string" and boxName ~= "" then
+		for _, suffix in ipairs(globalSuffixes) do
+			add(_G[boxName .. suffix])
+		end
+	elseif _G then
+		for _, suffix in ipairs(globalSuffixes) do
+			add(_G["ChatFrame1EditBox" .. suffix])
+		end
+	end
+	if type(nativeBox) == "table" then
+		for _, field in ipairs({ "left", "mid", "right", "focusLeft", "focusMid", "focusRight" }) do
+			add(nativeBox[field])
+		end
+	end
+	return regions
+end
+
+local function getNativeSlashPrefix(target)
+	if type(target) ~= "table" then
+		return ""
+	end
+	local chatType = target.chatType
+	if chatType == "GUILD" then
+		return "/g "
+	elseif chatType == "OFFICER" then
+		return "/o "
+	elseif chatType == "PARTY" then
+		return "/p "
+	elseif chatType == "RAID" then
+		return "/ra "
+	elseif chatType == "RAID_WARNING" then
+		return "/rw "
+	elseif chatType == "INSTANCE_CHAT" then
+		return "/i "
+	elseif chatType == "SAY" then
+		return "/s "
+	elseif chatType == "YELL" then
+		return "/y "
+	elseif chatType == "EMOTE" then
+		return "/e "
+	elseif chatType == "CHANNEL" and type(target.target) == "number" then
+		return "/" .. tostring(target.target) .. " "
+	elseif chatType == "WHISPER" and type(target.target) == "string" and target.target ~= "" then
+		return "/w " .. target.target .. " "
+	elseif chatType == "REPLY" then
+		return "/r "
+	end
+	return ""
 end
 
 local function isTrimmedEmpty(text)
@@ -85,6 +147,7 @@ function InputBar:Create(parent, addon)
 	self.addon = addon
 	self.parent = parent
 	self.inCombat = InCombatLockdown and InCombatLockdown() or false
+	self.inChatLockdown = self:IsChatMessagingLockdown()
 	self.isFocused = false
 	self.currentViewId = "HOME"
 	self.allowNativeChatOnce = false
@@ -92,6 +155,11 @@ function InputBar:Create(parent, addon)
 	self.pendingCombatSlash = nil
 	self.redirectPending = false
 	self.updatingNativeAlpha = false
+	self.nativeDocked = false
+	self.nativeDockedFocused = false
+	self.pendingNativeDockSync = false
+	self.savedNativeLayout = nil
+	self.savedNativeBorderAlphas = {}
 	self.lastLinkInsertTime = nil
 	self.lastLinkInsertText = nil
 	self.pendingBNetTellTarget = nil
@@ -200,10 +268,18 @@ function InputBar:Create(parent, addon)
 	end)
 	pill:SetScript("OnEnter", function(btn)
 		local targets = addon and addon.GetSendTargetsForView and addon:GetSendTargetsForView(self.currentViewId)
-		if type(targets) == "table" and #targets >= 2 and GameTooltip and GameTooltip.SetOwner then
+		local hasTargets = type(targets) == "table" and #targets >= 2
+		if (hasTargets or self.inChatLockdown) and GameTooltip and GameTooltip.SetOwner then
 			GameTooltip:SetOwner(btn, "ANCHOR_TOPLEFT")
-			GameTooltip:AddLine("Switch Chat Channel", 1, 0.84, 0.35)
-			GameTooltip:AddLine("Click to choose which channel to type into", 0.78, 0.86, 0.96, true)
+			if hasTargets then
+				GameTooltip:AddLine("Switch Chat Channel", 1, 0.84, 0.35)
+				GameTooltip:AddLine("Click to choose which channel to type into", 0.78, 0.86, 0.96, true)
+			else
+				GameTooltip:AddLine("Native Chat Handoff", 1, 0.84, 0.35)
+			end
+			if self.inChatLockdown then
+				GameTooltip:AddLine("WoW locks addon chat sending in Battlegrounds and active instances. Pressing Enter or clicking the input box opens native chat pre-filled for this channel.", 0.95, 0.78, 0.42, true)
+			end
 			GameTooltip:Show()
 		end
 	end)
@@ -235,6 +311,20 @@ function InputBar:Create(parent, addon)
 	editBox:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
 	editBox:SetHeight(20)
 	self.editBox = editBox
+
+	local lockdownHint = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	lockdownHint:SetPoint("LEFT", editBox, "LEFT", 2, 0)
+	lockdownHint:SetPoint("RIGHT", editBox, "RIGHT", -2, 0)
+	lockdownHint:SetJustifyH("LEFT")
+	if lockdownHint.SetWordWrap then
+		lockdownHint:SetWordWrap(false)
+	end
+	lockdownHint:SetText("Click or press Enter for native chat")
+	lockdownHint:SetTextColor(0.76, 0.68, 0.42)
+	if lockdownHint.Hide then
+		lockdownHint:Hide()
+	end
+	self.lockdownHint = lockdownHint
 
 	local function buildParserContext(text)
 		local replyCtx = addon and addon.GetLastReply and addon:GetLastReply() or nil
@@ -448,6 +538,12 @@ function InputBar:Create(parent, addon)
 			if BNSendWhisper then
 				pcall(BNSendWhisper, t.bnetID, text)
 			end
+		elseif self:IsChatMessagingLockdown() or t.chatType == "REPLY" then
+			box:AddHistoryLine(text)
+			box:SetText("")
+			box:ClearFocus()
+			self:OpenNativeChatForTarget(t, text)
+			return
 		elseif t.chatType == "WHISPER" and t.target then
 			if addon and addon.RecordWhisperAttempt then
 				addon:RecordWhisperAttempt("WHISPER", t.target, nil)
@@ -493,7 +589,32 @@ function InputBar:Create(parent, addon)
 		box:ClearFocus()
 	end)
 
-	editBox:SetScript("OnEditFocusGained", function()
+	editBox:SetScript("OnEditFocusGained", function(box)
+		if self:IsChatMessagingLockdown() and self.target and self.target.chatType ~= "BN_WHISPER" and ChatFrame1EditBox then
+			local canOpenNative = (ChatFrameUtil and type(ChatFrameUtil.OpenChat) == "function")
+				or (type(ChatFrame_OpenChat) == "function")
+				or (self.target.chatType == "WHISPER"
+					and ((ChatFrameUtil and type(ChatFrameUtil.SendTell) == "function") or type(ChatFrame_SendTell) == "function"))
+				or (self.target.chatType == "REPLY"
+					and ((ChatFrameUtil and type(ChatFrameUtil.ReplyTell) == "function") or type(ChatFrame_ReplyTell) == "function"))
+			if canOpenNative then
+				local draft = ""
+				if box and box.GetText then
+					local raw = box:GetText()
+					if not (addon and addon.IsSecret and addon.IsSecret(raw)) and type(raw) == "string" then
+						draft = raw
+					end
+				end
+				if box and box.SetText then
+					box:SetText("")
+				end
+				if self:OpenNativeChatForTarget(self.target, draft) then
+					self.isFocused = false
+					self:UpdatePill()
+					return
+				end
+			end
+		end
 		self.isFocused = true
 		self:UpdatePill()
 	end)
@@ -584,8 +705,31 @@ function InputBar:Create(parent, addon)
 
 	if not self.nativeBoxHooked and ChatFrame1EditBox and ChatFrame1EditBox.HookScript then
 		self.nativeBoxHooked = true
+		local function activateNativeBox(nativeBox)
+			if nativeBox.SetIgnoreParentAlpha then
+				nativeBox:SetIgnoreParentAlpha(true)
+			end
+			self:SetNativeBoxAlpha(nativeBox, 1)
+			if self.nativeDocked then
+				self:SetDockedNativeFocusVisual(true)
+				if InCombatLockdown and InCombatLockdown() then
+					self.pendingNativeDockSync = true
+				elseif nativeBox.EnableMouse then
+					nativeBox:EnableMouse(true)
+				end
+			end
+		end
+
 		ChatFrame1EditBox:HookScript("OnEditFocusLost", function(nativeBox)
 			self.allowNativeChatOnce = false
+			self:SetDockedNativeFocusVisual(false)
+			if self.nativeDocked then
+				if InCombatLockdown and InCombatLockdown() then
+					self.pendingNativeDockSync = true
+				elseif nativeBox.EnableMouse then
+					nativeBox:EnableMouse(false)
+				end
+			end
 			local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
 			local inEditMode = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
 			if shouldSuppress and not inEditMode then
@@ -602,18 +746,17 @@ function InputBar:Create(parent, addon)
 				return
 			end
 			if self.allowNativeChatOnce then
-				if nativeBox.SetIgnoreParentAlpha then
-					nativeBox:SetIgnoreParentAlpha(true)
-				end
-				self:SetNativeBoxAlpha(nativeBox, 1)
+				activateNativeBox(nativeBox)
 				return
 			end
 			if IsControlKeyDown and IsControlKeyDown() then
 				self.allowNativeChatOnce = true
-				if nativeBox.SetIgnoreParentAlpha then
-					nativeBox:SetIgnoreParentAlpha(true)
-				end
-				self:SetNativeBoxAlpha(nativeBox, 1)
+				activateNativeBox(nativeBox)
+				return
+			end
+			if self:IsChatMessagingLockdown() then
+				self.allowNativeChatOnce = true
+				activateNativeBox(nativeBox)
 				return
 			end
 			local mainVisible = addon and addon.mainFrame and addon.mainFrame.IsShown and addon.mainFrame:IsShown()
@@ -627,7 +770,7 @@ function InputBar:Create(parent, addon)
 			local function performRedirect()
 				self.redirectPending = false
 				if self.allowNativeChatOnce then
-					self:SetNativeBoxAlpha(nativeBox, 1)
+					activateNativeBox(nativeBox)
 					return
 				end
 
@@ -731,6 +874,7 @@ function InputBar:Create(parent, addon)
 	if self.inCombat then
 		self:OnCombatStart()
 	end
+	self:SyncNativeEditBoxDock()
 	return self
 end
 
@@ -782,6 +926,202 @@ function InputBar:SetNativeBoxAlpha(nativeBox, alpha)
 	self.updatingNativeAlpha = false
 end
 
+function InputBar:SetNativeBorderChromeHidden(nativeBox, hide)
+	if not nativeBox then
+		return
+	end
+	self.savedNativeBorderAlphas = self.savedNativeBorderAlphas or {}
+	for _, region in ipairs(collectNativeBorderRegions(nativeBox)) do
+		if hide then
+			if self.savedNativeBorderAlphas[region] == nil and region.GetAlpha then
+				self.savedNativeBorderAlphas[region] = region:GetAlpha()
+			end
+			region:SetAlpha(0)
+		else
+			local orig = self.savedNativeBorderAlphas[region]
+			if orig ~= nil then
+				region:SetAlpha(orig)
+			end
+		end
+	end
+end
+
+function InputBar:SetDockedNativeFocusVisual(isFocused)
+	self.nativeDockedFocused = (isFocused == true) and (self.nativeDocked == true)
+	if self.nativeDockedFocused then
+		if self.pill and self.pill.Hide then
+			self.pill:Hide()
+		end
+		if self.editBox and self.editBox.Hide then
+			self.editBox:Hide()
+		end
+		if self.lockdownHint and self.lockdownHint.Hide then
+			self.lockdownHint:Hide()
+		end
+		if self.typingBadge and self.typingBadge.Hide then
+			self.typingBadge:Hide()
+		end
+		if self.inCombat then
+			if self.bar and self.bar.SetBackdropColor then
+				self.bar:SetBackdropColor(0.18, 0.03, 0.03, 0.98)
+			end
+			if self.bar and self.bar.SetBackdropBorderColor then
+				self.bar:SetBackdropBorderColor(1.0, 0.25, 0.20, 0.95)
+			end
+			if self.focusOutline then
+				if self.focusOutline.edges then
+					for _, edge in ipairs(self.focusOutline.edges) do
+						edge:SetColorTexture(1.0, 0.22, 0.18, 1.0)
+					end
+				end
+				if self.focusOutline.Show then
+					self.focusOutline:Show()
+				end
+				if self.focusOutline.pulseAnim and self.focusOutline.pulseAnim.IsPlaying and not self.focusOutline.pulseAnim:IsPlaying() then
+					self.focusOutline.pulseAnim:Play()
+				end
+			end
+		else
+			if self.bar and self.bar.SetBackdropColor then
+				self.bar:SetBackdropColor(0.06, 0.05, 0.04, 0.98)
+			end
+			if self.bar and self.bar.SetBackdropBorderColor then
+				self.bar:SetBackdropBorderColor(0.95, 0.78, 0.35, 0.95)
+			end
+			if self.focusOutline then
+				if self.focusOutline.pulseAnim and self.focusOutline.pulseAnim.IsPlaying and self.focusOutline.pulseAnim:IsPlaying() then
+					self.focusOutline.pulseAnim:Stop()
+				end
+				if self.focusOutline.SetAlpha then
+					self.focusOutline:SetAlpha(1.0)
+				end
+				if self.focusOutline.edges then
+					for _, edge in ipairs(self.focusOutline.edges) do
+						edge:SetColorTexture(0.95, 0.78, 0.35, 0.95)
+					end
+				end
+				if self.focusOutline.Show then
+					self.focusOutline:Show()
+				end
+			end
+		end
+	else
+		if self.pill and self.pill.Show then
+			self.pill:Show()
+		end
+		if self.editBox and self.editBox.Show then
+			self.editBox:Show()
+		end
+		self:UpdatePill()
+	end
+end
+
+function InputBar:ShouldDockNativeEditBox()
+	if not ChatFrame1EditBox or not self.bar then
+		return false
+	end
+	if not (self.addon and self.addon.IsSuppressDefaultChat and self.addon:IsSuppressDefaultChat()) then
+		return false
+	end
+	if self.addon.mainFrame and self.addon.mainFrame.IsShown and not self.addon.mainFrame:IsShown() then
+		return false
+	end
+	if EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive() then
+		return false
+	end
+	return true
+end
+
+function InputBar:SyncNativeEditBoxDock()
+	if not ChatFrame1EditBox or not self.bar then
+		return
+	end
+	if InCombatLockdown and InCombatLockdown() then
+		self.pendingNativeDockSync = true
+		return
+	end
+	self.pendingNativeDockSync = false
+
+	local shouldDock = self:ShouldDockNativeEditBox()
+	if shouldDock then
+		if not self.savedNativeLayout then
+			local points = {}
+			if ChatFrame1EditBox.GetNumPoints and ChatFrame1EditBox.GetPoint then
+				local numPts = ChatFrame1EditBox:GetNumPoints() or 0
+				for i = 1, numPts do
+					local pt, relTo, relPt, x, y = ChatFrame1EditBox:GetPoint(i)
+					if pt then
+						table.insert(points, { pt, relTo, relPt, x or 0, y or 0 })
+					end
+				end
+			end
+			self.savedNativeLayout = {
+				points = points,
+				strata = ChatFrame1EditBox.GetFrameStrata and ChatFrame1EditBox:GetFrameStrata() or nil,
+				level = ChatFrame1EditBox.GetFrameLevel and ChatFrame1EditBox:GetFrameLevel() or nil,
+				mouseEnabled = ChatFrame1EditBox.IsMouseEnabled and ChatFrame1EditBox:IsMouseEnabled() or nil,
+			}
+		end
+
+		if ChatFrame1EditBox.ClearAllPoints and ChatFrame1EditBox.SetPoint then
+			ChatFrame1EditBox:ClearAllPoints()
+			ChatFrame1EditBox:SetPoint("TOPLEFT", self.bar, "TOPLEFT", 2, -1)
+			ChatFrame1EditBox:SetPoint("BOTTOMRIGHT", self.bar, "BOTTOMRIGHT", -2, 1)
+		end
+		if ChatFrame1EditBox.SetIgnoreParentAlpha then
+			ChatFrame1EditBox:SetIgnoreParentAlpha(true)
+		end
+		if ChatFrame1EditBox.SetFrameStrata and self.bar.GetFrameStrata then
+			local strata = self.bar:GetFrameStrata()
+			if strata then
+				ChatFrame1EditBox:SetFrameStrata(strata)
+			end
+		end
+		if ChatFrame1EditBox.SetFrameLevel and self.bar.GetFrameLevel then
+			local barLvl = self.bar:GetFrameLevel() or 1
+			ChatFrame1EditBox:SetFrameLevel(barLvl + 10)
+		end
+		self:SetNativeBorderChromeHidden(ChatFrame1EditBox, true)
+		self.nativeDocked = true
+
+		local isNativeFocused = (ChatFrame1EditBox.HasFocus and ChatFrame1EditBox:HasFocus() == true) or false
+		if ChatFrame1EditBox.EnableMouse then
+			ChatFrame1EditBox:EnableMouse(isNativeFocused)
+		end
+		if isNativeFocused then
+			self:SetDockedNativeFocusVisual(true)
+		else
+			self:SetDockedNativeFocusVisual(false)
+			if not self:IsNativeChatAllowed() then
+				self:SetNativeBoxAlpha(ChatFrame1EditBox, 0)
+			end
+		end
+	elseif self.nativeDocked then
+		self:SetDockedNativeFocusVisual(false)
+		self:SetNativeBorderChromeHidden(ChatFrame1EditBox, false)
+		local saved = self.savedNativeLayout
+		if saved then
+			if ChatFrame1EditBox.ClearAllPoints and ChatFrame1EditBox.SetPoint and type(saved.points) == "table" and #saved.points > 0 then
+				ChatFrame1EditBox:ClearAllPoints()
+				for _, p in ipairs(saved.points) do
+					ChatFrame1EditBox:SetPoint(p[1], p[2], p[3], p[4], p[5])
+				end
+			end
+			if saved.strata and ChatFrame1EditBox.SetFrameStrata then
+				ChatFrame1EditBox:SetFrameStrata(saved.strata)
+			end
+			if saved.level and ChatFrame1EditBox.SetFrameLevel then
+				ChatFrame1EditBox:SetFrameLevel(saved.level)
+			end
+		end
+		if ChatFrame1EditBox.EnableMouse then
+			local restoreMouse = (saved and saved.mouseEnabled ~= nil) and saved.mouseEnabled or true
+			ChatFrame1EditBox:EnableMouse(restoreMouse)
+		end
+		self.nativeDocked = false
+	end
+end
+
 function InputBar:OpenNativeChat(prefill)
 	self.allowNativeChatOnce = true
 	if self.editBox then
@@ -797,6 +1137,85 @@ function InputBar:OpenNativeChat(prefill)
 	if openFn then
 		openFn(prefill or "")
 	end
+end
+
+function InputBar:IsChatMessagingLockdown()
+	if self.addon and type(self.addon.IsChatMessagingLockdown) == "function" then
+		return self.addon:IsChatMessagingLockdown() == true
+	end
+	if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function" then
+		local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+		if ok and not (self.addon and self.addon.IsSecret and self.addon.IsSecret(locked)) and locked == true then
+			return true
+		end
+	end
+	return false
+end
+
+function InputBar:UpdateLockdownState()
+	self.inChatLockdown = self:IsChatMessagingLockdown()
+	self:UpdatePill()
+end
+
+function InputBar:OpenNativeChatForTarget(target, bodyText)
+	self.allowNativeChatOnce = true
+	self.pendingWhisperTellTarget = nil
+	self.pendingWhisperTellTime = nil
+	self.pendingBNetTellTarget = nil
+	self.pendingBNetTellTime = nil
+	if self.editBox and self.editBox.ClearFocus then
+		self.editBox:ClearFocus()
+	end
+	if ChatFrame1EditBox then
+		if ChatFrame1EditBox.SetIgnoreParentAlpha then
+			ChatFrame1EditBox:SetIgnoreParentAlpha(true)
+		end
+		self:SetNativeBoxAlpha(ChatFrame1EditBox, 1)
+	end
+
+	local body = (type(bodyText) == "string") and bodyText or ""
+	if type(target) == "table" and target.chatType == "REPLY" then
+		local replyFn = (ChatFrameUtil and type(ChatFrameUtil.ReplyTell) == "function" and ChatFrameUtil.ReplyTell)
+			or (type(ChatFrame_ReplyTell) == "function" and ChatFrame_ReplyTell)
+			or nil
+		if replyFn then
+			pcall(replyFn)
+			if body ~= "" and ChatFrame1EditBox and ChatFrame1EditBox.SetText then
+				ChatFrame1EditBox:SetText(body)
+				if ChatFrame1EditBox.SetCursorPosition then
+					ChatFrame1EditBox:SetCursorPosition(#body)
+				end
+			end
+			return true
+		end
+	end
+	if type(target) == "table" and target.chatType == "WHISPER" and type(target.target) == "string" and target.target ~= "" then
+		local tellFn = (ChatFrameUtil and type(ChatFrameUtil.SendTell) == "function" and ChatFrameUtil.SendTell)
+			or (type(ChatFrame_SendTell) == "function" and ChatFrame_SendTell)
+			or nil
+		if tellFn then
+			pcall(tellFn, target.target)
+			self.pendingWhisperTellTarget = nil
+			self.pendingWhisperTellTime = nil
+			if body ~= "" and ChatFrame1EditBox and ChatFrame1EditBox.SetText then
+				ChatFrame1EditBox:SetText(body)
+				if ChatFrame1EditBox.SetCursorPosition then
+					ChatFrame1EditBox:SetCursorPosition(#body)
+				end
+			end
+			return true
+		end
+	end
+
+	local prefix = getNativeSlashPrefix(target)
+	local openFn = (ChatFrameUtil and type(ChatFrameUtil.OpenChat) == "function" and ChatFrameUtil.OpenChat)
+		or (type(ChatFrame_OpenChat) == "function" and ChatFrame_OpenChat)
+		or nil
+	if openFn then
+		pcall(openFn, prefix .. body)
+		return true
+	end
+	return false
 end
 
 function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
@@ -853,7 +1272,7 @@ function InputBar:ApplyParsedTarget(parsed)
 		label = parsed.label or parsed.chatType,
 	}
 	if parsed.chatType == "GUILD" or parsed.chatType == "OFFICER" or parsed.chatType == "PARTY" or parsed.chatType == "RAID"
-		or parsed.chatType == "RAID_WARNING" or parsed.chatType == "SAY" or parsed.chatType == "YELL"
+		or parsed.chatType == "RAID_WARNING" or parsed.chatType == "INSTANCE_CHAT" or parsed.chatType == "SAY" or parsed.chatType == "YELL"
 	then
 		self.lastSocialTarget = {
 			chatType = parsed.chatType,
@@ -895,11 +1314,18 @@ function InputBar:SetTargetFromView(channelId, dmInfo)
 		self.target = { chatType = "GUILD", label = "Guild" }
 		self.lastSocialTarget = { chatType = "GUILD", label = "Guild" }
 	elseif self.currentViewId == "PARTY_RAID" then
-		local inRaid = IsInRaid and IsInRaid()
-		local chatType = inRaid and "RAID" or "PARTY"
-		local label = inRaid and "Raid" or "Party"
-		self.target = { chatType = chatType, label = label }
-		self.lastSocialTarget = { chatType = chatType, label = label }
+		local inInst = (self.addon and self.addon.IsInInstanceGroup and self.addon:IsInInstanceGroup())
+			or (IsInGroup and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE))
+		if inInst then
+			self.target = { chatType = "INSTANCE_CHAT", label = "Instance / BG" }
+			self.lastSocialTarget = { chatType = "INSTANCE_CHAT", label = "Instance / BG" }
+		else
+			local inRaid = IsInRaid and IsInRaid()
+			local chatType = inRaid and "RAID" or "PARTY"
+			local label = inRaid and "Raid" or "Party"
+			self.target = { chatType = chatType, label = label }
+			self.lastSocialTarget = { chatType = chatType, label = label }
+		end
 	elseif self.currentViewId == "SAY_YELL" then
 		self.target = { chatType = "SAY", label = "Say" }
 		self.lastSocialTarget = { chatType = "SAY", label = "Say" }
@@ -941,6 +1367,13 @@ function InputBar:SetTargetFromView(channelId, dmInfo)
 				}
 			end
 		end
+	elseif self.currentViewId == "WHISPER:SECRET" or self.currentViewId == "BN:SECRET" then
+		self.target = {
+			chatType = "REPLY",
+			target = nil,
+			bnetID = nil,
+			label = "Reply (/r)",
+		}
 	elseif string.sub(self.currentViewId, 1, 8) == "WHISPER:" then
 		local targetName = (dmInfo and dmInfo.displayName) or string.sub(self.currentViewId, 9)
 		self.target = {
@@ -963,6 +1396,10 @@ end
 
 function InputBar:UpdatePill()
 	if not self.pillText or not self.pill then
+		return
+	end
+	if self.nativeDockedFocused then
+		self:SetDockedNativeFocusVisual(true)
 		return
 	end
 
@@ -989,8 +1426,11 @@ function InputBar:UpdatePill()
 		basePrefix = basePrefix .. " (Offline)"
 	end
 
+	self.inChatLockdown = self:IsChatMessagingLockdown()
 	if self.inCombat then
 		self.pillText:SetText("[Combat -> " .. basePrefix .. "] >")
+	elseif self.inChatLockdown and t.chatType ~= "BN_WHISPER" then
+		self.pillText:SetText("[Native -> " .. basePrefix .. "] >")
 	else
 		self.pillText:SetText("[" .. basePrefix .. "] >")
 	end
@@ -1102,6 +1542,19 @@ function InputBar:UpdatePill()
 	end
 
 	local badgeShown = self:UpdateTypingBadge(r, g, b)
+
+	if self.lockdownHint then
+		local rawBoxText = self.editBox and self.editBox.GetText and self.editBox:GetText() or ""
+		local boxEmpty = (not (self.addon and self.addon.IsSecret and self.addon.IsSecret(rawBoxText)))
+			and (type(rawBoxText) ~= "string" or rawBoxText == "")
+		if self.inChatLockdown and not focused and t.chatType ~= "BN_WHISPER" and boxEmpty then
+			if self.lockdownHint.Show then
+				self.lockdownHint:Show()
+			end
+		elseif self.lockdownHint.Hide then
+			self.lockdownHint:Hide()
+		end
+	end
 
 	if self.editBox and self.editBox.ClearAllPoints and self.editBox.SetPoint and self.bar then
 		self.editBox:ClearAllPoints()
@@ -1573,6 +2026,9 @@ function InputBar:OnCombatEnd()
 	self.pendingCombatSlash = nil
 	if self.editBox then
 		self.editBox:EnableMouse(true)
+	end
+	if self.pendingNativeDockSync then
+		self:SyncNativeEditBoxDock()
 	end
 	self:UpdatePill()
 end
