@@ -254,6 +254,15 @@ function MainFrame:Create(addon)
 	title:SetTextColor(1, 0.84, 0.35)
 	frame.title = title
 
+	local bgModeBadge = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	bgModeBadge:SetPoint("RIGHT", header, "RIGHT", -8, 0)
+	bgModeBadge:SetText("Native chat in BG")
+	bgModeBadge:SetTextColor(0.95, 0.78, 0.35)
+	if bgModeBadge.Hide then
+		bgModeBadge:Hide()
+	end
+	frame.bgModeBadge = bgModeBadge
+
 	-- World / Trade Toggle Button (top-right, Phase 3 swap & keyword alert)
 	local worldBtn = CreateFrame("Button", nil, header, "BackdropTemplate")
 	worldBtn:SetSize(114, 20)
@@ -712,6 +721,52 @@ function MainFrame:SetSidebarUnreadDMCount(count)
 		end
 		if btn.SetBackdropBorderColor then
 			btn:SetBackdropBorderColor(0.65, 0.55, 0.28, 0.85)
+		end
+	end
+end
+
+function MainFrame:SetBGNativeMode(active)
+	self.bgNativeMode = active and true or false
+	local frame = self.frame
+	if not frame then
+		return
+	end
+	if self.bgNativeMode then
+		if not self.savedFrameStrata and frame.GetFrameStrata then
+			self.savedFrameStrata = frame:GetFrameStrata()
+		end
+		if frame.SetFrameStrata then
+			frame:SetFrameStrata("BACKGROUND")
+		end
+		for _, w in ipairs({ frame.body, frame.sidebarToggleBtn, frame.worldButton, frame.combatButton, frame.pillsHolder }) do
+			if w and w.Hide then
+				w:Hide()
+			end
+		end
+		if frame.bgModeBadge and frame.bgModeBadge.Show then
+			frame.bgModeBadge:Show()
+		end
+		if frame.iconBtn and frame.header and frame.iconBtn.ClearAllPoints and frame.iconBtn.SetPoint then
+			frame.iconBtn:ClearAllPoints()
+			frame.iconBtn:SetPoint("LEFT", frame.header, "LEFT", 6, 0)
+		end
+	else
+		if frame.SetFrameStrata then
+			frame:SetFrameStrata(self.savedFrameStrata or "MEDIUM")
+		end
+		self.savedFrameStrata = nil
+		for _, w in ipairs({ frame.body, frame.sidebarToggleBtn, frame.worldButton, frame.pillsHolder }) do
+			if w and w.Show then
+				w:Show()
+			end
+		end
+		self:SetCombatButtonVisible(self.combatButtonVisible)
+		if frame.bgModeBadge and frame.bgModeBadge.Hide then
+			frame.bgModeBadge:Hide()
+		end
+		if frame.iconBtn and frame.sidebarToggleBtn and frame.iconBtn.ClearAllPoints and frame.iconBtn.SetPoint then
+			frame.iconBtn:ClearAllPoints()
+			frame.iconBtn:SetPoint("LEFT", frame.sidebarToggleBtn, "RIGHT", 5, 0)
 		end
 	end
 end

@@ -329,17 +329,18 @@ function InputBar:Create(parent, addon)
 	end
 	self.lockdownHint = lockdownHint
 
+	local resolveChannelFn = nil
+	if addon and addon.ResolveChannelNumber then
+		resolveChannelFn = function(num)
+			return addon:ResolveChannelNumber(num)
+		end
+	end
+
 	local function buildParserContext(text)
 		local replyCtx = addon and addon.GetLastReply and addon:GetLastReply() or nil
 		local candidates = nil
-		if type(text) == "string" and string.sub(text, 1, 1) == "/" and addon and addon.GetWhisperCandidates then
-			candidates = addon:GetWhisperCandidates()
-		end
-		local resolveChannelFn = nil
-		if addon and addon.ResolveChannelNumber then
-			resolveChannelFn = function(num)
-				return addon:ResolveChannelNumber(num)
-			end
+		if type(text) == "string" and string.match(text, "^/[wWtT]%a*%s+%S+%s") ~= nil then
+			candidates = self:GetCachedWhisperCandidates()
 		end
 		return {
 			lastReply = replyCtx,
@@ -359,6 +360,24 @@ function InputBar:Create(parent, addon)
 			return
 		end
 		if type(text) ~= "string" then
+			return
+		end
+		if self.slashKeyOpenedAt ~= nil then
+			local openedAt = self.slashKeyOpenedAt
+			self.slashKeyOpenedAt = nil
+			local elapsed = (GetTime and (GetTime() - openedAt)) or 0
+			if text == "//" and elapsed >= 0 and elapsed <= 0.05 then
+				box:SetText("/")
+				if box.SetCursorPosition then
+					box:SetCursorPosition(1)
+				end
+				return
+			end
+		end
+		if string.byte(text, 1) ~= 47 then
+			if self.autoCompleteVisible then
+				self:HideAutoComplete()
+			end
 			return
 		end
 		if addon and addon.slashParser then
@@ -421,6 +440,7 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnEnterPressed", function(box)
+		self.cachedWhisperCandidates = nil
 		self:HideTargetDropdown()
 		if IsControlKeyDown and IsControlKeyDown() then
 			self:HideAutoComplete()
@@ -614,6 +634,7 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnEditFocusGained", function(box)
+		self.cachedWhisperCandidates = nil
 		if self:IsChatMessagingLockdown() and self.target and self.target.chatType ~= "BN_WHISPER" and ChatFrame1EditBox then
 			if self:HasNativeBoxSecrets(ChatFrame1EditBox) then
 				if box and box.ClearFocus then
@@ -652,6 +673,8 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnEditFocusLost", function()
+		self.cachedWhisperCandidates = nil
+		self.slashKeyOpenedAt = nil
 		self.isFocused = false
 		self:UpdatePill()
 		if not self.autoCompleteVisible then
@@ -1293,10 +1316,14 @@ function InputBar:UpdateOpenChatKeyOverrides(force)
 		local slashBtn = CreateFrame("Button", "OysterChatOpenSlashButton", UIParent)
 		if openBtn.Hide then openBtn:Hide() end
 		if slashBtn.Hide then slashBtn:Hide() end
-		openBtn:SetScript("OnClick", function()
+		if openBtn.RegisterForClicks then openBtn:RegisterForClicks("AnyDown") end
+		if slashBtn.RegisterForClicks then slashBtn:RegisterForClicks("AnyDown") end
+		openBtn:SetScript("OnClick", function(_, _, down)
+			if down == false then return end
 			self:OpenFromKeybind(nil)
 		end)
-		slashBtn:SetScript("OnClick", function()
+		slashBtn:SetScript("OnClick", function(_, _, down)
+			if down == false then return end
 			self:OpenFromKeybind("/")
 		end)
 		self.openChatKeyOwner = owner
@@ -1334,105 +1361,17 @@ function InputBar:OpenFromKeybind(prefill)
 	-- If lockdown began before overrides could be cleared (e.g. in combat), the edit box's own
 	-- OnEditFocusGained handler hands off to native chat as usual.
 	self.shownNativeSecretNotice = false
+	self.slashKeyOpenedAt = (prefill == "/") and (GetTime and GetTime() or 0) or nil
 	self:Focus(prefill)
 end
 
 function InputBar:SyncNativeEditBoxDock()
 	self:UpdateOpenChatKeyOverrides()
-	if not ChatFrame1EditBox or not self.bar then
-		return
-	end
 	if InCombatLockdown and InCombatLockdown() then
 		self.pendingNativeDockSync = true
 		return
 	end
 	self.pendingNativeDockSync = false
-
-	local shouldDock = self:ShouldDockNativeEditBox()
-	if shouldDock then
-		if not self.savedNativeLayout then
-			local points = {}
-			if ChatFrame1EditBox.GetNumPoints and ChatFrame1EditBox.GetPoint then
-				local numPts = ChatFrame1EditBox:GetNumPoints() or 0
-				for i = 1, numPts do
-					local pt, relTo, relPt, x, y = ChatFrame1EditBox:GetPoint(i)
-					if pt then
-						table.insert(points, { pt, relTo, relPt, x or 0, y or 0 })
-					end
-				end
-			end
-			self.savedNativeLayout = {
-				points = points,
-				strata = ChatFrame1EditBox.GetFrameStrata and ChatFrame1EditBox:GetFrameStrata() or nil,
-				level = ChatFrame1EditBox.GetFrameLevel and ChatFrame1EditBox:GetFrameLevel() or nil,
-				mouseEnabled = ChatFrame1EditBox.IsMouseEnabled and ChatFrame1EditBox:IsMouseEnabled() or nil,
-			}
-		end
-
-		if ChatFrame1EditBox.ClearAllPoints and ChatFrame1EditBox.SetPoint then
-			ChatFrame1EditBox:ClearAllPoints()
-			ChatFrame1EditBox:SetPoint("TOPLEFT", self.bar, "TOPLEFT", 2, -1)
-			ChatFrame1EditBox:SetPoint("BOTTOMRIGHT", self.bar, "BOTTOMRIGHT", -2, 1)
-		end
-		if ChatFrame1EditBox.SetIgnoreParentAlpha then
-			ChatFrame1EditBox:SetIgnoreParentAlpha(true)
-		end
-		if ChatFrame1EditBox.SetFrameStrata and self.bar.GetFrameStrata then
-			local strata = self.bar:GetFrameStrata()
-			if strata then
-				ChatFrame1EditBox:SetFrameStrata(strata)
-			end
-		end
-		if ChatFrame1EditBox.SetFrameLevel and self.bar.GetFrameLevel then
-			local barLvl = self.bar:GetFrameLevel() or 1
-			ChatFrame1EditBox:SetFrameLevel(barLvl + 10)
-		end
-		self:SetNativeBorderChromeHidden(ChatFrame1EditBox, true)
-		self.nativeDocked = true
-
-		local rawFocused = ChatFrame1EditBox.HasFocus and ChatFrame1EditBox:HasFocus()
-		local isSecretFn = self.addon and self.addon.IsSecret or nil
-		local isNativeFocused
-		if isSecretFn and isSecretFn(rawFocused) then
-			isNativeFocused = (self.nativeDockedFocused == true)
-		else
-			isNativeFocused = (rawFocused == true)
-		end
-		if ChatFrame1EditBox.EnableMouse then
-			ChatFrame1EditBox:EnableMouse(isNativeFocused)
-		end
-		if isNativeFocused then
-			self:SetDockedNativeFocusVisual(true)
-		else
-			self:SetDockedNativeFocusVisual(false)
-			if not self:IsNativeChatAllowed() then
-				self:SetNativeBoxAlpha(ChatFrame1EditBox, 0)
-			end
-		end
-	elseif self.nativeDocked then
-		self:SetDockedNativeFocusVisual(false)
-		self:SetNativeBorderChromeHidden(ChatFrame1EditBox, false)
-		local saved = self.savedNativeLayout
-		if saved then
-			if ChatFrame1EditBox.ClearAllPoints and ChatFrame1EditBox.SetPoint and type(saved.points) == "table" and #saved.points > 0 then
-				ChatFrame1EditBox:ClearAllPoints()
-				for _, p in ipairs(saved.points) do
-					ChatFrame1EditBox:SetPoint(p[1], p[2], p[3], p[4], p[5])
-				end
-			end
-			if saved.strata and ChatFrame1EditBox.SetFrameStrata then
-				ChatFrame1EditBox:SetFrameStrata(saved.strata)
-			end
-			if saved.level and ChatFrame1EditBox.SetFrameLevel then
-				ChatFrame1EditBox:SetFrameLevel(saved.level)
-			end
-		end
-		if ChatFrame1EditBox.EnableMouse then
-			local restoreMouse = (saved and saved.mouseEnabled ~= nil) and saved.mouseEnabled or true
-			ChatFrame1EditBox:EnableMouse(restoreMouse)
-		end
-		self.nativeDocked = false
-	end
 end
 
 function InputBar:OpenNativeChat(prefill)
@@ -2478,6 +2417,13 @@ function InputBar:CommitAutoCompleteCandidate(candidate)
 	end
 end
 
+function InputBar:GetCachedWhisperCandidates()
+	if self.cachedWhisperCandidates == nil then
+		self.cachedWhisperCandidates = self.addon and self.addon.GetWhisperCandidates and self.addon:GetWhisperCandidates() or {}
+	end
+	return self.cachedWhisperCandidates
+end
+
 function InputBar:UpdateAutoComplete(text)
 	local acMod = (ns and ns.AutoComplete) or (self.addon and self.addon.AutoComplete)
 	if not acMod or not acMod.FilterCandidates then
@@ -2498,7 +2444,7 @@ function InputBar:UpdateAutoComplete(text)
 		self:HideAutoComplete()
 		return
 	end
-	local candidates = self.addon and self.addon.GetWhisperCandidates and self.addon:GetWhisperCandidates() or {}
+	local candidates = self:GetCachedWhisperCandidates()
 	local matches = acMod.FilterCandidates(candidates, wq.query, {
 		maxResults = MAX_AUTOCOMPLETE_ROWS,
 		excludeBNet = (wq.kind == "INVITE"),
@@ -2539,6 +2485,8 @@ function InputBar:OnCombatEnd()
 end
 
 function InputBar:ClearFocus()
+	self.cachedWhisperCandidates = nil
+	self.slashKeyOpenedAt = nil
 	self.isFocused = false
 	self.pendingCombatSlash = nil
 	self:HideAutoComplete()

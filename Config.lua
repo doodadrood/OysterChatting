@@ -508,6 +508,9 @@ function Config:RefreshPanel()
 	if c.splitUtilityCheck and addon.IsSplitUtilityWindow then
 		c.splitUtilityCheck:SetChecked(addon:IsSplitUtilityWindow())
 	end
+	if c.bgNativeCheck and addon.IsUseNativeChatInBG then
+		c.bgNativeCheck:SetChecked(addon:IsUseNativeChatInBG())
+	end
 	if c.dmDismissBox then
 		c.dmDismissBox:SetText(tostring(addon:GetDMAutoDismissSeconds()))
 	end
@@ -658,9 +661,17 @@ function Config:RegisterSettingsPanel(addon)
 	splitUtilityCheck:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 0, 2)
 	controls.splitUtilityCheck = splitUtilityCheck
 
+	local bgNativeCheck = createCheckbox(panel, "Use Blizzard native chat in Battlegrounds / Arenas", function(checked)
+		if addon.SetUseNativeChatInBG then
+			addon:SetUseNativeChatInBG(checked)
+		end
+	end)
+	bgNativeCheck:SetPoint("TOPLEFT", splitUtilityCheck, "BOTTOMLEFT", 0, 2)
+	controls.bgNativeCheck = bgNativeCheck
+
 	-- Numeric Settings
 	local timingHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	timingHeader:SetPoint("TOPLEFT", splitUtilityCheck, "BOTTOMLEFT", 2, -10)
+	timingHeader:SetPoint("TOPLEFT", bgNativeCheck, "BOTTOMLEFT", 2, -10)
 	timingHeader:SetText("Timers, Opacity & History")
 
 	local dmLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")

@@ -277,6 +277,7 @@ local DEFAULT_DB = {
 		mentionSound = "SUBTLE",
 		toastDuration = 5,
 		suppressDefaultChat = true,
+		useNativeChatInBG = true,
 		splitUtilityWindow = false,
 		includeUtilityInHome = true,
 		classColorNames = true,
@@ -547,6 +548,8 @@ function ns:RefreshChatLockdownState()
 		end
 	end
 	self.wasInChatLockdown = nowLocked
+	self:SyncBGNativeChatLayout()
+	self:ApplyDefaultChatSuppression()
 	if self.inputBar and self.inputBar.UpdateLockdownState then
 		self.inputBar:UpdateLockdownState()
 	end
@@ -1568,6 +1571,7 @@ function ns:ShowWindows()
 	if self.utilityFrame and self.utilityFrame.Show and self:IsSplitUtilityWindow() then
 		self.utilityFrame:Show()
 	end
+	self:SyncBGNativeChatLayout()
 	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
 		self.inputBar:SyncNativeEditBoxDock()
 	end
@@ -1580,6 +1584,7 @@ function ns:HideWindows()
 	if self.utilityFrame and self.utilityFrame.Hide then
 		self.utilityFrame:Hide()
 	end
+	self:SyncBGNativeChatLayout()
 	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
 		self.inputBar:SyncNativeEditBoxDock()
 	end
@@ -1614,6 +1619,86 @@ function ns:IsSuppressDefaultChat()
 		return self.db.profile.suppressDefaultChat and true or false
 	end
 	return true
+end
+
+function ns:IsUseNativeChatInBG()
+	if self.db and self.db.profile and self.db.profile.useNativeChatInBG ~= nil then
+		return self.db.profile.useNativeChatInBG and true or false
+	end
+	return true
+end
+
+function ns:SetUseNativeChatInBG(enabled)
+	if self.db and self.db.profile then
+		self.db.profile.useNativeChatInBG = enabled and true or false
+	end
+	self:RefreshChatLockdownState()
+end
+
+function ns:IsBGNativeChatModeActive()
+	return self:IsUseNativeChatInBG() and self:IsChatMessagingLockdown()
+end
+
+function ns:SyncBGNativeChatLayout()
+	if InCombatLockdown and InCombatLockdown() then
+		self.pendingBGNativeLayoutSync = true
+		return
+	end
+	self.pendingBGNativeLayoutSync = false
+
+	local bgNative = self:IsBGNativeChatModeActive()
+	if ns.UI and ns.UI.MainFrame and ns.UI.MainFrame.SetBGNativeMode then
+		ns.UI.MainFrame:SetBGNativeMode(bgNative)
+	end
+
+	local inEditMode = EditModeManagerFrame
+		and EditModeManagerFrame.IsEditModeActive
+		and EditModeManagerFrame:IsEditModeActive()
+	local mainShown = self.mainFrame and self.mainFrame.IsShown and self.mainFrame:IsShown()
+	local wantDocked = bgNative and not inEditMode and mainShown and self.mainFrame and self.mainFrame.body ~= nil
+
+	if wantDocked and ChatFrame1 then
+		if not self.savedBGNativeChatFrameLayout then
+			local points = {}
+			if ChatFrame1.GetNumPoints and ChatFrame1.GetPoint then
+				local numPts = ChatFrame1:GetNumPoints() or 0
+				for i = 1, numPts do
+					local okPt, pt, relTo, relPt, x, y = pcall(ChatFrame1.GetPoint, ChatFrame1, i)
+					if okPt and pt then
+						table.insert(points, { pt, relTo, relPt, x or 0, y or 0 })
+					end
+				end
+			end
+			local w = (ChatFrame1.GetWidth and ChatFrame1:GetWidth()) or nil
+			local h = (ChatFrame1.GetHeight and ChatFrame1:GetHeight()) or nil
+			self.savedBGNativeChatFrameLayout = {
+				points = points,
+				width = (not ns.IsSecret(w) and type(w) == "number" and w > 0) and w or nil,
+				height = (not ns.IsSecret(h) and type(h) == "number" and h > 0) and h or nil,
+			}
+		end
+		if ChatFrame1.ClearAllPoints and ChatFrame1.SetPoint then
+			pcall(ChatFrame1.ClearAllPoints, ChatFrame1)
+			pcall(ChatFrame1.SetPoint, ChatFrame1, "TOPLEFT", self.mainFrame.body, "TOPLEFT", 28, -28)
+			pcall(ChatFrame1.SetPoint, ChatFrame1, "BOTTOMRIGHT", self.mainFrame.body, "BOTTOMRIGHT", -8, 36)
+		end
+		self.bgNativeChatFrameDocked = true
+	elseif self.bgNativeChatFrameDocked and ChatFrame1 then
+		local saved = self.savedBGNativeChatFrameLayout
+		if saved then
+			if ChatFrame1.ClearAllPoints and ChatFrame1.SetPoint and type(saved.points) == "table" and #saved.points > 0 then
+				pcall(ChatFrame1.ClearAllPoints, ChatFrame1)
+				for _, p in ipairs(saved.points) do
+					pcall(ChatFrame1.SetPoint, ChatFrame1, p[1], p[2], p[3], p[4], p[5])
+				end
+			end
+			if ChatFrame1.SetSize and type(saved.width) == "number" and saved.width > 0 and type(saved.height) == "number" and saved.height > 0 then
+				pcall(ChatFrame1.SetSize, ChatFrame1, saved.width, saved.height)
+			end
+		end
+		self.bgNativeChatFrameDocked = false
+		self.savedBGNativeChatFrameLayout = nil
+	end
 end
 
 local function isInsideNativeEditBox(obj)
@@ -1714,7 +1799,7 @@ function ns:LockFrameAlpha(frame)
 	self.alphaLockedFrames[frame] = true
 
 	hooksecurefunc(frame, "SetAlpha", function(f, alpha)
-		if self.applyingSuppression or not self:IsSuppressDefaultChat() then
+		if self.applyingSuppression or not self:IsSuppressDefaultChat() or self:IsBGNativeChatModeActive() then
 			return
 		end
 		if InCombatLockdown and InCombatLockdown() then
@@ -1731,7 +1816,7 @@ function ns:LockFrameAlpha(frame)
 	end)
 end
 
-function ns:ApplyDefaultChatSuppression()
+function ns:ApplyDefaultChatSuppression(useCache)
 	if InCombatLockdown and InCombatLockdown() then
 		self.pendingSuppressionSync = true
 		return
@@ -1745,7 +1830,8 @@ function ns:ApplyDefaultChatSuppression()
 		and EditModeManagerFrame.IsEditModeActive
 		and EditModeManagerFrame:IsEditModeActive()
 
-	local suppress = self:IsSuppressDefaultChat() and not inEditMode
+	local bgNative = self:IsBGNativeChatModeActive()
+	local suppress = self:IsSuppressDefaultChat() and not inEditMode and not bgNative
 
 	-- Keep Blizzard's native EditBox independent of ChatFrame1 alpha, and hide it while idle
 	if ChatFrame1EditBox then
@@ -1770,7 +1856,7 @@ function ns:ApplyDefaultChatSuppression()
 				if self.applyingSuppression or (self.inputBar and self.inputBar.updatingNativeAlpha) then
 					return
 				end
-				if not self:IsSuppressDefaultChat() then
+				if not self:IsSuppressDefaultChat() or self:IsBGNativeChatModeActive() then
 					return
 				end
 				if self.inputBar and self.inputBar.IsNativeChatAllowed and self.inputBar:IsNativeChatAllowed() then
@@ -1789,7 +1875,8 @@ function ns:ApplyDefaultChatSuppression()
 	end
 
 	self.applyingSuppression = true
-	local targets = getSuppressionTargets()
+	local targets = (useCache and self.suppressionTargetsCache) or getSuppressionTargets()
+	self.suppressionTargetsCache = targets
 	for _, f in ipairs(targets) do
 		if f ~= ChatFrame1EditBox then
 			if f.SetAlpha then
@@ -1819,11 +1906,13 @@ function ns:ApplyDefaultChatSuppression()
 			if type(EditModeManagerFrame.EnterEditMode) == "function" then
 				hooksecurefunc(EditModeManagerFrame, "EnterEditMode", function()
 					self:ApplyDefaultChatSuppression()
+					self:SyncBGNativeChatLayout()
 				end)
 			end
 			if type(EditModeManagerFrame.ExitEditMode) == "function" then
 				hooksecurefunc(EditModeManagerFrame, "ExitEditMode", function()
 					self:ApplyDefaultChatSuppression()
+					self:SyncBGNativeChatLayout()
 				end)
 			end
 		end
@@ -1838,8 +1927,8 @@ function ns:ApplyDefaultChatSuppression()
 		for _, fnName in ipairs(globalHooks) do
 			if type(_G and _G[fnName]) == "function" then
 				hooksecurefunc(fnName, function()
-					if self:IsSuppressDefaultChat() and not self.applyingSuppression then
-						self:ApplyDefaultChatSuppression()
+					if self:IsSuppressDefaultChat() and not self.applyingSuppression and not self:IsBGNativeChatModeActive() then
+						self:ApplyDefaultChatSuppression(true)
 					end
 				end)
 			end
@@ -5853,7 +5942,7 @@ function ns:HandleChatEvent(event, ...)
 			end
 		end
 		self:IncrementGroupUnreads(route, isVisibleInMain)
-		if route.kind == "DM" and route.direction == "IN" and self.toast then
+		if route.kind == "DM" and route.direction == "IN" and self.toast and not self:IsBGNativeChatModeActive() then
 			local safeTitle
 			if route.isBNet then
 				safeTitle = "Battle.net - " .. (not ns.IsSecret(displayAuthor) and displayAuthor or "Friend")
@@ -5952,7 +6041,7 @@ function ns:HandleChatEvent(event, ...)
 	end
 
 	-- Floating Toasts for incoming DMs and off-channel nickname mentions
-	if route.kind == "DM" and route.direction == "IN" and not route.isStatusReply and self.toast then
+	if route.kind == "DM" and route.direction == "IN" and not route.isStatusReply and self.toast and not self:IsBGNativeChatModeActive() then
 		local toastTitle = route.isBNet
 			and ("Battle.net - " .. (displayAuthor or "Friend"))
 			or ("Whisper from " .. (displayAuthor or "Player"))
@@ -6094,6 +6183,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 		if ns.pendingSuppressionSync then
 			ns:ApplyDefaultChatSuppression()
+		end
+		if ns.pendingBGNativeLayoutSync then
+			ns:SyncBGNativeChatLayout()
 		end
 	else
 		ns:HandleChatEvent(event, ...)

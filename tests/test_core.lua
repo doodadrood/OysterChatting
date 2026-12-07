@@ -8995,6 +8995,9 @@ runTest("Init + Router + InputBar + Toast + Config: BG Whispers (BG) consolidati
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = function(_, ev, fn)
@@ -9380,6 +9383,9 @@ runTest("Init + Sidebar + Toast + Config: mention alerts, inline highlights, red
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = function(_, ev, fn)
@@ -9634,6 +9640,9 @@ runTest("Init + Router: post-BG whisper breakout and BNet secret-ID fallback", f
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = noop
@@ -9987,6 +9996,9 @@ runTest("UI/InputBar + Init: bypasses redirect and never mutates ChatFrame1EditB
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = noop
@@ -10233,6 +10245,9 @@ runTest("UI/InputBar: BG docked native focus survives OnCombatStart and resets c
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = noop
@@ -10446,6 +10461,9 @@ runTest("UI/InputBar + Init: SelectChannel and SetTarget sync ChatFrame1EditBox 
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = noop
@@ -10630,6 +10648,9 @@ runTest("History + Init + Config: class-colored character names across all chats
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = noop
@@ -10905,6 +10926,9 @@ runTest("MainFrame + MessagePane + Init + Config: Combined vs Split Loot & Syste
 		end
 		w.IsMouseOver = function() return false end
 		w.GetVerticalScrollRange = function() return 0 end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
 		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
 		w.GetScript = function(_, ev) return scripts[ev] end
 		w.HookScript = noop
@@ -11077,6 +11101,317 @@ runTest("MainFrame + MessagePane + Init + Config: Combined vs Split Loot & Syste
 	_G.SlashCmdList = savedSlashList
 	_G.C_ChatInfo = savedChatInfo
 	_G.UnitName = savedUnitName
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Init + MainFrame + Config: BG Native Chat Mode collapses to banner, docks ChatFrame1, and restores smoothly", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedChatFrame1 = _G.ChatFrame1
+	local savedChatFrame1EditBox = _G.ChatFrame1EditBox
+	local savedSOBC, savedCOB, savedGBK = _G.SetOverrideBindingClick, _G.ClearOverrideBindings, _G.GetBindingKey
+
+	local inLockdown = false
+	local overrides = {}
+	local function noop() end
+
+	local function makeNativeFrame(initPoints, w, h)
+		local f = {
+			alpha = 1,
+			mouseEnabled = true,
+			points = initPoints or {},
+			width = w or 400,
+			height = h or 200,
+		}
+		f.SetAlpha = function(self, a) self.alpha = a end
+		f.GetAlpha = function(self) return self.alpha end
+		f.EnableMouse = function(self, v) self.mouseEnabled = v and true or false end
+		f.IsMouseEnabled = function(self) return self.mouseEnabled end
+		f.EnableMouseWheel = noop
+		f.ClearAllPoints = function(self) self.points = {} end
+		f.SetPoint = function(self, pt, relTo, relPt, x, y)
+			table.insert(self.points, { pt, relTo, relPt, x or 0, y or 0 })
+		end
+		f.GetNumPoints = function(self) return #self.points end
+		f.GetPoint = function(self, idx)
+			local p = self.points[idx]
+			if p then return p[1], p[2], p[3], p[4], p[5] end
+		end
+		f.GetWidth = function(self) return self.width end
+		f.GetHeight = function(self) return self.height end
+		f.SetSize = function(self, nw, nh) self.width = nw; self.height = nh end
+		f.SetIgnoreParentAlpha = noop
+		f.HookScript = noop
+		return f
+	end
+
+	local function makeMockWidget()
+		local scripts = {}
+		local w = {
+			shown = true,
+			focused = false,
+			text = "",
+			strata = "MEDIUM",
+			level = 10,
+			points = {},
+			messages = {},
+		}
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetBackdrop", "SetBackdropColor", "SetBackdropBorderColor",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "StartMoving", "StopMovingOrSizing",
+			"StartSizing", "SetClampedToScreen", "SetResizeBounds", "SetMinResize", "SetMaxResize",
+			"SetToplevel", "RegisterForClicks", "RegisterEvent", "UnregisterEvent", "SetAlpha",
+			"SetIgnoreParentAlpha", "SetCursorPosition", "SetTextColor", "SetAutoFocus", "SetMultiLine",
+			"SetHistoryLines", "SetMaxLetters", "SetFontObject", "AddHistoryLine", "SetMaxLines",
+			"SetFading", "SetIndentedWordWrap", "SetJustifyH", "SetInsertMode", "SetScrollChild",
+			"SetVerticalScroll", "SetMinMaxValues", "SetValue", "SetScript", "HookScript",
+			"SetChecked", "GetChecked", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetMovable", "SetResizable", "SetHitRectInsets", "SetAllPoints",
+		}) do
+			w[m] = noop
+		end
+		w.RegisterForClicks = function(self, ...)
+			self.registeredClicks = { ... }
+		end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFrameStrata = function(self, s) self.strata = s end
+		w.GetFrameStrata = function(self) return self.strata end
+		w.SetFrameLevel = function(self, l) self.level = l end
+		w.GetFrameLevel = function(self) return self.level end
+		w.ClearAllPoints = function(self) self.points = {} end
+		w.SetPoint = function(self, pt, relTo, relPt, x, y)
+			table.insert(self.points, { pt, relTo, relPt, x or 0, y or 0 })
+		end
+		w.GetNumPoints = function(self) return #self.points end
+		w.GetPoint = function(self, idx)
+			local p = self.points[idx]
+			if p then return p[1], p[2], p[3], p[4], p[5] end
+		end
+		w.GetWidth = function() return 560 end
+		w.GetHeight = function() return 340 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.AddMessage = function(self, msg) table.insert(self.messages, msg) end
+		w.Clear = function(self) self.messages = {} end
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		setmetatable(w, { __index = function(t, k) if type(k) == "string" and (string.sub(k, 1, 3) == "Set" or string.sub(k, 1, 8) == "Register" or string.sub(k, 1, 6) == "Enable") then return noop end end })
+		return w
+	end
+
+	_G.CreateFrame = function() return makeMockWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
+	_G.SetOverrideBindingClick = function(_, _, key, buttonName) overrides[key] = buttonName end
+	_G.ClearOverrideBindings = function() for k in pairs(overrides) do overrides[k] = nil end end
+	_G.GetBindingKey = function(binding)
+		if binding == "OPENCHAT" then return "ENTER" end
+		if binding == "OPENCHATSLASH" then return "/" end
+	end
+
+	local origCF1Anchor = { "BOTTOMLEFT", _G.UIParent, "BOTTOMLEFT", 32, 95 }
+	local origEditBoxAnchor = { "TOPLEFT", "ChatFrame1", "BOTTOMLEFT", -5, -2 }
+	_G.ChatFrame1 = makeNativeFrame({ origCF1Anchor }, 420, 210)
+	_G.ChatFrame1EditBox = makeNativeFrame({ origEditBoxAnchor }, 420, 32)
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:ApplyDefaultChatSuppression()
+		testNs:RefreshChatLockdownState()
+
+		-- 1. Outside BG: OysterChat body shown, native ChatFrame1 suppressed, ENTER overridden
+		assertTrue(testNs:IsUseNativeChatInBG(), "useNativeChatInBG defaults to true")
+		assertFalse(testNs:IsBGNativeChatModeActive(), "BG native chat mode inactive outside BG")
+		assertEqual(_G.ChatFrame1:GetAlpha(), 0, "ChatFrame1 suppressed outside BG")
+		assertTrue(testNs.mainFrame.body:IsShown(), "OysterChat body shown outside BG")
+		assertFalse(testNs.mainFrame.bgModeBadge:IsShown(), "BG badge hidden outside BG")
+		assertEqual(testNs.mainFrame:GetFrameStrata(), "MEDIUM", "OysterChat strata MEDIUM outside BG")
+		assertEqual(overrides["ENTER"], "OysterChatOpenChatButton", "ENTER overridden outside BG")
+
+		-- 2. Entering BG: collapses OysterChat to banner, drops strata to BACKGROUND, docks ChatFrame1 & un-suppresses it
+		inLockdown = true
+		testNs:RefreshChatLockdownState()
+		assertTrue(testNs:IsBGNativeChatModeActive(), "BG native chat mode active in BG")
+		assertFalse(testNs.mainFrame.body:IsShown(), "OysterChat body hidden in BG")
+		assertTrue(testNs.mainFrame.bgModeBadge:IsShown(), "BG badge shown in BG")
+		assertEqual(testNs.mainFrame:GetFrameStrata(), "BACKGROUND", "OysterChat strata drops to BACKGROUND in BG")
+		assertEqual(_G.ChatFrame1:GetAlpha(), 1, "ChatFrame1 un-suppressed in BG")
+		assertTrue(_G.ChatFrame1:IsMouseEnabled(), "ChatFrame1 mouse enabled in BG")
+		assertEqual(_G.ChatFrame1.points[1][2], testNs.mainFrame.body, "ChatFrame1 anchored inside OysterChat body")
+		assertEqual(_G.ChatFrame1EditBox.points[1][2], "ChatFrame1", "ChatFrame1EditBox anchors never mutated")
+		assertNil(overrides["ENTER"], "ENTER released to native chat in BG")
+
+		-- 3. Leaving BG: restores OysterChat body, MEDIUM strata, original ChatFrame1 anchors/size, suppression, and ENTER override without /reload
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		assertFalse(testNs:IsBGNativeChatModeActive(), "BG native chat mode deactivated on BG exit")
+		assertTrue(testNs.mainFrame.body:IsShown(), "OysterChat body restored on BG exit")
+		assertFalse(testNs.mainFrame.bgModeBadge:IsShown(), "BG badge hidden on BG exit")
+		assertEqual(testNs.mainFrame:GetFrameStrata(), "MEDIUM", "OysterChat strata restored to MEDIUM")
+		assertEqual(_G.ChatFrame1:GetAlpha(), 0, "ChatFrame1 re-suppressed on BG exit")
+		assertEqual(_G.ChatFrame1.points[1][4], 32, "ChatFrame1 original X anchor restored")
+		assertEqual(_G.ChatFrame1.points[1][5], 95, "ChatFrame1 original Y anchor restored")
+		assertEqual(_G.ChatFrame1:GetWidth(), 420, "ChatFrame1 original width restored")
+		assertEqual(_G.ChatFrame1:GetHeight(), 210, "ChatFrame1 original height restored")
+		assertEqual(overrides["ENTER"], "OysterChatOpenChatButton", "ENTER override restored after BG without /reload")
+
+		-- 4. Disabling useNativeChatInBG while in BG keeps OysterChat UI visible & ChatFrame1 suppressed
+		inLockdown = true
+		testNs:SetUseNativeChatInBG(false)
+		assertFalse(testNs:IsBGNativeChatModeActive(), "disabling setting turns off BG native mode")
+		assertTrue(testNs.mainFrame.body:IsShown(), "OysterChat body stays shown when setting is off")
+		assertEqual(_G.ChatFrame1:GetAlpha(), 0, "ChatFrame1 stays suppressed when setting is off")
+
+		-- 5. Key-down override registration (AnyDown) and typing hot-path candidate caching
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		local openBtn = testNs.inputBar.openChatButton
+		local slashBtn = testNs.inputBar.openSlashButton
+		assertEqual(openBtn.registeredClicks and openBtn.registeredClicks[1], "AnyDown", "openChatButton registers AnyDown")
+		assertEqual(slashBtn.registeredClicks and slashBtn.registeredClicks[1], "AnyDown", "openSlashButton registers AnyDown")
+
+		testNs.inputBar:ClearFocus()
+		slashBtn:GetScript("OnClick")(slashBtn, "LeftButton", false)
+		assertFalse(testNs.inputBar.editBox:HasFocus(), "openSlashButton ignores key-up (down == false)")
+		slashBtn:GetScript("OnClick")(slashBtn, "LeftButton", true)
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "openSlashButton focuses on key-down (down == true)")
+		assertEqual(testNs.inputBar.editBox:GetText(), "/", "openSlashButton prefills / on key-down")
+		local box = testNs.inputBar.editBox
+		local onTextChanged = box:GetScript("OnTextChanged")
+		box:SetText("//")
+		onTextChanged(box, true)
+		assertEqual(box:GetText(), "/", "immediate WM_CHAR duplicate slash is collapsed to /")
+		box:SetText("//")
+		onTextChanged(box, true)
+		assertEqual(box:GetText(), "//", "deliberate second / is preserved")
+
+		testNs.inputBar:ClearFocus()
+		openBtn:GetScript("OnClick")(openBtn, "LeftButton", false)
+		assertFalse(testNs.inputBar.editBox:HasFocus(), "openChatButton ignores key-up (down == false)")
+		openBtn:GetScript("OnClick")(openBtn, "LeftButton", true)
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "openChatButton focuses on key-down (down == true)")
+
+		local candidateCalls = 0
+		testNs.GetWhisperCandidates = function()
+			candidateCalls = candidateCalls + 1
+			return {
+				{ name = "Jaina", displayName = "Jaina", chatType = "BN_WHISPER", bnetID = 77, source = "BNET", online = true },
+			}
+		end
+		local box = testNs.inputBar.editBox
+		local onTextChanged = box:GetScript("OnTextChanged")
+		testNs.inputBar:ClearFocus()
+		testNs.inputBar:Focus("")
+		box:SetText("hello world")
+		onTextChanged(box, true)
+		box:SetText("/")
+		onTextChanged(box, true)
+		box:SetText("/s ")
+		onTextChanged(box, true)
+		box:SetText("/g ")
+		onTextChanged(box, true)
+		assertEqual(candidateCalls, 0, "normal text, /, /s, and /g skip GetWhisperCandidates")
+
+		box:SetText("/w Jai")
+		onTextChanged(box, true)
+		assertEqual(candidateCalls, 1, "/w Jai queries GetWhisperCandidates once")
+		box:SetText("/w Jain")
+		onTextChanged(box, true)
+		assertEqual(candidateCalls, 1, "/w Jain reuses cached whisper candidates in same focus session")
+
+		testNs.inputBar:ClearFocus()
+		testNs.inputBar:Focus("")
+		box:SetText("/w Jai")
+		onTextChanged(box, true)
+		assertEqual(candidateCalls, 2, "ClearFocus invalidates candidate cache for next focus session")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.ChatFrame1 = savedChatFrame1
+	_G.ChatFrame1EditBox = savedChatFrame1EditBox
+	_G.SetOverrideBindingClick, _G.ClearOverrideBindings, _G.GetBindingKey = savedSOBC, savedCOB, savedGBK
 
 	if not ok then
 		error(err, 2)
