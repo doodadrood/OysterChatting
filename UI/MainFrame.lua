@@ -256,7 +256,7 @@ function MainFrame:Create(addon)
 
 	local bgModeBadge = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	bgModeBadge:SetPoint("RIGHT", header, "RIGHT", -8, 0)
-	bgModeBadge:SetText("Native chat in BG")
+	bgModeBadge:SetText("Blizzard Chat Restriction")
 	bgModeBadge:SetTextColor(0.95, 0.78, 0.35)
 	if bgModeBadge.Hide then
 		bgModeBadge:Hide()

@@ -661,7 +661,7 @@ function Config:RegisterSettingsPanel(addon)
 	splitUtilityCheck:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 0, 2)
 	controls.splitUtilityCheck = splitUtilityCheck
 
-	local bgNativeCheck = createCheckbox(panel, "Use Blizzard native chat in Battlegrounds / Arenas", function(checked)
+	local bgNativeCheck = createCheckbox(panel, "Use Blizzard native chat during chat restrictions (BGs / Bosses)", function(checked)
 		if addon.SetUseNativeChatInBG then
 			addon:SetUseNativeChatInBG(checked)
 		end
