@@ -75,7 +75,19 @@ local function buildReplyResult(cmd, remainder, context, isSecretFn)
 			and not checkSecret(isSecretFn, target)
 			and not checkSecret(isSecretFn, bnetID)
 		then
-			if chatType == "BN_WHISPER" and (bnetID ~= nil or (type(target) == "string" and target ~= "")) then
+			if chatType == "REPLY" and (reply.channelId == "BN:SECRET" or reply.channelId == "WHISPER:SECRET") then
+				-- Last sender was hidden by BG lockdown: hand off to native /r in the consolidated DM.
+				return {
+					command = "/" .. cmd,
+					chatType = "REPLY",
+					channelId = reply.channelId,
+					target = nil,
+					bnetID = nil,
+					label = "Reply (/r)",
+					remainder = remainder,
+					isReply = true,
+				}
+			elseif chatType == "BN_WHISPER" and (bnetID ~= nil or (type(target) == "string" and target ~= "")) then
 				local displayName = (type(target) == "string" and target ~= "") and target or tostring(bnetID)
 				local channelId = bnetID ~= nil and ("BN:" .. tostring(bnetID)) or ("BN:" .. displayName)
 				return {

@@ -2893,6 +2893,21 @@ function ns:RefreshDMOnlineStatuses()
 	end
 end
 
+--- Which consolidated BG DM a native /r reply belongs to.
+--- hintChatType: optional native chatType ("BN_WHISPER" / "WHISPER") when readable.
+function ns:GetSecretReplyChannelId(hintChatType)
+	if hintChatType == "BN_WHISPER" then
+		return "BN:SECRET"
+	elseif hintChatType == "WHISPER" then
+		return "WHISPER:SECRET"
+	end
+	local lr = self.lastReply
+	if type(lr) == "table" and lr.chatType == "REPLY" and (lr.channelId == "BN:SECRET" or lr.channelId == "WHISPER:SECRET") then
+		return lr.channelId
+	end
+	return "WHISPER:SECRET"
+end
+
 function ns:RecordWhisperAttempt(chatType, target, bnetID)
 	if ns.IsSecret(chatType) or ns.IsSecret(target) or ns.IsSecret(bnetID) then
 		return
@@ -2903,13 +2918,44 @@ function ns:RecordWhisperAttempt(chatType, target, bnetID)
 	elseif chatType == "WHISPER" and type(target) == "string" and target ~= "" then
 		chanId = self:FindExistingDMChannelId(target, false) or ("WHISPER:" .. target)
 	end
+	local nowTs = time and time() or 0
 	self.lastWhisperAttempt = {
 		chatType = chatType,
 		target = target,
 		bnetID = bnetID,
 		channelId = chanId,
-		ts = time and time() or 0,
+		ts = nowTs,
 	}
+	-- Queue outbound BNet sends so a secret CHAT_MSG_BN_WHISPER_INFORM echo
+	-- (PvP/BG lockdown hides the recipient) can still land in the right DM.
+	if chatType == "BN_WHISPER" and chanId then
+		self.pendingBNetOutbound = self.pendingBNetOutbound or {}
+		table.insert(self.pendingBNetOutbound, {
+			channelId = chanId,
+			bnetID = bnetID,
+			target = target,
+			ts = nowTs,
+		})
+		while #self.pendingBNetOutbound > 20 do
+			table.remove(self.pendingBNetOutbound, 1)
+		end
+	end
+end
+
+--- Pop the oldest recent outbound BNet send (FIFO) to attribute a secret INFORM echo.
+function ns:ConsumePendingBNetOutbound(now)
+	local queue = self.pendingBNetOutbound
+	if type(queue) ~= "table" then
+		return nil
+	end
+	local cur = (type(now) == "number") and now or (time and time() or 0)
+	while #queue > 0 do
+		local item = table.remove(queue, 1)
+		if type(item) == "table" and (cur - (item.ts or 0)) <= 5 then
+			return item
+		end
+	end
+	return nil
 end
 
 function ns:AppendDMSystemMessage(channelId, text, color, now, ensureInSidebar, displayName)
@@ -4162,11 +4208,19 @@ function ns:OnSlashTargetApplied(parsed)
 		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("SAY") or "SAY_YELL")
 	elseif parsed.chatType == "YELL" then
 		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("YELL") or "SAY_YELL")
-	elseif parsed.chatType == "REPLY" or parsed.channelId == "WHISPER:SECRET" then
-		if self.sidebar then
-			self.sidebar:EnsureDM("WHISPER:SECRET", "Whispers (BG)", false, nil)
+	elseif parsed.chatType == "REPLY" or parsed.channelId == "WHISPER:SECRET" or parsed.channelId == "BN:SECRET" then
+		local replyChan = parsed.channelId
+		if replyChan ~= "BN:SECRET" and replyChan ~= "WHISPER:SECRET" then
+			replyChan = self:GetSecretReplyChannelId()
 		end
-		self:SwitchViewOnly("WHISPER:SECRET")
+		if self.sidebar then
+			if replyChan == "BN:SECRET" then
+				self.sidebar:EnsureDM("BN:SECRET", "BNet (BG)", true, nil)
+			else
+				self.sidebar:EnsureDM("WHISPER:SECRET", "Whispers (BG)", false, nil)
+			end
+		end
+		self:SwitchViewOnly(replyChan)
 	elseif parsed.chatType == "WHISPER" then
 		local targetName = (not ns.IsSecret(parsed.target) and type(parsed.target) == "string" and parsed.target ~= "") and parsed.target or nil
 		local chanId = parsed.channelId or (targetName and ("WHISPER:" .. targetName) or nil)
@@ -5438,6 +5492,26 @@ function ns:HandleChatEvent(event, ...)
 		return
 	end
 
+	-- PvP/BG lockdown: our own BNet send echoes back with a secret recipient.
+	-- We know who we just sent to from the OysterChat input bar, so keep it in that DM.
+	if route.channelId == "BN:SECRET" and route.direction == "OUT" then
+		local pending = self:ConsumePendingBNetOutbound(time())
+		if pending and type(pending.channelId) == "string" then
+			local pendingId = pending.channelId
+			route.channelId = pendingId
+			route.sidebarId = pendingId
+			route.targets = { pendingId }
+			route.isSecretAuthor = false
+			route.bnetID = pending.bnetID
+			bnSenderID = pending.bnetID
+			local dmInfo = self.sidebar and self.sidebar.GetDMInfo and self.sidebar:GetDMInfo(pendingId)
+			local knownName = (dmInfo and not ns.IsSecret(dmInfo.displayName) and type(dmInfo.displayName) == "string" and dmInfo.displayName ~= "") and dmInfo.displayName
+				or ((not ns.IsSecret(pending.target) and type(pending.target) == "string" and pending.target ~= "") and pending.target or nil)
+			route.author = knownName
+			playerName = knownName or playerName
+		end
+	end
+
 	local color = route.isGuildSystemNotice
 		and { r = 0.55, g = 0.94, b = 0.55 }
 		or self:GetChatColor(event, channelIndex, route.worldCategory)
@@ -5470,7 +5544,11 @@ function ns:HandleChatEvent(event, ...)
 	local displayAuthor = route.author
 	local dmWasOffline = false
 	if route.kind == "DM" then
-		if route.isBNet then
+		if route.isBNet and route.channelId == "BN:SECRET" and ns.IsSecret(playerName) then
+			-- Identity is a secret value: leave displayAuthor nil so the secret |K name token
+			-- is rendered by the client (shows the friend's real name) instead of "Battle.net Friend".
+			displayAuthor = nil
+		elseif route.isBNet then
 			displayAuthor = self:ResolveBNetName(bnSenderID, not ns.IsSecret(playerName) and playerName or nil)
 		elseif not displayAuthor and not ns.IsSecret(playerName) and type(playerName) == "string" then
 			displayAuthor = playerName
@@ -5518,6 +5596,14 @@ function ns:HandleChatEvent(event, ...)
 					target = displayAuthor,
 				}
 			end
+		elseif route.direction == "IN" and route.isSecretAuthor and not route.isStatusReply then
+			-- Sender is hidden (BG lockdown). The native reply target is now this hidden sender,
+			-- so /r must point at the consolidated secret DM, never a stale pre-BG friend.
+			self.lastReply = {
+				chatType = "REPLY",
+				channelId = route.channelId,
+				isBNet = route.isBNet == true,
+			}
 		end
 	elseif route.isGuildSystemNotice then
 		displayAuthor = nil
@@ -5914,6 +6000,7 @@ pcall(eventFrame.RegisterEvent, eventFrame, "WHO_LIST_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "TIME_PLAYED_MSG")
 pcall(eventFrame.RegisterEvent, eventFrame, "COMBAT_LOG_MESSAGE")
 pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_COMBAT")
+pcall(eventFrame.RegisterEvent, eventFrame, "UPDATE_BINDINGS")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -5985,6 +6072,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:RefreshJoinedChannels()
 	elseif event == "UPDATE_CHAT_WINDOWS" or event == "UPDATE_FLOATING_CHAT_WINDOWS" then
 		ns:ApplyDefaultChatSuppression()
+	elseif event == "UPDATE_BINDINGS" then
+		if ns.inputBar and ns.inputBar.UpdateOpenChatKeyOverrides then
+			ns.inputBar:UpdateOpenChatKeyOverrides(true)
+		end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if ns.inputBar then
 			ns.inputBar:OnCombatStart()

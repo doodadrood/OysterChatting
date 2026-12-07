@@ -516,6 +516,19 @@ function InputBar:Create(parent, addon)
 			box:AddHistoryLine(text)
 			box:SetText("")
 			box:ClearFocus()
+			if ChatFrame1EditBox and self:HasNativeBoxSecrets(ChatFrame1EditBox) then
+				-- Post-BG: Blizzard's box still holds secret values, so don't drive it from addon code.
+				-- Run addon/safe slash handlers directly; otherwise ask for native chat.
+				local kind, handler, cmdRaw, args = resolveSlashCommand(text)
+				if kind == "SAFE" and type(handler) == "function" then
+					self.executingSilentSlash = true
+					pcall(handler, args or "", ChatFrame1EditBox)
+					self.executingSilentSlash = false
+				elseif DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+					DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Blizzard's chat box still holds BG secret state - use Ctrl+Enter to run " .. (cmdRaw or text) .. " in native chat.")
+				end
+				return
+			end
 			if ChatFrame1EditBox then
 				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
 				local inEditMode = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
@@ -923,7 +936,7 @@ end
 				end
 				self.allowNativeChatOnce = true
 				activateNativeBox(nativeBox)
-				if nativeType == "WHISPER" then
+				if nativeType == "WHISPER" or nativeType == "BN_WHISPER" then
 					self:SyncTargetFromNativeBox(nativeBox)
 				end
 				return
@@ -940,7 +953,7 @@ end
 				if not self.shownNativeSecretNotice then
 					self.shownNativeSecretNotice = true
 					if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-						DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Blizzard's chat box still holds BG secret state; Enter will use native chat until you /reload (you can still click OysterChat's bar directly).")
+						DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Blizzard's chat box still holds BG secret state, so this opened native chat. Click OysterChat's bar (or press Enter while OysterChat is shown) to keep typing there - no /reload needed.")
 					end
 				end
 				return
@@ -1244,7 +1257,88 @@ function InputBar:ShouldDockNativeEditBox()
 	return false
 end
 
+--- Should Enter / "/" open OysterChat's own box directly (never touching ChatFrame1EditBox)?
+--- Only outside BG/chat lockdown (addons cannot send there) and while OysterChat is shown.
+function InputBar:ShouldOverrideOpenChatKeys()
+	if self:IsChatMessagingLockdown() then
+		return false
+	end
+	local addon = self.addon
+	local mainFrame = addon and addon.mainFrame
+	if not (mainFrame and mainFrame.IsShown and mainFrame:IsShown()) then
+		return false
+	end
+	return true
+end
+
+--- Route the OPENCHAT / OPENCHATSLASH keybinds straight to OysterChat's edit box via override
+--- bindings. Because Blizzard's ChatFrame1EditBox never opens, any secret state it kept from a
+--- BG (secret reply target/header) can no longer block Enter afterwards - no /reload needed.
+--- Override bindings are protected in combat, so changes are deferred until combat ends.
+function InputBar:UpdateOpenChatKeyOverrides(force)
+	if type(SetOverrideBindingClick) ~= "function" or type(ClearOverrideBindings) ~= "function" or type(GetBindingKey) ~= "function" then
+		return false
+	end
+	if InCombatLockdown and InCombatLockdown() then
+		self.pendingNativeDockSync = true
+		return false
+	end
+	local want = self:ShouldOverrideOpenChatKeys()
+	if not force and want == self.openChatKeysOverridden then
+		return want
+	end
+	if not self.openChatKeyOwner then
+		local owner = CreateFrame("Frame", "OysterChatKeyOverrideOwner", UIParent)
+		local openBtn = CreateFrame("Button", "OysterChatOpenChatButton", UIParent)
+		local slashBtn = CreateFrame("Button", "OysterChatOpenSlashButton", UIParent)
+		if openBtn.Hide then openBtn:Hide() end
+		if slashBtn.Hide then slashBtn:Hide() end
+		openBtn:SetScript("OnClick", function()
+			self:OpenFromKeybind(nil)
+		end)
+		slashBtn:SetScript("OnClick", function()
+			self:OpenFromKeybind("/")
+		end)
+		self.openChatKeyOwner = owner
+		self.openChatButton = openBtn
+		self.openSlashButton = slashBtn
+	end
+	pcall(ClearOverrideBindings, self.openChatKeyOwner)
+	if want then
+		for binding, buttonName in pairs({ OPENCHAT = "OysterChatOpenChatButton", OPENCHATSLASH = "OysterChatOpenSlashButton" }) do
+			local okKeys, k1, k2 = pcall(GetBindingKey, binding)
+			if okKeys then
+				for _, key in ipairs({ k1, k2 }) do
+					if type(key) == "string" and key ~= "" then
+						pcall(SetOverrideBindingClick, self.openChatKeyOwner, false, key, buttonName, "LeftButton")
+					end
+				end
+			end
+		end
+	end
+	self.openChatKeysOverridden = want
+	return want
+end
+
+function InputBar:OpenFromKeybind(prefill)
+	if IsControlKeyDown and IsControlKeyDown() then
+		self.allowNativeChatOnce = true
+		local openFn = (ChatFrameUtil and type(ChatFrameUtil.OpenChat) == "function" and ChatFrameUtil.OpenChat)
+			or (type(ChatFrame_OpenChat) == "function" and ChatFrame_OpenChat)
+			or nil
+		if openFn then
+			pcall(openFn, prefill or "")
+		end
+		return
+	end
+	-- If lockdown began before overrides could be cleared (e.g. in combat), the edit box's own
+	-- OnEditFocusGained handler hands off to native chat as usual.
+	self.shownNativeSecretNotice = false
+	self:Focus(prefill)
+end
+
 function InputBar:SyncNativeEditBoxDock()
+	self:UpdateOpenChatKeyOverrides()
 	if not ChatFrame1EditBox or not self.bar then
 		return
 	end
@@ -1441,6 +1535,16 @@ function InputBar:SyncTargetFromNativeBox(nativeBox)
 				isReply = false,
 			}
 		end
+	elseif chatType == "BN_WHISPER" and not tellTarget and self:IsChatMessagingLockdown() then
+		-- Native BNet reply to a hidden (secret) BG sender: show the consolidated BNet (BG) DM.
+		parsed = {
+			chatType = "REPLY",
+			channelId = "BN:SECRET",
+			target = nil,
+			bnetID = nil,
+			label = "Reply (/r)",
+			isReply = true,
+		}
 	elseif chatType == "BN_WHISPER" and tellTarget then
 		local resolved = self.addon and self.addon.ResolveBNetTarget and self.addon:ResolveBNetTarget(tellTarget) or nil
 		if not resolved or resolved.bnetID == nil then
@@ -1459,7 +1563,9 @@ function InputBar:SyncTargetFromNativeBox(nativeBox)
 	end
 
 	local cur = self.target or {}
-	if cur.chatType == parsed.chatType and cur.target == parsed.target and cur.bnetID == parsed.bnetID then
+	if cur.chatType == parsed.chatType and cur.target == parsed.target and cur.bnetID == parsed.bnetID
+		and not (parsed.chatType == "REPLY" and parsed.channelId and self.currentViewId ~= parsed.channelId)
+	then
 		return
 	end
 

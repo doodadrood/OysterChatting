@@ -9735,6 +9735,48 @@ runTest("Init + Router: post-BG whisper breakout and BNet secret-ID fallback", f
 		assertNotNil(testNs.sidebar:GetDMInfo("BN:42"), "BNet secret-ID fallback keeps Zeuseidon in BN:42")
 		assertNil(testNs.sidebar:GetDMInfo("BN:SECRET"), "does not split into BN:SECRET when author resolves")
 
+		-- 1b. Fully secret incoming BNet (secret ID + secret |K name) lands in BN:SECRET but the
+		-- rendered line carries the secret name token instead of the generic "Battle.net Friend".
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "fully hidden", secretAuthor, "", "", "", "", 0, 0, "", 0, 1, false, secretBnId)
+		assertNotNil(testNs.sidebar:GetDMInfo("BN:SECRET"), "fully secret BNet whisper uses BN:SECRET")
+		local bnSecretVol = testNs.volatileSecretHistory and testNs.volatileSecretHistory["BN:SECRET"] or {}
+		assertEqual(#bnSecretVol, 1, "fully secret BNet whisper stored as volatile line")
+		assertTrue(string.find(bnSecretVol[1].text, secretAuthor, 1, true) ~= nil, "secret line renders the secret sender name token")
+		assertTrue(string.find(bnSecretVol[1].text, "Battle.net Friend", 1, true) == nil, "secret line no longer shows generic Battle.net Friend")
+
+		-- 1b-2. /r after a hidden BNet sender targets BNet (BG), not a stale pre-BG Zeuseidon reply
+		testNs.lastReply = { chatType = "BN_WHISPER", target = "Zeuseidon", bnetID = 42 }
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "hidden again", secretAuthor, "", "", "", "", 0, 0, "", 0, 1, false, secretBnId)
+		assertEqual(testNs.lastReply.chatType, "REPLY", "hidden BNet sender replaces stale lastReply")
+		assertEqual(testNs.lastReply.channelId, "BN:SECRET", "lastReply points at BN:SECRET")
+		local parsedR = testNs.slashParser:Parse("/r ", { lastReply = testNs:GetLastReply() })
+		assertEqual(parsedR.chatType, "REPLY", "/r parses as native REPLY in BG")
+		assertEqual(parsedR.channelId, "BN:SECRET", "/r parses to BN:SECRET")
+		testNs.inputBar:ApplyParsedTarget(parsedR)
+		assertEqual(testNs.selectedView, "BN:SECRET", "/r flips view to BNet (BG)")
+		assertEqual(testNs.inputBar.target.chatType, "REPLY", "/r keeps native REPLY target")
+		assertNil(testNs:ResolveBNetTarget(nil), "stale Zeuseidon no longer used as implicit BNet reply target")
+		-- A hidden character whisper afterwards makes /r point at Whispers (BG)
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hidden char", secretAuthor)
+		assertEqual(testNs:GetSecretReplyChannelId(), "WHISPER:SECRET", "hidden whisper retargets /r to Whispers (BG)")
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "hidden bn last", secretAuthor, "", "", "", "", 0, 0, "", 0, 1, false, secretBnId)
+		assertEqual(testNs:GetSecretReplyChannelId(), "BN:SECRET", "latest hidden BNet sender retargets /r to BNet (BG)")
+		testNs.volatileSecretHistory["BN:SECRET"] = { bnSecretVol[1] }
+		testNs.volatileSecretHistory["WHISPER:SECRET"] = nil
+
+		-- 1c. Our own BNet send from Zeuseidon's DM echoes back fully secret; it stays in BN:42, not BN:SECRET.
+		testNs:RecordWhisperAttempt("BN_WHISPER", "Zeuseidon", 42)
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER_INFORM", "my reply", secretAuthor, "", "", "", "", 0, 0, "", 0, 1, false, secretBnId)
+		local bn42Hist = testNs.history:Get("BN:42") or {}
+		local lastOut = bn42Hist[#bn42Hist]
+		assertNotNil(lastOut, "secret outbound BNet echo attributed to BN:42")
+		assertEqual(lastOut.text, "my reply", "outbound echo text stored in BN:42")
+		assertEqual(lastOut.author, "Zeuseidon", "outbound echo shows Zeuseidon as recipient")
+		assertEqual(#(testNs.volatileSecretHistory["BN:SECRET"] or {}), 1, "outbound echo not added to BN:SECRET")
+		-- A secret INFORM with no pending addon send (native /r) still falls back to BN:SECRET.
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER_INFORM", "native reply", secretAuthor, "", "", "", "", 0, 0, "", 0, 1, false, secretBnId)
+		assertEqual(#(testNs.volatileSecretHistory["BN:SECRET"] or {}), 2, "unattributed outbound echo falls back to BN:SECRET")
+
 		-- 2. In BG, non-secret whispers consolidate into WHISPER:SECRET; secret-author stays too
 		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey ferris", "Ferris Zeusler")
 		testNs:HandleChatEvent("CHAT_MSG_WHISPER_INFORM", "reply ferris", "Ferris Zeusler")
@@ -9760,6 +9802,52 @@ runTest("Init + Router: post-BG whisper breakout and BNet secret-ID fallback", f
 		testNs:RefreshChatLockdownState()
 		assertNil(testNs.sidebar:GetDMInfo("WHISPER:SECRET"), "WHISPER:SECRET removed when all entries broke out")
 		assertEqual(testNs.selectedView, "WHISPER:Clean Friend", "viewing WHISPER:SECRET switches to split DM")
+
+		-- 5. Enter/"/" keybinds go straight to OysterChat's box outside BG (no native box, no /reload),
+		-- are released to native chat during BG lockdown, and come back after leaving.
+		local overrides = {}
+		local savedSOBC, savedCOB, savedGBK = _G.SetOverrideBindingClick, _G.ClearOverrideBindings, _G.GetBindingKey
+		local savedCtrl, savedOpenChat, savedCFUtil = _G.IsControlKeyDown, _G.ChatFrame_OpenChat, _G.ChatFrameUtil
+		local ctrlDown = false
+		local nativeOpenedWith = nil
+		_G.SetOverrideBindingClick = function(_, _, key, buttonName) overrides[key] = buttonName end
+		_G.ClearOverrideBindings = function() for k in pairs(overrides) do overrides[k] = nil end end
+		_G.GetBindingKey = function(binding)
+			if binding == "OPENCHAT" then return "ENTER" end
+			if binding == "OPENCHATSLASH" then return "/" end
+		end
+		_G.IsControlKeyDown = function() return ctrlDown end
+		_G.ChatFrame_OpenChat = function(txt) nativeOpenedWith = txt end
+		_G.ChatFrameUtil = nil
+		local okKeys, errKeys = pcall(function()
+			testNs.inputBar.openChatKeysOverridden = nil
+			testNs:ShowWindows()
+			assertEqual(overrides["ENTER"], "OysterChatOpenChatButton", "ENTER overridden to OysterChat outside BG")
+			assertEqual(overrides["/"], "OysterChatOpenSlashButton", "/ overridden to OysterChat outside BG")
+			inLockdown = true
+			testNs:RefreshChatLockdownState()
+			assertNil(overrides["ENTER"], "ENTER released to native chat during BG lockdown")
+			inLockdown = false
+			testNs:RefreshChatLockdownState()
+			assertEqual(overrides["ENTER"], "OysterChatOpenChatButton", "ENTER override restored after BG without /reload")
+			testNs.inputBar.editBox:ClearFocus()
+			testNs.inputBar.openSlashButton:GetScript("OnClick")()
+			assertTrue(testNs.inputBar.editBox:HasFocus(), "keybind focuses OysterChat input")
+			assertEqual(testNs.inputBar.editBox:GetText(), "/", "slash keybind prefills /")
+			testNs.inputBar.editBox:ClearFocus()
+			testNs.inputBar.allowNativeChatOnce = false
+			ctrlDown = true
+			testNs.inputBar.openChatButton:GetScript("OnClick")()
+			assertEqual(nativeOpenedWith, "", "Ctrl+Enter opens native chat even with override active")
+			assertTrue(testNs.inputBar.allowNativeChatOnce, "Ctrl+Enter sets allowNativeChatOnce")
+			assertFalse(testNs.inputBar.editBox:HasFocus(), "Ctrl+Enter does not focus OysterChat input")
+			ctrlDown = false
+			testNs:HideWindows()
+			assertNil(overrides["ENTER"], "ENTER released when OysterChat is hidden")
+		end)
+		_G.SetOverrideBindingClick, _G.ClearOverrideBindings, _G.GetBindingKey = savedSOBC, savedCOB, savedGBK
+		_G.IsControlKeyDown, _G.ChatFrame_OpenChat, _G.ChatFrameUtil = savedCtrl, savedOpenChat, savedCFUtil
+		if not okKeys then error(errKeys, 0) end
 	end)
 
 	_G.CreateFrame = savedCreateFrame
