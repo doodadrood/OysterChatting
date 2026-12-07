@@ -602,6 +602,14 @@ function InputBar:Create(parent, addon)
 
 	editBox:SetScript("OnEditFocusGained", function(box)
 		if self:IsChatMessagingLockdown() and self.target and self.target.chatType ~= "BN_WHISPER" and ChatFrame1EditBox then
+			if self:HasNativeBoxSecrets(ChatFrame1EditBox) then
+				if box and box.ClearFocus then
+					box:ClearFocus()
+				end
+				self.isFocused = false
+				self:UpdatePill()
+				return
+			end
 			local canOpenNative = (ChatFrameUtil and type(ChatFrameUtil.OpenChat) == "function")
 				or (type(ChatFrame_OpenChat) == "function")
 				or (self.target.chatType == "WHISPER"
@@ -729,9 +737,9 @@ function InputBar:Create(parent, addon)
 		end
 	end
 
-local function sanitizeNativeBoxSecrets(nativeBox, isSecretFn)
+local function hasNativeBoxSecrets(nativeBox, isSecretFn)
 	if not nativeBox then
-		return
+		return false
 	end
 	local function isSecret(val)
 		if type(isSecretFn) == "function" then
@@ -748,78 +756,100 @@ local function sanitizeNativeBoxSecrets(nativeBox, isSecretFn)
 		end
 		return false
 	end
-	local hadSecretTarget = false
-	if nativeBox.GetAttribute and nativeBox.SetAttribute then
-		local okTell, tellTarget = pcall(nativeBox.GetAttribute, nativeBox, "tellTarget")
-		if okTell and isSecret(tellTarget) then
-			hadSecretTarget = true
-			pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", nil)
+	local function hasSecretRectOrText(obj, checkText)
+		if not obj then
+			return false
 		end
-		local okChan, chanTarget = pcall(nativeBox.GetAttribute, nativeBox, "channelTarget")
-		if okChan and isSecret(chanTarget) then
-			pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", nil)
+		if checkText and type(obj.GetText) == "function" then
+			local okT, t = pcall(obj.GetText, obj)
+			if okT and isSecret(t) then
+				return true
+			end
 		end
-		local okType, chatType = pcall(nativeBox.GetAttribute, nativeBox, "chatType")
-		if okType and (isSecret(chatType) or (hadSecretTarget and (chatType == "WHISPER" or chatType == "BN_WHISPER"))) then
-			pcall(nativeBox.SetAttribute, nativeBox, "chatType", "SAY")
+		for _, method in ipairs({ "GetWidth", "GetRight", "GetLeft", "GetStringWidth" }) do
+			if type(obj[method]) == "function" then
+				local okV, v = pcall(obj[method], obj)
+				if okV and isSecret(v) then
+					return true
+				end
+			end
 		end
-		local okSticky, stickyType = pcall(nativeBox.GetAttribute, nativeBox, "stickyType")
-		if okSticky and (isSecret(stickyType) or (hadSecretTarget and (stickyType == "WHISPER" or stickyType == "BN_WHISPER"))) then
-			pcall(nativeBox.SetAttribute, nativeBox, "stickyType", "SAY")
+		return false
+	end
+
+	if type(nativeBox.GetAttribute) == "function" then
+		for _, attr in ipairs({ "tellTarget", "channelTarget", "chatType", "stickyType" }) do
+			local okA, v = pcall(nativeBox.GetAttribute, nativeBox, attr)
+			if okA and isSecret(v) then
+				return true
+			end
 		end
 	end
-	if nativeBox.GetText and nativeBox.SetText then
-		local okText, text = pcall(nativeBox.GetText, nativeBox)
-		if okText and isSecret(text) then
-			pcall(nativeBox.SetText, nativeBox, "")
-		end
+	if hasSecretRectOrText(nativeBox, true) then
+		return true
 	end
-	local checkedHeaders = {}
+
+	local checked = {}
+	local function inspectFontString(fs)
+		if not fs or checked[fs] then
+			return false
+		end
+		checked[fs] = true
+		return hasSecretRectOrText(fs, true)
+	end
+
 	local candidates = {
 		nativeBox.header,
 		nativeBox.headerSuffix,
+		nativeBox.prompt,
+		nativeBox.newTarget,
+		nativeBox.languageHeader,
 		_G and _G.ChatFrame1EditBoxHeader or nil,
 		_G and _G.ChatFrame1EditBoxHeaderSuffix or nil,
+		_G and _G.ChatFrame1EditBoxPrompt or nil,
+		_G and _G.ChatFrame1EditBoxNewTarget or nil,
+		_G and _G.ChatFrame1EditBoxLanguage or nil,
 	}
-	for i = 1, 4 do
-		local hdr = candidates[i]
-		if hdr and not checkedHeaders[hdr] then
-			checkedHeaders[hdr] = true
-			local needsReset = false
-			if hdr.GetText then
-				local okT, t = pcall(hdr.GetText, hdr)
-				if okT and isSecret(t) then
-					needsReset = true
+	for i = 1, 10 do
+		if inspectFontString(candidates[i]) then
+			return true
+		end
+	end
+	if type(nativeBox.GetRegions) == "function" then
+		local okR, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12 = pcall(nativeBox.GetRegions, nativeBox)
+		if okR then
+			local regions = { r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12 }
+			for i = 1, 12 do
+				local reg = regions[i]
+				if reg and type(reg.GetObjectType) == "function" then
+					local okType, objType = pcall(reg.GetObjectType, reg)
+					if okType and objType == "FontString" and inspectFontString(reg) then
+						return true
+					end
 				end
-			end
-			if not needsReset and hdr.GetWidth then
-				local okW, w = pcall(hdr.GetWidth, hdr)
-				if okW and isSecret(w) then
-					needsReset = true
-				end
-			end
-			if not needsReset and hdr.GetStringWidth then
-				local okSW, sw = pcall(hdr.GetStringWidth, hdr)
-				if okSW and isSecret(sw) then
-					needsReset = true
-				end
-			end
-			if needsReset and hdr.SetText then
-				pcall(hdr.SetText, hdr, "")
 			end
 		end
 	end
+	return false
+end
+
+function InputBar:HasNativeBoxSecrets(nativeBox)
+	local box = nativeBox or ChatFrame1EditBox
+	if not box then
+		return false
+	end
+	return hasNativeBoxSecrets(box, self.addon and self.addon.IsSecret)
 end
 
 function InputBar:SanitizeNativeBoxSecrets()
-	if ChatFrame1EditBox then
-		sanitizeNativeBoxSecrets(ChatFrame1EditBox, self.addon and self.addon.IsSecret)
-	end
+	-- Intentionally read-only under Option 1 zero-taint policy: never mutate ChatFrame1EditBox attributes or text.
+	return false
 end
 
 	if not self.nativeBoxHooked and ChatFrame1EditBox and ChatFrame1EditBox.HookScript then
 		self.nativeBoxHooked = true
 		local function activateNativeBox(nativeBox)
+			self.nativeBoxActive = true
 			if nativeBox.SetIgnoreParentAlpha then
 				nativeBox:SetIgnoreParentAlpha(true)
 			end
@@ -836,6 +866,7 @@ end
 
 		ChatFrame1EditBox:HookScript("OnEditFocusLost", function(nativeBox)
 			self.allowNativeChatOnce = false
+			self.nativeBoxActive = false
 			self:SetDockedNativeFocusVisual(false)
 			if self.nativeDocked then
 				if InCombatLockdown and InCombatLockdown() then
@@ -852,6 +883,7 @@ end
 		end)
 		ChatFrame1EditBox:HookScript("OnHide", function(nativeBox)
 			self.allowNativeChatOnce = false
+			self.nativeBoxActive = false
 			if self.nativeDockedFocused then
 				self:SetDockedNativeFocusVisual(false)
 			end
@@ -902,11 +934,30 @@ end
 				return
 			end
 
+			if self:HasNativeBoxSecrets(nativeBox) then
+				self.allowNativeChatOnce = true
+				activateNativeBox(nativeBox)
+				if not self.shownNativeSecretNotice then
+					self.shownNativeSecretNotice = true
+					if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+						DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Blizzard's chat box still holds BG secret state; Enter will use native chat until you /reload (you can still click OysterChat's bar directly).")
+					end
+				end
+				return
+			end
+			self.shownNativeSecretNotice = false
+
 			self:SetNativeBoxAlpha(nativeBox, 0)
 
 			local function performRedirect()
 				if self.allowNativeChatOnce then
 					self.redirectPending = false
+					activateNativeBox(nativeBox)
+					return
+				end
+				if self:HasNativeBoxSecrets(nativeBox) then
+					self.redirectPending = false
+					self.allowNativeChatOnce = true
 					activateNativeBox(nativeBox)
 					return
 				end
@@ -978,8 +1029,6 @@ end
 						})
 					end
 				end
-
-				sanitizeNativeBoxSecrets(nativeBox, addon and addon.IsSecret)
 
 				if nativeBox.SetText then
 					pcall(nativeBox.SetText, nativeBox, "")
@@ -1079,7 +1128,7 @@ function InputBar:InsertLink(link)
 end
 
 function InputBar:IsNativeChatAllowed()
-	if self.allowNativeChatOnce or self.nativeDockedFocused then
+	if self.allowNativeChatOnce or self.nativeDockedFocused or self.nativeBoxActive then
 		return true
 	end
 	local mainVisible = self.addon and self.addon.mainFrame and self.addon.mainFrame.IsShown and self.addon.mainFrame:IsShown()
@@ -1189,19 +1238,10 @@ function InputBar:SetDockedNativeFocusVisual(isFocused)
 end
 
 function InputBar:ShouldDockNativeEditBox()
-	if not ChatFrame1EditBox or not self.bar then
-		return false
-	end
-	if not (self.addon and self.addon.IsSuppressDefaultChat and self.addon:IsSuppressDefaultChat()) then
-		return false
-	end
-	if self.addon.mainFrame and self.addon.mainFrame.IsShown and not self.addon.mainFrame:IsShown() then
-		return false
-	end
-	if EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive() then
-		return false
-	end
-	return true
+	-- Zero-taint policy: never re-anchor or mutate ChatFrame1EditBox layout/geometry,
+	-- so Blizzard's UpdateHeader (header:GetRight() - editBox:GetLeft()) never receives
+	-- OysterChat layout taint alongside WoW 12.x BG secret values.
+	return false
 end
 
 function InputBar:SyncNativeEditBoxDock()
@@ -1538,90 +1578,9 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 	return false
 end
 
-local LOCKDOWN_SYNC_CHAT_TYPES = {
-	GUILD = true,
-	OFFICER = true,
-	PARTY = true,
-	RAID = true,
-	RAID_WARNING = true,
-	INSTANCE_CHAT = true,
-	SAY = true,
-	YELL = true,
-}
-
 function InputBar:SyncNativeBoxTargetForLockdown(target)
-	if type(target) ~= "table" then
-		return false
-	end
-	if self.syncingFromNative or self.openingNativeChat or self.executingSilentSlash then
-		return false
-	end
-	if not self:IsChatMessagingLockdown() then
-		return false
-	end
-	local nativeBox = ChatFrame1EditBox
-	if not nativeBox or not nativeBox.SetAttribute then
-		return false
-	end
-	local function isSecret(val)
-		if self.addon and self.addon.IsSecret and self.addon.IsSecret(val) then
-			return true
-		end
-		if _G and type(_G.issecretvalue) == "function" then
-			local ok, res = pcall(_G.issecretvalue, val)
-			if ok and res then
-				return true
-			end
-		end
-		return false
-	end
-	if self.nativeDockedFocused then
-		return false
-	end
-	if nativeBox.HasFocus then
-		local okFocus, focused = pcall(nativeBox.HasFocus, nativeBox)
-		if okFocus and not isSecret(focused) and focused == true then
-			return false
-		end
-	end
-	local ct = target.chatType
-	if isSecret(ct) or type(ct) ~= "string" then
-		return false
-	end
-	local targetVal = target.target
-	if isSecret(targetVal) then
-		return false
-	end
-
-	if LOCKDOWN_SYNC_CHAT_TYPES[ct] then
-		if self.SanitizeNativeBoxSecrets then
-			self:SanitizeNativeBoxSecrets()
-		end
-		pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", nil)
-		pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", nil)
-		pcall(nativeBox.SetAttribute, nativeBox, "chatType", ct)
-		pcall(nativeBox.SetAttribute, nativeBox, "stickyType", ct)
-		return true
-	elseif ct == "CHANNEL" and type(targetVal) == "number" and targetVal > 0 then
-		if self.SanitizeNativeBoxSecrets then
-			self:SanitizeNativeBoxSecrets()
-		end
-		pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", nil)
-		pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", targetVal)
-		pcall(nativeBox.SetAttribute, nativeBox, "chatType", "CHANNEL")
-		pcall(nativeBox.SetAttribute, nativeBox, "stickyType", "CHANNEL")
-		return true
-	elseif ct == "WHISPER" and type(targetVal) == "string" and targetVal ~= "" then
-		if self.SanitizeNativeBoxSecrets then
-			self:SanitizeNativeBoxSecrets()
-		end
-		pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", nil)
-		pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", targetVal)
-		pcall(nativeBox.SetAttribute, nativeBox, "chatType", "WHISPER")
-		pcall(nativeBox.SetAttribute, nativeBox, "stickyType", "WHISPER")
-		return true
-	end
-
+	-- Zero-taint policy: never write chatType/stickyType/tellTarget attributes on ChatFrame1EditBox,
+	-- so Blizzard's ReplyTell and UpdateHeader remain untainted during and after BGs.
 	return false
 end
 
@@ -1707,7 +1666,7 @@ function InputBar:SetTargetFromView(channelId, dmInfo)
 	self:HideTargetDropdown()
 	self.pendingCombatSlash = nil
 	self.currentViewId = channelId or "HOME"
-	if self.currentViewId == "HOME" then
+	if self.currentViewId == "HOME" or self.currentViewId == "UTILITY" then
 		local social = self.lastSocialTarget
 		if social.chatType == "GUILD" and IsInGuild and not IsInGuild() then
 			social = { chatType = "SAY", label = "Say" }
@@ -2449,7 +2408,7 @@ end
 
 function InputBar:OnCombatStart()
 	self.inCombat = true
-	if not self.nativeDockedFocused then
+	if not self.nativeDockedFocused and not self.nativeBoxActive then
 		self.allowNativeChatOnce = false
 	end
 	self:HideAutoComplete()

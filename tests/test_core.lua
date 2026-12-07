@@ -5099,6 +5099,7 @@ runTest("History + Init: clicking [Show Message] (censoredmessage:<lineID>) unce
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- Censored Whisper arrives on arg11 = 42
 		local censoredMsg = "Message from Tobacky Shapapi is potentially inappropriate. |Hcensoredmessage:42|h[Show Message]|h"
@@ -5386,6 +5387,7 @@ runTest("Router + SlashParser + Config + Init + InputBar: full player, NPC, and 
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 		local scrollFrame = testNs.messagePane:GetScrollFrame()
 
 		-- FormatEntry + BuildCopyText for all 4 emote events (plus monster %s / %% / unescaped % / no %s)
@@ -5653,6 +5655,7 @@ runTest("Sidebar + Init: aggregate views clear covered channel unreads and skip 
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		local yellGroup = testNs:SaveCustomGroup(nil, "YellGroup", { YELL = true, SAY = true })
 		assertNotNil(yellGroup, "custom group created")
@@ -6243,6 +6246,7 @@ runTest("Sidebar + Init: collapsed grouping bubbles up unreads, pre-existing unr
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- 1. In DM window with HOME collapsed: 2 Guild + 1 Say bubble up to HOME == 3, compact/expanded badges & tooltip breakdown
 		testNs:SetGroupCollapsed("HOME", true)
@@ -6523,6 +6527,7 @@ runTest("Init: FormatEntry and volatile secret history preserve timestamps, tags
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- 1. FormatEntry with concatenable secret text and/or secret author across event types
 		local fGuild = testNs.FormatEntry({ ts = 1045, author = "__SECRET_AUTHOR__", text = "__SECRET_GUILD_TEXT__", event = "CHAT_MSG_GUILD" })
@@ -6887,6 +6892,7 @@ runTest("Init + SlashParser + InputBar: BG/lockdown hands off to native chat and
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- Verify all 3 lockdown detection sources
 		assertFalse(testNs:IsChatMessagingLockdown(), "lockdown starts false")
@@ -7305,82 +7311,64 @@ runTest("Init + InputBar: docks native ChatFrame1EditBox onto InputBar.bar and r
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
-		-- 1. Docked to InputBar.bar while OysterChat shown and suppressDefaultChat enabled; SetParent never called
-		assertTrue(testNs.inputBar.nativeDocked, "native EditBox docked on init")
+		-- 1. Zero-taint policy: native ChatFrame1EditBox is NEVER docked, re-anchored, or chrome-mutated
+		assertFalse(testNs.inputBar.nativeDocked, "native EditBox never docked (zero-taint)")
+		assertFalse(testNs.inputBar:ShouldDockNativeEditBox(), "ShouldDockNativeEditBox always false")
 		assertEqual(setParentCalls, 0, "SetParent never called on ChatFrame1EditBox")
-		assertEqual(#nativeBox.points, 2, "docked with TOPLEFT and BOTTOMRIGHT points")
-		assertEqual(nativeBox.points[1][1], "TOPLEFT")
-		assertEqual(nativeBox.points[1][2], testNs.inputBar.bar)
-		assertEqual(nativeBox.points[2][1], "BOTTOMRIGHT")
-		assertEqual(nativeBox.points[2][2], testNs.inputBar.bar)
-		assertEqual(nativeBox.level, (testNs.inputBar.bar:GetFrameLevel() or 1) + 10, "raised above InputBar.bar")
-		assertEqual(texLeft.alpha, 0, "native Left chrome hidden")
-		assertEqual(texMid.alpha, 0, "native Mid chrome hidden")
-		assertEqual(texRight.alpha, 0, "native Right chrome hidden")
-		assertEqual(nativeBox.focusLeft.alpha, 0, "native focusLeft chrome hidden")
-		assertFalse(nativeBox:IsMouseEnabled(), "idle docked nativeBox is click-through")
-		assertEqual(nativeBox.alpha, 0, "idle docked nativeBox alpha is 0")
+		assertEqual(#nativeBox.points, 2, "original ChatFrame1 points untouched")
+		assertEqual(nativeBox.points[1][2], origChatFrame1, "original anchor target untouched")
+		assertEqual(nativeBox.strata, "LOW", "original strata untouched")
+		assertEqual(nativeBox.level, 3, "original level untouched")
+		assertEqual(texLeft.alpha, 0.85, "native Left chrome alpha untouched")
+		assertEqual(nativeBox.focusLeft.alpha, 0.9, "native focusLeft chrome alpha untouched")
+		assertTrue(nativeBox:IsMouseEnabled(), "native mouse enabled untouched")
+		assertEqual(nativeBox.alpha, 0, "idle nativeBox alpha is 0")
 
-		-- 2. Focusing nativeBox during BG lockdown hides OysterChat pill/editBox/lockdownHint cleanly; blur restores them
+		-- 2. Focusing nativeBox during BG lockdown leaves OysterChat pill/editBox visible and nativeBox alpha 1
 		inLockdown = true
 		testNs:RefreshChatLockdownState()
 		assertTrue(testNs.inputBar.lockdownHint:IsShown(), "lockdown hint visible when idle")
 		nativeBox:SetFocus()
-		assertTrue(testNs.inputBar.nativeDockedFocused, "nativeDockedFocused active")
-		assertFalse(testNs.inputBar.pill:IsShown(), "OysterChat pill hidden while docked nativeBox focused")
-		assertFalse(testNs.inputBar.editBox:IsShown(), "OysterChat editBox hidden while docked nativeBox focused")
-		assertFalse(testNs.inputBar.lockdownHint:IsShown(), "lockdown hint hidden while docked nativeBox focused")
-		assertTrue(testNs.inputBar.focusOutline:IsShown(), "focusOutline shown around docked nativeBox")
-		assertEqual(nativeBox.alpha, 1, "docked nativeBox visible on focus")
-		assertTrue(nativeBox:IsMouseEnabled(), "focused docked nativeBox accepts mouse")
+		assertFalse(testNs.inputBar.nativeDockedFocused, "nativeDockedFocused remains false without docking")
+		assertTrue(testNs.inputBar.nativeBoxActive, "nativeBoxActive set when nativeBox gains focus")
+		assertTrue(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed true while nativeBoxActive")
+		assertEqual(nativeBox.alpha, 1, "nativeBox visible on focus")
 
 		nativeBox:ClearFocus()
-		assertFalse(testNs.inputBar.nativeDockedFocused, "nativeDockedFocused cleared on blur")
-		assertTrue(testNs.inputBar.pill:IsShown(), "OysterChat pill restored on blur")
-		assertTrue(testNs.inputBar.editBox:IsShown(), "OysterChat editBox restored on blur")
-		assertTrue(testNs.inputBar.lockdownHint:IsShown(), "lockdown hint restored on blur")
-		assertEqual(nativeBox.alpha, 0, "docked nativeBox hidden on blur")
-		assertFalse(nativeBox:IsMouseEnabled(), "docked nativeBox click-through again on blur")
+		assertFalse(testNs.inputBar.nativeBoxActive, "nativeBoxActive cleared on blur")
+		assertTrue(testNs.inputBar.pill:IsShown(), "OysterChat pill visible")
+		assertTrue(testNs.inputBar.editBox:IsShown(), "OysterChat editBox visible")
+		assertTrue(testNs.inputBar.lockdownHint:IsShown(), "lockdown hint visible")
+		assertEqual(nativeBox.alpha, 0, "nativeBox hidden on blur")
 		inLockdown = false
 
-		-- 3. HideWindows, Edit Mode, and disabling suppressDefaultChat all restore original nativeBox layout & chrome
+		-- 3. HideWindows, Edit Mode, disabling suppressDefaultChat, and combat never mutate nativeBox anchors/chrome
 		testNs:HideWindows()
-		assertFalse(testNs.inputBar.nativeDocked, "HideWindows undocks nativeBox")
-		assertEqual(nativeBox.points[1][2], origChatFrame1, "original anchor target restored on HideWindows")
-		assertEqual(nativeBox.strata, "LOW", "original strata restored")
-		assertEqual(nativeBox.level, 3, "original level restored")
-		assertEqual(texLeft.alpha, 0.85, "original Left chrome alpha restored")
-		assertEqual(nativeBox.focusLeft.alpha, 0.9, "original focusLeft alpha restored")
-		assertTrue(nativeBox:IsMouseEnabled(), "mouse enabled restored when undocked")
+		assertFalse(testNs.inputBar.nativeDocked, "HideWindows keeps nativeDocked false")
+		assertEqual(nativeBox.points[1][2], origChatFrame1, "original anchor target untouched on HideWindows")
+		assertEqual(texLeft.alpha, 0.85, "original Left chrome alpha untouched")
 
 		testNs:ShowWindows()
-		assertTrue(testNs.inputBar.nativeDocked, "ShowWindows re-docks nativeBox")
+		assertFalse(testNs.inputBar.nativeDocked, "ShowWindows keeps nativeDocked false")
 
 		inEditMode = true
 		testNs:ApplyDefaultChatSuppression()
-		assertFalse(testNs.inputBar.nativeDocked, "Edit Mode undocks nativeBox")
+		assertFalse(testNs.inputBar.nativeDocked, "Edit Mode keeps nativeDocked false")
 		inEditMode = false
 		testNs:ApplyDefaultChatSuppression()
-		assertTrue(testNs.inputBar.nativeDocked, "exiting Edit Mode re-docks nativeBox")
 
-		testNs:SetSuppressDefaultChat(false)
-		assertFalse(testNs.inputBar.nativeDocked, "disabling suppressDefaultChat undocks nativeBox")
-
-		-- 4. Combat guard: SyncNativeEditBoxDock in combat defers without touching anchors, then syncs on OnCombatEnd
 		inCombat = true
 		testNs:SetSuppressDefaultChat(true)
-		-- Note: SetSuppressDefaultChat calls ApplyDefaultChatSuppression which returns early in combat; also test SyncNativeEditBoxDock directly
 		testNs.inputBar:SyncNativeEditBoxDock()
-		assertTrue(testNs.inputBar.pendingNativeDockSync, "dock sync deferred during combat")
 		assertEqual(clearPointsCallsInCombat, 0, "ClearAllPoints never called in combat")
 		assertEqual(setPointCallsInCombat, 0, "SetPoint never called in combat")
-		assertFalse(testNs.inputBar.nativeDocked, "remains undocked until combat ends")
+		assertFalse(testNs.inputBar.nativeDocked, "never docks in combat")
 
 		inCombat = false
 		testNs.inputBar:OnCombatEnd()
-		assertFalse(testNs.inputBar.pendingNativeDockSync, "pendingNativeDockSync cleared after combat")
-		assertTrue(testNs.inputBar.nativeDocked, "re-docks cleanly on OnCombatEnd")
+		assertFalse(testNs.inputBar.nativeDocked, "never docks after combat")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -7612,6 +7600,7 @@ runTest("Router + Init: mirrors /who, /roll, and /played CHAT_MSG_SYSTEM results
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "|Hplayer:Skor Ne|h[Skor Ne]|h: Level 60 Undead Mage - Orgrimmar")
 		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "1 player total")
@@ -7891,6 +7880,7 @@ runTest("UI/UtilityFrame + Init: Combat tab hooks ChatFrame2, records PLAYER_DEA
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		local uf = testNs.UI.UtilityFrame
 		assertEqual(uf.lootTabBtn.label:GetText(), "Loot & System", "tab spells out full Loot & System label")
@@ -8218,6 +8208,7 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- 1. With Home collapsed on Guild, opening native chat in BG preserves Guild (ignores stale SAY during OpenChat)
 		testNs:SetGroupCollapsed("HOME", true)
@@ -8559,6 +8550,7 @@ runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		local initEventFrame
 		for _, f in ipairs(eventFrames) do
@@ -8879,6 +8871,7 @@ runTest("Init + UI/UtilityFrame: Combat tab TO_ME and MY_ACTIONS handle escapes,
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		local outFireball = "|cff00ff0012:34:56.789|r  |Hunit:Player-1:Your|h|cffffffffYour|r|h |Hspell:133:0|h|cff71d5ff[Fireball]|r|h hit |Hunit:Creature-1:Wolf|h|cffff0000Wolf|r|h for 1245 Fire."
 		local outMelee = "|Hunit:Player-1:You|hYou|h critically hit |Hunit:Creature-1:Wolf|hWolf|h for 620 Physical."
@@ -9194,6 +9187,7 @@ runTest("Init + Router + InputBar + Toast + Config: BG Whispers (BG) consolidati
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- 1. Non-secret BG character whispers consolidate into WHISPER:SECRET ("Whispers (BG)"), while BNet stays separate
 		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey bg?", "Ferris Zeusler")
@@ -9208,11 +9202,11 @@ runTest("Init + Router + InputBar + Toast + Config: BG Whispers (BG) consolidati
 		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "yo bnet", "BNetPal", "", "", "", "", 0, 0, "", 0, 1, false, 77)
 		assertNotNil(testNs.sidebar:GetDMInfo("BN:77"), "BNet whisper keeps its own BN:77 DM tab during BG")
 
-		-- 2. Secret HasFocus() boolean in SyncNativeEditBoxDock does not throw and falls back to nativeDockedFocused
+		-- 2. SyncNativeEditBoxDock never docks or throws when HasFocus returns secret boolean
 		useSecretFocus = true
 		testNs.inputBar.nativeDockedFocused = true
 		testNs.inputBar:SyncNativeEditBoxDock()
-		assertTrue(testNs.inputBar.nativeDocked, "SyncNativeEditBoxDock succeeds when HasFocus returns secret boolean")
+		assertFalse(testNs.inputBar.nativeDocked, "SyncNativeEditBoxDock keeps zero layout taint when HasFocus returns secret boolean")
 		testNs.inputBar.nativeDockedFocused = false
 		useSecretFocus = false
 
@@ -9510,6 +9504,7 @@ runTest("Init + Sidebar + Toast + Config: mention alerts, inline highlights, red
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- Defaults: mention sound OFF + SUBTLE
 		assertFalse(testNs:IsMentionSoundEnabled(), "mentionSoundEnabled defaults to false")
@@ -9726,6 +9721,7 @@ runTest("Init + Router: post-BG whisper breakout and BNet secret-ID fallback", f
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 		testNs:RefreshChatLockdownState()
 
 		-- 1. BNet whisper in BG with secret bnSenderID + readable |Ks12|k resolves back to BN:42
@@ -9782,7 +9778,7 @@ runTest("Init + Router: post-BG whisper breakout and BNet secret-ID fallback", f
 	end
 end)
 
-runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before ClearFocus and on BG exit", function()
+runTest("UI/InputBar + Init: bypasses redirect and never mutates ChatFrame1EditBox when secret state remains post-BG", function()
 	local savedCreateFrame = _G.CreateFrame
 	local savedUIParent = _G.UIParent
 	local savedInCombat = _G.InCombatLockdown
@@ -9794,14 +9790,19 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 	local savedChatInfo = _G.C_ChatInfo
 	local savedNativeBox = _G.ChatFrame1EditBox
 	local savedNativeHeader = _G.ChatFrame1EditBoxHeader
+	local savedDefaultChatFrame = _G.DEFAULT_CHAT_FRAME
 
 	local inLockdown = false
 	local secretTell = "__SECRET_TELL_TARGET__"
 	local secretWidth = "__SECRET_HEADER_WIDTH__"
+	local setAttrCalls = 0
+	local clearFocusCalls = 0
+	local notices = {}
 
 	local header = {
 		text = "",
 		width = 0,
+		right = 0,
 		SetText = function(self, t)
 			self.text = t
 			if t == "" then
@@ -9810,7 +9811,16 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 		end,
 		GetText = function(self) return self.text end,
 		GetWidth = function(self) return self.width end,
+		GetRight = function(self) return self.right end,
 		GetStringWidth = function(self) return self.width end,
+	}
+
+	local extraRegion = {
+		GetObjectType = function() return "FontString" end,
+		GetText = function(self) return self.text or "" end,
+		GetWidth = function(self) return self.width or 0 end,
+		text = "",
+		width = 0,
 	}
 
 	local nativeHooks = {}
@@ -9840,8 +9850,12 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 		SetText = function(self, t) self.text = t end,
 		GetText = function(self) return self.text end,
 		GetAttribute = function(self, k) return self.attrs[k] end,
-		SetAttribute = function(self, k, v) self.attrs[k] = v end,
+		SetAttribute = function(self, k, v)
+			setAttrCalls = setAttrCalls + 1
+			self.attrs[k] = v
+		end,
 		ClearFocus = function(self)
+			clearFocusCalls = clearFocusCalls + 1
 			self.focused = false
 			for _, fn in ipairs(nativeHooks.OnEditFocusLost or {}) do
 				fn(self)
@@ -9860,7 +9874,7 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 		SetPoint = function() end,
 		SetFrameLevel = function() end,
 		GetFrameLevel = function() return 1 end,
-		GetNumRegions = function() return 0 end,
+		GetRegions = function() return extraRegion end,
 	}
 
 	local function makeTestWidget(wType, name)
@@ -9946,6 +9960,7 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
 	_G.ChatFrame1EditBox = nativeBox
 	_G.ChatFrame1EditBoxHeader = header
+	_G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, msg) table.insert(notices, msg) end }
 
 	local ok, err = pcall(function()
 		local testNs = {
@@ -9972,38 +9987,64 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 		testNs:RefreshChatLockdownState()
 
-		-- 1. performRedirect sanitizes secret tellTarget/chatType/header before ClearFocus runs UpdateHeader arithmetic
+		-- 1. Sticky secret header:GetWidth() / tellTarget post-BG bypasses ClearFocus() cleanly, prints 1 notice, and never calls SetAttribute
 		nativeBox.attrs.tellTarget = secretTell
 		nativeBox.attrs.chatType = "WHISPER"
 		nativeBox.attrs.stickyType = "WHISPER"
 		header.text = secretTell
 		header.width = secretWidth
-		nativeBox:SetFocus()
-		assertNil(nativeBox:GetAttribute("tellTarget"), "secret tellTarget cleared before ClearFocus")
-		assertEqual(nativeBox:GetAttribute("chatType"), "SAY", "chatType reset to SAY when secret whisper target cleared")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "SAY", "stickyType reset to SAY when secret whisper target cleared")
-		assertEqual(header:GetText(), "", "secret header text cleared")
-		assertEqual(header:GetWidth(), 0, "secret header width reset to 0")
-		assertTrue(testNs.inputBar.editBox:HasFocus(), "redirect focused OysterChat input box cleanly")
+		assertTrue(testNs.inputBar:HasNativeBoxSecrets(nativeBox), "detects secret tellTarget and header width")
 
-		-- 2. Message received under lockdown sets wasInChatLockdown even if UI reloaded mid-BG, and BG exit sanitizes secrets
+		nativeBox:SetFocus()
+		assertEqual(clearFocusCalls, 0, "ClearFocus NOT called when ChatFrame1EditBox has secret state")
+		assertEqual(setAttrCalls, 0, "SetAttribute never called on ChatFrame1EditBox")
+		assertTrue(nativeBox:HasFocus(), "nativeBox keeps focus for Blizzard's untainted edit box")
+		assertEqual(nativeBox.alpha, 1, "nativeBox visible at alpha 1")
+		assertFalse(testNs.inputBar.editBox:HasFocus(), "OysterChat box does not steal focus when nativeBox has secrets")
+		assertEqual(#notices, 1, "one-time chat notice printed on secret bypass")
+
+		-- Second focus while secrets persist does not spam notice
+		nativeBox.focused = false
+		testNs.inputBar.allowNativeChatOnce = false
+		nativeBox:SetFocus()
+		assertEqual(#notices, 1, "notice is not repeated on subsequent secret focus")
+
+		-- 2. Secret FontString region (even without tellTarget) triggers read-only bypass too
+		nativeBox.focused = false
+		testNs.inputBar.allowNativeChatOnce = false
+		nativeBox.attrs.tellTarget = nil
+		header.text = ""
+		header.width = 0
+		extraRegion.width = secretWidth
+		assertTrue(testNs.inputBar:HasNativeBoxSecrets(nativeBox), "detects secret width on editBox FontString region")
+		nativeBox:SetFocus()
+		assertEqual(clearFocusCalls, 0, "ClearFocus skipped when FontString region width is secret")
+
+		-- 3. Once secrets clear, normal redirect resumes cleanly without touching SetAttribute
+		nativeBox.focused = false
+		testNs.inputBar.allowNativeChatOnce = false
+		extraRegion.width = 0
+		assertFalse(testNs.inputBar:HasNativeBoxSecrets(nativeBox), "HasNativeBoxSecrets false once secrets clear")
+		nativeBox:SetFocus()
+		assertEqual(clearFocusCalls, 1, "normal redirect calls ClearFocus safely once secrets are gone")
+		assertEqual(setAttrCalls, 0, "SetAttribute still never called")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "redirect focuses OysterChat input box once clean")
+
+		-- 4. Leaving BG keeps RefreshChatLockdownState read-only on ChatFrame1EditBox
 		testNs.inputBar.editBox:ClearFocus()
 		testNs.wasInChatLockdown = false
 		inLockdown = true
 		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "bg hi", "Ferris Zeusler")
 		assertTrue(testNs.wasInChatLockdown, "HandleChatEvent marks wasInChatLockdown during active lockdown")
-
 		nativeBox.attrs.tellTarget = secretTell
-		nativeBox.attrs.chatType = "WHISPER"
-		header.text = secretTell
 		header.width = secretWidth
 		inLockdown = false
 		testNs:RefreshChatLockdownState()
 		assertFalse(testNs.wasInChatLockdown, "wasInChatLockdown cleared after leaving lockdown")
-		assertNil(nativeBox:GetAttribute("tellTarget"), "BG exit sanitizes nativeBox secret tellTarget")
-		assertEqual(header:GetWidth(), 0, "BG exit sanitizes secret header width")
+		assertEqual(setAttrCalls, 0, "RefreshChatLockdownState never mutates ChatFrame1EditBox attributes")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -10017,6 +10058,7 @@ runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before Cle
 	_G.C_ChatInfo = savedChatInfo
 	_G.ChatFrame1EditBox = savedNativeBox
 	_G.ChatFrame1EditBoxHeader = savedNativeHeader
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChatFrame
 
 	if not ok then
 		error(err, 2)
@@ -10181,13 +10223,14 @@ runTest("UI/InputBar: BG docked native focus survives OnCombatStart and resets c
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 		testNs:RefreshChatLockdownState()
-		assertTrue(testNs.inputBar.nativeDocked, "BG lockdown docks native box")
+		assertFalse(testNs.inputBar.nativeDocked, "Option 1 keeps nativeDocked false in BG lockdown")
 
 		testNs.inputBar.allowNativeChatOnce = true
 		nativeBox:SetFocus()
-		assertTrue(testNs.inputBar.nativeDockedFocused, "nativeDockedFocused set on BG focus gain")
-		assertTrue(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed true when nativeDockedFocused")
+		assertTrue(testNs.inputBar.nativeBoxActive, "nativeBoxActive set on BG focus gain")
+		assertTrue(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed true when nativeBoxActive")
 
 		inCombat = true
 		testNs.inputBar:OnCombatStart()
@@ -10196,7 +10239,7 @@ runTest("UI/InputBar: BG docked native focus survives OnCombatStart and resets c
 
 		inCombat = false
 		nativeBox:Hide()
-		assertFalse(testNs.inputBar.nativeDockedFocused, "OnHide clears nativeDockedFocused")
+		assertFalse(testNs.inputBar.nativeBoxActive, "OnHide clears nativeBoxActive")
 		assertFalse(testNs.inputBar.allowNativeChatOnce, "OnHide clears allowNativeChatOnce")
 		assertFalse(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed returns false after nativeBox OnHide")
 	end)
@@ -10371,6 +10414,7 @@ runTest("UI/InputBar + Init: SelectChannel and SetTarget sync ChatFrame1EditBox 
 	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
 	_G.ChatFrame1EditBox = nativeBox
 	_G.ChatFrame1EditBoxHeader = header
+	_G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, msg) table.insert(notices, msg) end }
 
 	local ok, err = pcall(function()
 		local testNs = {
@@ -10397,70 +10441,38 @@ runTest("UI/InputBar + Init: SelectChannel and SetTarget sync ChatFrame1EditBox 
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 		testNs:RefreshChatLockdownState()
 
-		-- 1. SelectChannel("HOME") / GUILD / PARTY_RAID / SAY_YELL sanitizes secret whisper & updates chatType/stickyType
+		-- 1. SelectChannel / SetTarget updates OysterChat pill & target cleanly without mutating ChatFrame1EditBox attributes
 		nativeBox.attrs.chatType = "WHISPER"
 		nativeBox.attrs.stickyType = "WHISPER"
 		nativeBox.attrs.tellTarget = secretTell
 		header.text = secretTell
 		header.width = secretWidth
 
+		local setAttrCount = 0
+		nativeBox.SetAttribute = function(self, k, v)
+			setAttrCount = setAttrCount + 1
+			self.attrs[k] = v
+		end
+
 		testNs:SelectChannel("HOME")
-		assertNil(nativeBox:GetAttribute("tellTarget"), "HOME click clears secret tellTarget")
-		assertEqual(header:GetWidth(), 0, "HOME click sanitizes secret header width")
-		assertEqual(nativeBox:GetAttribute("chatType"), "GUILD", "HOME click syncs native chatType to GUILD")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "GUILD", "HOME click syncs native stickyType to GUILD")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "HOME updates OysterChat target to GUILD")
+		assertEqual(setAttrCount, 0, "HOME click never mutates ChatFrame1EditBox attributes")
 
 		testNs:SelectChannel("PARTY_RAID")
-		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "PARTY_RAID click in BG syncs to INSTANCE_CHAT")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "INSTANCE_CHAT", "PARTY_RAID click in BG syncs stickyType to INSTANCE_CHAT")
-
-		testNs:SelectChannel("SAY_YELL")
-		assertEqual(nativeBox:GetAttribute("chatType"), "SAY", "SAY_YELL click syncs to SAY")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "SAY", "SAY_YELL click syncs stickyType to SAY")
-
-		testNs:SelectChannel("GUILD")
-		assertEqual(nativeBox:GetAttribute("chatType"), "GUILD", "GUILD click syncs to GUILD")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "GUILD", "GUILD click syncs stickyType to GUILD")
-
-		-- 2. Custom channel and non-secret WHISPER DM sync channelTarget / tellTarget
-		testNs.customChannelsMap = testNs.customChannelsMap or {}
-		testNs.customChannelsMap["CUSTOM:Healers"] = { id = "CUSTOM:Healers", index = 5, name = "Healers", rawName = "Healers" }
-		testNs:SelectChannel("CUSTOM:Healers")
-		assertEqual(nativeBox:GetAttribute("chatType"), "CHANNEL", "custom channel click syncs to CHANNEL")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "CHANNEL", "custom channel click syncs stickyType to CHANNEL")
-		assertEqual(nativeBox:GetAttribute("channelTarget"), 5, "custom channel click sets channelTarget")
-		assertNil(nativeBox:GetAttribute("tellTarget"), "custom channel click clears tellTarget")
+		assertEqual(testNs.inputBar.target.chatType, "INSTANCE_CHAT", "PARTY_RAID updates OysterChat target to INSTANCE_CHAT")
+		assertEqual(setAttrCount, 0, "PARTY_RAID click never mutates ChatFrame1EditBox attributes")
 
 		testNs:SelectChannel("WHISPER:Clean Friend")
-		assertEqual(nativeBox:GetAttribute("chatType"), "WHISPER", "non-secret whisper DM syncs chatType to WHISPER")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "WHISPER", "non-secret whisper DM syncs stickyType to WHISPER")
-		assertEqual(nativeBox:GetAttribute("tellTarget"), "Clean Friend", "non-secret whisper DM sets tellTarget")
-		assertNil(nativeBox:GetAttribute("channelTarget"), "non-secret whisper DM clears channelTarget")
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER", "DM updates OysterChat target to WHISPER")
+		assertEqual(setAttrCount, 0, "DM click never mutates ChatFrame1EditBox attributes")
 
-		-- 3. Selecting WHISPER:SECRET does not write REPLY or wipe existing chatType/tellTarget
-		nativeBox.attrs.chatType = "INSTANCE_CHAT"
-		nativeBox.attrs.stickyType = "INSTANCE_CHAT"
-		nativeBox.attrs.tellTarget = nil
 		testNs:SelectChannel("WHISPER:SECRET")
-		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "WHISPER:SECRET leaves native chatType untouched")
-		assertEqual(nativeBox:GetAttribute("stickyType"), "INSTANCE_CHAT", "WHISPER:SECRET leaves native stickyType untouched")
-
-		-- 4. Does not clobber active focus (nativeDockedFocused or HasFocus) or run outside lockdown
-		testNs.inputBar.nativeDockedFocused = true
-		testNs:SelectChannel("GUILD")
-		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "does not mutate native box while nativeDockedFocused")
-		testNs.inputBar.nativeDockedFocused = false
-
-		nativeBox.focused = true
-		testNs:SelectChannel("GUILD")
-		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "does not mutate native box while nativeBox:HasFocus()")
-		nativeBox.focused = false
-
-		inLockdown = false
-		testNs:SelectChannel("SAY_YELL")
-		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "does not mutate native box outside lockdown")
+		assertEqual(testNs.inputBar.target.chatType, "REPLY", "WHISPER:SECRET updates OysterChat target to REPLY")
+		assertEqual(setAttrCount, 0, "WHISPER:SECRET click never mutates ChatFrame1EditBox attributes")
+		assertEqual(nativeBox:GetAttribute("tellTarget"), secretTell, "nativeBox secret tellTarget left untouched")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -10669,6 +10681,7 @@ runTest("History + Init + Config: class-colored character names across all chats
 
 		testNs:InitializeDB()
 		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
 
 		-- 2. Enabled by default
 		assertTrue(testNs:IsClassColorNamesEnabled(), "class color names enabled by default")
@@ -10764,6 +10777,218 @@ runTest("History + Init + Config: class-colored character names across all chats
 	_G.C_ChatInfo = savedChatInfo
 	_G.C_BattleNet = savedBattleNet
 	_G.LOCALIZED_CLASS_NAMES_MALE = savedLocalizedMale
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("MainFrame + MessagePane + Init + Config: Combined vs Split Loot & System / Combat window modes", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedUnitName = _G.UnitName
+
+	local function makeModeWidget(wType, name)
+		local scripts = {}
+		local w = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = noop
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = function(self)
+			for i = #self.messages, 1, -1 do self.messages[i] = nil end
+		end
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name) return makeModeWidget(wType, name) end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.UnitName = function(u) if u == "player" then return "Pulleda" end end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 1. Combined mode is the default: separate UtilityFrame hidden, MainFrame Combat button visible, UTILITY in sidebar & Home
+		assertFalse(testNs:IsSplitUtilityWindow(), "Combined mode is default")
+		assertTrue(testNs:IsUtilityIncludedInHome(), "UTILITY included in Home by default")
+		assertFalse(testNs.utilityFrame:IsShown(), "separate UtilityFrame hidden in Combined mode")
+		assertTrue(testNs.mainFrame.combatButton:IsShown(), "MainFrame Combat tab button visible in Combined mode")
+
+		local function hasSidebarChannel(id)
+			for _, def in ipairs(testNs:GetSidebarChannels()) do
+				if def.id == id then
+					return true
+				end
+			end
+			return false
+		end
+		assertTrue(hasSidebarChannel("UTILITY"), "sidebar includes # Loot & System in Combined mode")
+
+		-- Collapsing Home hides # Loot & System with the rest of the Home group
+		testNs:ToggleGroupCollapsed("HOME")
+		assertFalse(hasSidebarChannel("UTILITY"), "collapsing Home hides # Loot & System")
+		testNs:ToggleGroupCollapsed("HOME")
+		assertTrue(hasSidebarChannel("UTILITY"), "expanding Home restores # Loot & System")
+
+		-- 2. Reputation, loot, and /who system messages display once in HOME and in dedicated UTILITY channel
+		testNs:HandleChatEvent("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Frostwolf Clan increased by 150.")
+		testNs:HandleChatEvent("CHAT_MSG_LOOT", "You receive loot: [Heavy Runecloth Bandage].")
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "1 player total")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 3, "rep, loot, and mirrored /who each show once in HOME without duplicates")
+
+		testNs:SelectChannel("UTILITY")
+		assertEqual(testNs.messagePane.title:GetText(), "# Loot & System", "selecting UTILITY sets # Loot & System header")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 3, "UTILITY view shows all 3 utility messages")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "UTILITY channel preserves active social target for typing")
+
+		-- 3. Main window Combat tab swaps MessagePane cleanly, filters, and clears
+		testNs:HandleCombatLogAddMessage("Pulleda hits Training Dummy for 420 Physical.", 1, 1, 0)
+		testNs:HandleCombatLogAddMessage("Training Dummy hits Pulleda for 50 Physical.", 1, 0.3, 0.3)
+		testNs:RecordCombatDeathMarker()
+
+		testNs:OnWorldToggleClicked()
+		assertTrue(testNs.messagePane:IsWorldMode(), "World drawer opens")
+		testNs:OnCombatToggleClicked()
+		assertFalse(testNs.messagePane:IsWorldMode(), "opening Combat closes World drawer")
+		assertTrue(testNs.messagePane:IsCombatMode(), "opening Combat swaps MessagePane to Combat mode")
+		assertEqual(#testNs.messagePane:GetCombatScrollFrame().messages, 3, "main Combat view shows all 3 combat lines")
+
+		testNs:SelectCombatLogFilter("TO_ME")
+		assertEqual(#testNs.messagePane:GetCombatScrollFrame().messages, 2, "TO_ME filter shows hit on Pulleda + death marker in main Combat view")
+
+		testNs:SelectCombatLogFilter("MY_ACTIONS")
+		assertEqual(#testNs.messagePane:GetCombatScrollFrame().messages, 2, "MY_ACTIONS filter shows player hit + death marker in main Combat view")
+
+		testNs:SelectCombatLogFilter("DEATHS")
+		local deathsMsgs = testNs.messagePane:GetCombatScrollFrame().messages
+		assertEqual(#deathsMsgs, 3, "DEATHS filter shows recent context + death marker in main Combat view")
+		assertTrue(string.find(deathsMsgs[#deathsMsgs].msg, "You died", 1, true) ~= nil, "DEATHS ends with death marker")
+
+		testNs:ClearCombatLog()
+		assertEqual(#testNs.messagePane:GetCombatScrollFrame().messages, 0, "ClearCombatLog clears main Combat scroll frame")
+
+		-- 4. Switching to Split mode restores separate UtilityFrame, hides Combat button and UTILITY row, and removes UTILITY from HOME
+		testNs:SelectChannel("UTILITY")
+		testNs:SetCombatDrawerOpen(true)
+		testNs:SetSplitUtilityWindow(true)
+		assertTrue(testNs:IsSplitUtilityWindow(), "Split mode enabled")
+		assertTrue(testNs.utilityFrame:IsShown(), "Split mode shows separate UtilityFrame")
+		assertFalse(testNs.mainFrame.combatButton:IsShown(), "Split mode hides main header Combat button")
+		assertFalse(testNs.messagePane:IsCombatMode(), "Split mode exits main Combat mode")
+		assertEqual(testNs.selectedView, "HOME", "Split mode exits UTILITY view back to HOME")
+		assertFalse(hasSidebarChannel("UTILITY"), "Split mode removes # Loot & System from sidebar")
+
+		testNs:HandleChatEvent("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Alterac Valley increased by 50.")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 0, "Split mode keeps general reputation/loot out of HOME")
+
+		-- 5. Switching back to Combined mode hides UtilityFrame and restores Combat button & UTILITY in HOME
+		testNs:SetSplitUtilityWindow(false)
+		assertFalse(testNs.utilityFrame:IsShown(), "Combined mode hides separate UtilityFrame")
+		assertTrue(testNs.mainFrame.combatButton:IsShown(), "Combined mode restores main Combat button")
+		assertTrue(hasSidebarChannel("UTILITY"), "Combined mode restores # Loot & System sidebar channel")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 4, "Combined HOME renders all 4 stored utility lines")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.UnitName = savedUnitName
 
 	if not ok then
 		error(err, 2)

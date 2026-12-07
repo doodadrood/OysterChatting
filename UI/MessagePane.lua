@@ -64,7 +64,7 @@ local function populateScrollFrame(scrollFrame, entries, formatFn)
 	end
 end
 
-local function createHeaderCopyButton(parent, addon)
+local function createHeaderCopyButton(parent, addon, copySource)
 	local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
 	btn:SetSize(44, 16)
 	btn:SetBackdrop({
@@ -85,7 +85,7 @@ local function createHeaderCopyButton(parent, addon)
 
 	btn:SetScript("OnClick", function()
 		if addon and addon.OpenCopyPopup then
-			addon:OpenCopyPopup("MAIN")
+			addon:OpenCopyPopup(copySource or "MAIN")
 		end
 	end)
 	btn:SetScript("OnEnter", function(b)
@@ -331,6 +331,114 @@ function MessagePane:Create(parent, addon)
 	worldScrollFrame:SetPoint("BOTTOMRIGHT", worldContainer, "BOTTOMRIGHT", -4, 2)
 	configureScrollFrame(worldScrollFrame, addon)
 
+	-- Combat Log swap-in-place container (when Utility window is in Combined mode)
+	local combatContainer = CreateFrame("Frame", nil, container)
+	combatContainer:SetAllPoints()
+	combatContainer:Hide()
+
+	local combatHeader = CreateFrame("Frame", nil, combatContainer)
+	combatHeader:SetHeight(22)
+	combatHeader:SetPoint("TOPLEFT", combatContainer, "TOPLEFT", 0, 0)
+	combatHeader:SetPoint("TOPRIGHT", combatContainer, "TOPRIGHT", 0, 0)
+
+	local combatHeaderBg = combatHeader:CreateTexture(nil, "BACKGROUND")
+	combatHeaderBg:SetAllPoints()
+	combatHeaderBg:SetColorTexture(0.09, 0.09, 0.12, 0.65)
+
+	local combatClearBtn = CreateFrame("Button", nil, combatHeader, "BackdropTemplate")
+	combatClearBtn:SetSize(40, 16)
+	combatClearBtn:SetPoint("RIGHT", combatHeader, "RIGHT", -4, 0)
+	combatClearBtn:SetBackdrop({
+		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		tile = true,
+		tileSize = 10,
+		edgeSize = 8,
+		insets = { left = 2, right = 2, top = 2, bottom = 2 },
+	})
+	combatClearBtn:SetBackdropColor(0.12, 0.12, 0.16, 0.9)
+	combatClearBtn:SetBackdropBorderColor(0.65, 0.53, 0.25, 0.8)
+
+	local combatClearLabel = combatClearBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	combatClearLabel:SetPoint("CENTER", 0, 0)
+	combatClearLabel:SetText("Clear")
+	combatClearLabel:SetTextColor(0.90, 0.84, 0.65)
+
+	combatClearBtn:SetScript("OnClick", function()
+		self:ClearCombat()
+		if addon and addon.ClearCombatLog then
+			addon:ClearCombatLog()
+		end
+	end)
+
+	local combatCopyBtn = createHeaderCopyButton(combatHeader, addon, "COMBAT")
+	combatCopyBtn:SetPoint("RIGHT", combatClearBtn, "LEFT", -4, 0)
+
+	local combatTitle = combatHeader:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	combatTitle:SetPoint("LEFT", combatHeader, "LEFT", 6, 0)
+	combatTitle:SetPoint("RIGHT", combatCopyBtn, "LEFT", -6, 0)
+	combatTitle:SetJustifyH("LEFT")
+	if combatTitle.SetWordWrap then
+		combatTitle:SetWordWrap(false)
+	end
+	combatTitle:SetText("# Combat Log")
+	combatTitle:SetTextColor(0.95, 0.88, 0.65)
+
+	local combatFilterBar = CreateFrame("Frame", nil, combatContainer)
+	combatFilterBar:SetHeight(20)
+	combatFilterBar:SetPoint("TOPLEFT", combatHeader, "BOTTOMLEFT", 4, -2)
+	combatFilterBar:SetPoint("TOPRIGHT", combatHeader, "BOTTOMRIGHT", -4, -2)
+
+	local combatFilterButtons = {}
+	local combatFilterDefs = {
+		{ mode = "ALL", label = "All", width = 34 },
+		{ mode = "DEATHS", label = "Deaths", width = 50 },
+		{ mode = "TO_ME", label = "To Me", width = 48 },
+		{ mode = "MY_ACTIONS", label = "My Actions", width = 74 },
+	}
+	local prevCombatFilterBtn = nil
+	for _, fdef in ipairs(combatFilterDefs) do
+		local fbtn = CreateFrame("Button", nil, combatFilterBar, "BackdropTemplate")
+		fbtn:SetSize(fdef.width, 16)
+		if fbtn.RegisterForClicks then
+			fbtn:RegisterForClicks("LeftButtonUp")
+		end
+		if fbtn.SetBackdrop then
+			fbtn:SetBackdrop({
+				bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+				edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+				tile = true,
+				tileSize = 10,
+				edgeSize = 8,
+				insets = { left = 2, right = 2, top = 2, bottom = 2 },
+			})
+		end
+		if prevCombatFilterBtn then
+			fbtn:SetPoint("LEFT", prevCombatFilterBtn, "RIGHT", 4, 0)
+		else
+			fbtn:SetPoint("LEFT", combatFilterBar, "LEFT", 0, 0)
+		end
+		local flabel = fbtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		flabel:SetPoint("CENTER", 0, 0)
+		flabel:SetText(fdef.label)
+		fbtn.label = flabel
+		fbtn.mode = fdef.mode
+		fbtn:SetScript("OnClick", function()
+			self:SetCombatFilterMode(fdef.mode)
+			if addon and addon.SelectCombatLogFilter then
+				addon:SelectCombatLogFilter(fdef.mode)
+			end
+		end)
+		combatFilterButtons[fdef.mode] = fbtn
+		prevCombatFilterBtn = fbtn
+	end
+
+	local combatScrollFrame = CreateFrame("ScrollingMessageFrame", "OysterChatMainCombatFrame", combatContainer)
+	combatScrollFrame:SetPoint("TOPLEFT", combatFilterBar, "BOTTOMLEFT", 0, -4)
+	combatScrollFrame:SetPoint("BOTTOMRIGHT", combatContainer, "BOTTOMRIGHT", -4, 2)
+	configureScrollFrame(combatScrollFrame, addon)
+	combatScrollFrame:SetMaxLines(300)
+
 	self.container = container
 	self.socialContainer = socialContainer
 	self.header = header
@@ -348,7 +456,17 @@ function MessagePane:Create(parent, addon)
 	self.worldScrollFrame = worldScrollFrame
 	self.worldMode = false
 
+	self.combatContainer = combatContainer
+	self.combatHeader = combatHeader
+	self.combatTitle = combatTitle
+	self.combatFilterBar = combatFilterBar
+	self.combatFilterButtons = combatFilterButtons
+	self.combatFilterMode = "ALL"
+	self.combatScrollFrame = combatScrollFrame
+	self.combatMode = false
+
 	self.addon = addon
+	self:SetCombatFilterMode("ALL")
 	return self
 end
 
@@ -378,8 +496,12 @@ end
 function MessagePane:SetWorldMode(isOpen)
 	self.worldMode = isOpen and true or false
 	if self.worldMode then
+		self.combatMode = false
 		if self.socialContainer then
 			self.socialContainer:Hide()
+		end
+		if self.combatContainer then
+			self.combatContainer:Hide()
 		end
 		if self.worldContainer then
 			self.worldContainer:Show()
@@ -391,7 +513,7 @@ function MessagePane:SetWorldMode(isOpen)
 		if self.worldContainer then
 			self.worldContainer:Hide()
 		end
-		if self.socialContainer then
+		if not self.combatMode and self.socialContainer then
 			self.socialContainer:Show()
 		end
 	end
@@ -399,6 +521,92 @@ end
 
 function MessagePane:IsWorldMode()
 	return self.worldMode == true
+end
+
+function MessagePane:SetCombatMode(isOpen)
+	self.combatMode = isOpen and true or false
+	if self.combatMode then
+		self.worldMode = false
+		if self.searchBox and self.searchBox.HasFocus and self.searchBox:HasFocus() then
+			self.searchBox:ClearFocus()
+		end
+		if self.socialContainer then
+			self.socialContainer:Hide()
+		end
+		if self.worldContainer then
+			self.worldContainer:Hide()
+		end
+		if self.combatContainer then
+			self.combatContainer:Show()
+		end
+	else
+		if self.combatContainer then
+			self.combatContainer:Hide()
+		end
+		if not self.worldMode and self.socialContainer then
+			self.socialContainer:Show()
+		end
+	end
+end
+
+function MessagePane:IsCombatMode()
+	return self.combatMode == true
+end
+
+function MessagePane:SetCombatFilterMode(mode)
+	self.combatFilterMode = (type(mode) == "string" and mode ~= "") and mode or "ALL"
+	if not self.combatFilterButtons then
+		return
+	end
+	for btnMode, btn in pairs(self.combatFilterButtons) do
+		local isActive = (btnMode == self.combatFilterMode)
+		if btn.SetBackdropColor then
+			if isActive then
+				btn:SetBackdropColor(0.22, 0.17, 0.08, 0.95)
+			else
+				btn:SetBackdropColor(0.10, 0.10, 0.14, 0.85)
+			end
+		end
+		if btn.SetBackdropBorderColor then
+			if isActive then
+				btn:SetBackdropBorderColor(0.95, 0.78, 0.35, 0.95)
+			else
+				btn:SetBackdropBorderColor(0.45, 0.38, 0.20, 0.75)
+			end
+		end
+		if btn.label and btn.label.SetTextColor then
+			if isActive then
+				btn.label:SetTextColor(1.0, 0.86, 0.38)
+			else
+				btn.label:SetTextColor(0.72, 0.70, 0.64)
+			end
+		end
+	end
+end
+
+function MessagePane:AddCombatMessage(text, r, g, b)
+	if not self.combatScrollFrame then
+		return
+	end
+	local atBottom = (not self.combatScrollFrame.AtBottom) or (self.combatScrollFrame:AtBottom() ~= false)
+	self.combatScrollFrame:AddMessage(text, r or 1, g or 1, b or 1)
+	if atBottom and self.combatScrollFrame.ScrollToBottom then
+		self.combatScrollFrame:ScrollToBottom()
+	end
+end
+
+function MessagePane:RenderCombatHistory(entries, formatFn)
+	populateScrollFrame(self.combatScrollFrame, entries, formatFn)
+end
+
+function MessagePane:ClearCombat()
+	if self.combatScrollFrame then
+		self.combatScrollFrame:Clear()
+	end
+end
+
+function MessagePane:GetCombatScrollFrame()
+	return self.combatScrollFrame
 end
 
 function MessagePane:SetWorldHeader(titleText)

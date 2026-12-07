@@ -354,10 +354,66 @@ function MainFrame:Create(addon)
 	end)
 	frame.worldButton = worldBtn
 
+	-- Combat Log Toggle Button (right next to World / Trade in Combined mode)
+	local combatBtn = CreateFrame("Button", nil, header, "BackdropTemplate")
+	combatBtn:SetSize(58, 20)
+	combatBtn:SetPoint("RIGHT", worldBtn, "LEFT", -4, 0)
+	combatBtn:RegisterForClicks("LeftButtonUp")
+	combatBtn:SetBackdrop({
+		bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		tile = true,
+		tileSize = 12,
+		edgeSize = 10,
+		insets = { left = 2, right = 2, top = 2, bottom = 2 },
+	})
+	combatBtn:SetBackdropColor(0.10, 0.12, 0.16, 0.9)
+	combatBtn:SetBackdropBorderColor(0.75, 0.62, 0.30, 0.9)
+
+	local combatText = combatBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	combatText:SetPoint("CENTER", 0, 0)
+	combatText:SetText("Combat")
+	combatText:SetTextColor(0.95, 0.88, 0.65)
+	combatBtn.labelText = combatText
+
+	self.combatDrawerOpen = false
+	self.combatBtnHovered = false
+	self.combatButtonVisible = true
+
+	combatBtn:SetScript("OnClick", function()
+		if addon and addon.OnCombatToggleClicked then
+			addon:OnCombatToggleClicked()
+		end
+	end)
+	combatBtn:SetScript("OnEnter", function(btn)
+		self.combatBtnHovered = true
+		self:UpdateCombatButtonVisuals()
+		if not GameTooltip then
+			return
+		end
+		GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+		GameTooltip:AddLine("Combat Log", 1, 0.82, 0)
+		if self.combatDrawerOpen then
+			GameTooltip:AddLine("Left-click: Return to Social chat", 0.75, 0.85, 0.95, true)
+		else
+			GameTooltip:AddLine("Left-click: Swap to Combat Log (All, Deaths, To Me, My Actions)", 0.75, 0.85, 0.95, true)
+		end
+		GameTooltip:Show()
+	end)
+	combatBtn:SetScript("OnLeave", function()
+		self.combatBtnHovered = false
+		self:UpdateCombatButtonVisuals()
+		if GameTooltip then
+			GameTooltip:Hide()
+		end
+	end)
+	frame.combatButton = combatBtn
+
 	-- Quick-Strip Filter Pills ([G] [P] [R] [S])
 	local pillsHolder = CreateFrame("Frame", nil, header)
 	pillsHolder:SetSize(112, 20)
-	pillsHolder:SetPoint("RIGHT", worldBtn, "LEFT", -8, 0)
+	pillsHolder:SetPoint("RIGHT", combatBtn, "LEFT", -6, 0)
+	frame.pillsHolder = pillsHolder
 	frame.quickStripPills = {}
 
 	local prevPill = nil
@@ -493,6 +549,59 @@ function MainFrame:SetWorldDrawerOpen(isOpen)
 		self:SetWorldGlow(false)
 	else
 		self:UpdateWorldButtonVisuals()
+	end
+end
+
+function MainFrame:UpdateCombatButtonVisuals()
+	local btn = self.frame and self.frame.combatButton
+	if not btn then
+		return
+	end
+	if self.combatDrawerOpen then
+		if self.combatBtnHovered then
+			btn:SetBackdropColor(0.30, 0.25, 0.13, 0.98)
+		else
+			btn:SetBackdropColor(0.24, 0.20, 0.10, 0.95)
+		end
+		btn:SetBackdropBorderColor(1.0, 0.84, 0.35, 1.0)
+		btn.labelText:SetTextColor(1.0, 0.94, 0.65)
+	else
+		if self.combatBtnHovered then
+			btn:SetBackdropColor(0.18, 0.20, 0.26, 0.95)
+		else
+			btn:SetBackdropColor(0.10, 0.12, 0.16, 0.9)
+		end
+		btn:SetBackdropBorderColor(0.75, 0.62, 0.30, 0.9)
+		btn.labelText:SetTextColor(0.95, 0.88, 0.65)
+	end
+end
+
+function MainFrame:SetCombatDrawerOpen(isOpen)
+	self.combatDrawerOpen = isOpen and true or false
+	self:UpdateCombatButtonVisuals()
+end
+
+function MainFrame:SetCombatButtonVisible(visible)
+	self.combatButtonVisible = visible and true or false
+	local frame = self.frame
+	if not frame then
+		return
+	end
+	local btn = frame.combatButton
+	if btn then
+		if self.combatButtonVisible and btn.Show then
+			btn:Show()
+		elseif not self.combatButtonVisible and btn.Hide then
+			btn:Hide()
+		end
+	end
+	if frame.pillsHolder and frame.pillsHolder.ClearAllPoints and frame.pillsHolder.SetPoint then
+		frame.pillsHolder:ClearAllPoints()
+		if self.combatButtonVisible and btn then
+			frame.pillsHolder:SetPoint("RIGHT", btn, "LEFT", -6, 0)
+		elseif frame.worldButton then
+			frame.pillsHolder:SetPoint("RIGHT", frame.worldButton, "LEFT", -8, 0)
+		end
 	end
 end
 

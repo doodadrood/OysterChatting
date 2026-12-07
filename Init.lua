@@ -277,6 +277,8 @@ local DEFAULT_DB = {
 		mentionSound = "SUBTLE",
 		toastDuration = 5,
 		suppressDefaultChat = true,
+		splitUtilityWindow = false,
+		includeUtilityInHome = true,
 		classColorNames = true,
 		positions = { main = {}, utility = {}, toast = {} },
 	},
@@ -317,6 +319,7 @@ ns.DEFAULT_CHANNEL_ICONS = {
 	SAY_YELL = "Interface\\Icons\\INV_Misc_Note_01",
 	GROUP = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3",
 	CUSTOM = "Interface\\Icons\\INV_Misc_GroupLooking",
+	UTILITY = "Interface\\Icons\\INV_Misc_Coin_02",
 }
 
 --- Format an icon texture path as a WoW inline |T...|t escape tag.
@@ -541,9 +544,6 @@ function ns:RefreshChatLockdownState()
 	if self.wasInChatLockdown == true and not nowLocked then
 		if self.SplitBGWhispersToIndividualDMs then
 			self:SplitBGWhispersToIndividualDMs()
-		end
-		if self.inputBar and self.inputBar.SanitizeNativeBoxSecrets then
-			self.inputBar:SanitizeNativeBoxSecrets()
 		end
 	end
 	self.wasInChatLockdown = nowLocked
@@ -1091,6 +1091,9 @@ function ns:GetPaneTitle(channelId)
 				table.insert(parts, "+" .. tostring(#customNames - 2))
 			end
 		end
+		if self:IsUtilityIncludedInHome() then
+			table.insert(parts, "System")
+		end
 		if #parts == 0 then
 			return "# Home (All Muted)"
 		end
@@ -1101,6 +1104,8 @@ function ns:GetPaneTitle(channelId)
 		return "# Party / Raid"
 	elseif channelId == "SAY_YELL" then
 		return "# Say / Yell"
+	elseif channelId == "UTILITY" then
+		return "# Loot & System"
 	elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
 		local info = self:GetCustomChannelInfo(channelId)
 		if info and info.index then
@@ -1239,6 +1244,18 @@ function ns:MergeWithVolatileSecrets(entries, channelIds, limit)
 	return out
 end
 
+function ns:GetActiveHomeChannelIds()
+	local base = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+	local list = {}
+	for _, ch in ipairs(base) do
+		table.insert(list, ch)
+	end
+	if self:IsUtilityIncludedInHome() then
+		table.insert(list, "UTILITY")
+	end
+	return list
+end
+
 function ns:RenderActiveView()
 	if not self.messagePane or not self.history then
 		return
@@ -1251,7 +1268,7 @@ function ns:RenderActiveView()
 	local channelIds
 	local limit = self.db and self.db.profile and self.db.profile.maxHistoryPerChannel or 50
 	if viewId == "HOME" then
-		channelIds = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		channelIds = self:GetActiveHomeChannelIds()
 		entries = self.history:GetMerged(channelIds, limit)
 	elseif viewId == "PARTY_RAID" then
 		channelIds = { "PARTY", "RAID" }
@@ -1288,6 +1305,8 @@ function ns:SelectChannel(channelId)
 				end
 			elseif channelId == "SAY_YELL" then
 				self.inputBar:SetTarget("SAY", nil, nil, "Say", false)
+			elseif channelId == "UTILITY" then
+				self.inputBar:SetTargetFromView(collapsedParent)
 			elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
 				local info = self:GetCustomChannelInfo(channelId)
 				if info and type(info.index) == "number" and info.index > 0 then
@@ -1301,6 +1320,9 @@ function ns:SelectChannel(channelId)
 	end
 	if self.worldDrawerOpen then
 		self:SetWorldDrawerOpen(false, true)
+	end
+	if self.combatDrawerOpen then
+		self:SetCombatDrawerOpen(false, true)
 	end
 	self.selectedView = channelId or "HOME"
 	if self.sidebar then
@@ -1543,7 +1565,7 @@ function ns:ShowWindows()
 	if self.mainFrame and self.mainFrame.Show then
 		self.mainFrame:Show()
 	end
-	if self.utilityFrame and self.utilityFrame.Show then
+	if self.utilityFrame and self.utilityFrame.Show and self:IsSplitUtilityWindow() then
 		self.utilityFrame:Show()
 	end
 	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
@@ -1919,7 +1941,7 @@ function ns:GetCurrentViewEntries()
 	local limit = self.db and self.db.profile and self.db.profile.maxHistoryPerChannel or 50
 	local entries
 	if viewId == "HOME" then
-		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		local activeChannels = self:GetActiveHomeChannelIds()
 		entries = self.history:GetMerged(activeChannels, limit)
 	elseif viewId == "PARTY_RAID" then
 		entries = self.history:GetMerged({ "PARTY", "RAID" }, limit)
@@ -2422,6 +2444,12 @@ function ns:SetWorldDrawerOpen(isOpen, skipClearUnreads)
 		ns.UI.MainFrame:SetWorldDrawerOpen(self.worldDrawerOpen)
 	end
 	if self.worldDrawerOpen then
+		if self.combatDrawerOpen then
+			self.combatDrawerOpen = false
+			if ns.UI.MainFrame and ns.UI.MainFrame.SetCombatDrawerOpen then
+				ns.UI.MainFrame:SetCombatDrawerOpen(false)
+			end
+		end
 		self.worldKeywordHits = 0
 		self.lastWorldKeywordHit = nil
 		if ns.UI.MainFrame and ns.UI.MainFrame.SetWorldGlow then
@@ -2437,7 +2465,7 @@ function ns:SetWorldDrawerOpen(isOpen, skipClearUnreads)
 		if self.messagePane then
 			self.messagePane:SetWorldMode(false)
 		end
-		if not skipClearUnreads then
+		if not skipClearUnreads and not self.combatDrawerOpen then
 			self:ClearUnreadsForView(self.selectedView or "HOME")
 		end
 	end
@@ -2445,6 +2473,47 @@ end
 
 function ns:OnWorldToggleClicked()
 	self:SetWorldDrawerOpen(not self.worldDrawerOpen)
+end
+
+function ns:SetCombatDrawerOpen(isOpen, skipClearUnreads)
+	self.combatDrawerOpen = isOpen and true or false
+	if ns.UI.MainFrame and ns.UI.MainFrame.SetCombatDrawerOpen then
+		ns.UI.MainFrame:SetCombatDrawerOpen(self.combatDrawerOpen)
+	end
+	if self.combatDrawerOpen then
+		if self.worldDrawerOpen then
+			self.worldDrawerOpen = false
+			if ns.UI.MainFrame and ns.UI.MainFrame.SetWorldDrawerOpen then
+				ns.UI.MainFrame:SetWorldDrawerOpen(false)
+			end
+		end
+		if self.messagePane then
+			if self.messagePane.SetCombatMode then
+				self.messagePane:SetCombatMode(true)
+			end
+			local mode = self.combatFilterMode or "ALL"
+			if self.messagePane.SetCombatFilterMode then
+				self.messagePane:SetCombatFilterMode(mode)
+			end
+			if self.messagePane.RenderCombatHistory then
+				self.messagePane:RenderCombatHistory(self:GetFilteredCombatLogEntries(mode))
+			end
+		end
+	else
+		if self.messagePane and self.messagePane.SetCombatMode then
+			self.messagePane:SetCombatMode(false)
+		end
+		if not skipClearUnreads and not self.worldDrawerOpen then
+			self:ClearUnreadsForView(self.selectedView or "HOME")
+		end
+	end
+end
+
+function ns:OnCombatToggleClicked()
+	if self:IsSplitUtilityWindow() then
+		return
+	end
+	self:SetCombatDrawerOpen(not self.combatDrawerOpen)
 end
 
 function ns:RecordPlayerClass(name, classFile)
@@ -3035,6 +3104,80 @@ function ns:SetUtilityAlpha(alpha)
 	end
 end
 
+function ns:IsSplitUtilityWindow()
+	if self.db and self.db.profile and self.db.profile.splitUtilityWindow ~= nil then
+		return self.db.profile.splitUtilityWindow == true
+	end
+	return false
+end
+
+function ns:IsUtilityIncludedInHome()
+	if self:IsSplitUtilityWindow() then
+		return false
+	end
+	if self.db and self.db.profile and self.db.profile.includeUtilityInHome ~= nil then
+		return self.db.profile.includeUtilityInHome == true
+	end
+	return true
+end
+
+function ns:SetUtilityIncludedInHome(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.includeUtilityInHome = flag
+	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
+	if (self.selectedView or "HOME") == "HOME" and not self.worldDrawerOpen and not self.combatDrawerOpen then
+		self:RenderActiveView()
+	end
+	return flag
+end
+
+function ns:ApplyUtilityWindowMode()
+	local split = self:IsSplitUtilityWindow()
+	if split then
+		if self.combatDrawerOpen then
+			self:SetCombatDrawerOpen(false, true)
+		end
+		if self.selectedView == "UTILITY" then
+			self:SelectChannel("HOME")
+		end
+		if self.utilityFrame and self.utilityFrame.Show then
+			local mainShown = (not self.mainFrame) or (not self.mainFrame.IsShown) or self.mainFrame:IsShown()
+			if mainShown then
+				self.utilityFrame:Show()
+			end
+		end
+		if ns.UI.MainFrame and ns.UI.MainFrame.SetCombatButtonVisible then
+			ns.UI.MainFrame:SetCombatButtonVisible(false)
+		end
+	else
+		if self.utilityFrame and self.utilityFrame.Hide then
+			self.utilityFrame:Hide()
+		end
+		if ns.UI.MainFrame and ns.UI.MainFrame.SetCombatButtonVisible then
+			ns.UI.MainFrame:SetCombatButtonVisible(true)
+		end
+	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
+	if self.uiInitialized and self.RenderActiveView then
+		self:RenderActiveView()
+	end
+end
+
+function ns:SetSplitUtilityWindow(isSplit)
+	local flag = isSplit and true or false
+	if self.db and self.db.profile then
+		self.db.profile.splitUtilityWindow = flag
+	end
+	self:ApplyUtilityWindowMode()
+	return flag
+end
+
 function ns:IsAutoIncludeCustomChannelsInHome()
 	if self.db and self.db.profile and self.db.profile.autoIncludeCustomChannelsInHome ~= nil then
 		return self.db.profile.autoIncludeCustomChannelsInHome == true
@@ -3403,6 +3546,8 @@ local function channelIdToSidebarId(channelId)
 		return "PARTY_RAID"
 	elseif channelId == "SAY" or channelId == "YELL" then
 		return "SAY_YELL"
+	elseif channelId == "UTILITY" then
+		return "UTILITY"
 	elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
 		return channelId
 	end
@@ -3427,6 +3572,9 @@ function ns:GetGroupingMemberChannels(groupId)
 			if enabled == true then
 				members[ch] = true
 			end
+		end
+		if self:IsUtilityIncludedInHome() then
+			members.UTILITY = true
 		end
 		for _, info in ipairs(self:GetAvailableCustomChannels()) do
 			if info and info.id and self:IsCustomChannelInHome(info.id) then
@@ -3508,6 +3656,8 @@ function ns:ResolveCollapsedGroupForSidebarId(sidebarId)
 		return self:ResolveCollapsedGroupForChannel("PARTY") or self:ResolveCollapsedGroupForChannel("RAID")
 	elseif sidebarId == "SAY_YELL" then
 		return self:ResolveCollapsedGroupForChannel("SAY") or self:ResolveCollapsedGroupForChannel("YELL")
+	elseif sidebarId == "UTILITY" then
+		return self:ResolveCollapsedGroupForChannel("UTILITY")
 	elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 7) == "CUSTOM:" then
 		return self:ResolveCollapsedGroupForChannel(sidebarId)
 	end
@@ -3520,7 +3670,7 @@ function ns:SyncCollapsedGroupUnread(groupId)
 	end
 	local memberList
 	if groupId == "HOME" then
-		memberList = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		memberList = self:GetActiveHomeChannelIds()
 	elseif type(groupId) == "string" and string.sub(groupId, 1, 6) == "GROUP:" then
 		local grp = self:GetCustomGroup(groupId)
 		memberList = grp and getGroupChannelIds(grp) or {}
@@ -3682,7 +3832,7 @@ function ns:GetSendTargetsForView(viewId)
 	end
 
 	if targetView == "HOME" then
-		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		local activeChannels = self:GetActiveHomeChannelIds()
 		for _, ch in ipairs(activeChannels) do
 			appendSendTarget(ch)
 		end
@@ -3725,6 +3875,9 @@ function ns:GetSidebarChannels()
 		{ id = "PARTY_RAID", kind = "STATIC", prefix = "#", label = "Party / Raid" },
 		{ id = "SAY_YELL", kind = "STATIC", prefix = "#", label = "Say / Yell" },
 	}
+	if not self:IsSplitUtilityWindow() then
+		table.insert(builtins, { id = "UTILITY", kind = "STATIC", prefix = "#", label = "Loot & System" })
+	end
 	for _, def in ipairs(builtins) do
 		if not self:IsChannelHidden(def.id) and not collapsedHidden[def.id] then
 			def.icon = self:GetChannelIcon(def.id)
@@ -3800,8 +3953,26 @@ function ns:BuildChannelContextMenuItems(channelDef)
 				self:SetAutoIncludeCustomChannelsInHome(not self:IsAutoIncludeCustomChannelsInHome())
 			end,
 		})
+		if not self:IsSplitUtilityWindow() then
+			table.insert(items, {
+				text = "Include Loot & System",
+				checked = self:IsUtilityIncludedInHome(),
+				onClick = function()
+					self:SetUtilityIncludedInHome(not self:IsUtilityIncludedInHome())
+				end,
+			})
+		end
 	elseif kind == "STATIC" then
 		table.insert(items, { text = def.label or id, isTitle = true })
+		if id == "UTILITY" then
+			table.insert(items, {
+				text = "Show in Home Feed",
+				checked = self:IsUtilityIncludedInHome(),
+				onClick = function()
+					self:SetUtilityIncludedInHome(not self:IsUtilityIncludedInHome())
+				end,
+			})
+		end
 		local qsKey = (id == "GUILD" and "G") or (id == "PARTY_RAID" and "P") or (id == "SAY_YELL" and "S") or nil
 		if qsKey then
 			local included = self.router and not self.router:IsQuickStripExcluded(qsKey)
@@ -3947,6 +4118,9 @@ function ns:SwitchViewOnly(viewId)
 	if self.worldDrawerOpen then
 		self:SetWorldDrawerOpen(false, true)
 	end
+	if self.combatDrawerOpen then
+		self:SetCombatDrawerOpen(false, true)
+	end
 	self.selectedView = viewId
 	if self.sidebar then
 		self.sidebar:SetSelected(self.selectedView)
@@ -4021,6 +4195,9 @@ function ns:IsViewShowingRoute(selectedView, route)
 		return false
 	end
 	if selectedView == "HOME" then
+		if route.channelId == "UTILITY" then
+			return self:IsUtilityIncludedInHome()
+		end
 		return route.includeInHome == true
 	elseif selectedView == "GUILD" then
 		return route.channelId == "GUILD"
@@ -4062,7 +4239,7 @@ function ns:GetVisibleChannelsForView(viewId)
 	local visible = {}
 	local targetView = viewId or self.selectedView or "HOME"
 	if targetView == "HOME" then
-		local activeChannels = self.router and self.router:GetActiveHomeChannels() or { "GUILD", "PARTY", "RAID", "SAY", "YELL" }
+		local activeChannels = self:GetActiveHomeChannelIds()
 		for _, ch in ipairs(activeChannels) do
 			visible[ch] = true
 		end
@@ -4575,6 +4752,7 @@ function ns:InitializeUI()
 	if self.history and ns.UI.UtilityFrame then
 		ns.UI.UtilityFrame:RenderHistory(self.history:Get("UTILITY"), ns.FormatEntry)
 	end
+	self:ApplyUtilityWindowMode()
 
 	if ns.Config and ns.Config.Init then
 		ns.Config:Init(self)
@@ -4620,7 +4798,7 @@ function ns:HandleDefaultChatAddMessage(text, r, g, b, id)
 		if self.messagePane then
 			if self.worldDrawerOpen then
 				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
-			else
+			elseif not self.combatDrawerOpen then
 				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 			end
 		end
@@ -4662,11 +4840,15 @@ function ns:HandleDefaultChatAddMessage(text, r, g, b, id)
 					table.remove(self.displayedWorldAddonOutputs, 1)
 				end
 				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
-			else
-				self.displayedMainAddonOutputs = self.displayedMainAddonOutputs or {}
-				table.insert(self.displayedMainAddonOutputs, entry)
-				while #self.displayedMainAddonOutputs > 50 do
-					table.remove(self.displayedMainAddonOutputs, 1)
+			elseif not self.combatDrawerOpen then
+				local shownFromHistory = (not self:IsSplitUtilityWindow())
+					and (self.selectedView == "UTILITY" or (self.selectedView == "HOME" and self:IsUtilityIncludedInHome()))
+				if not shownFromHistory then
+					self.displayedMainAddonOutputs = self.displayedMainAddonOutputs or {}
+					table.insert(self.displayedMainAddonOutputs, entry)
+					while #self.displayedMainAddonOutputs > 50 do
+						table.remove(self.displayedMainAddonOutputs, 1)
+					end
 				end
 				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 			end
@@ -4945,6 +5127,15 @@ function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source, filt
 			end
 		end
 	end
+	if self.messagePane then
+		if activeMode == "DEATHS" and isDeathMarker and self.messagePane.RenderCombatHistory then
+			self.messagePane:RenderCombatHistory(self:GetFilteredCombatLogEntries("DEATHS"))
+		elseif activeMode == "ALL" or isDeathMarker or (activeMode ~= "DEATHS" and matchesCombatFilter(rec, activeMode)) then
+			if self.messagePane.AddCombatMessage then
+				self.messagePane:AddCombatMessage(text, color.r, color.g, color.b)
+			end
+		end
+	end
 	self.forwardingCombatLog = false
 end
 
@@ -5121,6 +5312,9 @@ function ns:ClearCombatLog()
 	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.ClearCombat then
 		ns.UI.UtilityFrame:ClearCombat()
 	end
+	if self.messagePane and self.messagePane.ClearCombat then
+		self.messagePane:ClearCombat()
+	end
 end
 
 function ns:SelectCombatLogFilter(mode)
@@ -5128,11 +5322,20 @@ function ns:SelectCombatLogFilter(mode)
 		return
 	end
 	self.combatFilterMode = mode
+	local filtered = self:GetFilteredCombatLogEntries(mode)
 	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.SetCombatFilterMode then
 		ns.UI.UtilityFrame:SetCombatFilterMode(mode)
 	end
 	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.RenderCombatHistory then
-		ns.UI.UtilityFrame:RenderCombatHistory(self:GetFilteredCombatLogEntries(mode))
+		ns.UI.UtilityFrame:RenderCombatHistory(filtered)
+	end
+	if self.messagePane then
+		if self.messagePane.SetCombatFilterMode then
+			self.messagePane:SetCombatFilterMode(mode)
+		end
+		if self.messagePane.RenderCombatHistory then
+			self.messagePane:RenderCombatHistory(filtered)
+		end
 	end
 end
 
@@ -5334,6 +5537,10 @@ function ns:HandleChatEvent(event, ...)
 	end
 
 	if route.kind == "UTILITY" then
+		local showUtilityInMain = (not self:IsSplitUtilityWindow())
+			and (not self.worldDrawerOpen)
+			and (not self.combatDrawerOpen)
+			and (self.selectedView == "UTILITY" or (self.selectedView == "HOME" and self:IsUtilityIncludedInHome()))
 		if hasSecret then
 			local formatted = ns.FormatEntry({
 				ts = now,
@@ -5346,10 +5553,12 @@ function ns:HandleChatEvent(event, ...)
 			if ns.UI.UtilityFrame then
 				ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
 			end
-			if event == "CHAT_MSG_SYSTEM" and self.messagePane and self:IsSystemMirrorArmed(now) then
+			if showUtilityInMain and self.messagePane then
+				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+			elseif event == "CHAT_MSG_SYSTEM" and self.messagePane and self:IsSystemMirrorArmed(now) then
 				if self.worldDrawerOpen then
 					self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
-				else
+				elseif not self.combatDrawerOpen then
 					self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 				end
 			end
@@ -5371,11 +5580,14 @@ function ns:HandleChatEvent(event, ...)
 		if formatted and ns.UI.UtilityFrame then
 			ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
 		end
+		if formatted and showUtilityInMain and self.messagePane then
+			self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+		end
 
 		if event == "CHAT_MSG_SYSTEM" and type(text) == "string" then
 			local shouldMirror = (ns.Router and ns.Router.IsMainChatSystemNotice and ns.Router.IsMainChatSystemNotice(text, ns.IsSecret))
 				or self:IsSystemMirrorArmed(now)
-			if formatted and self.messagePane and shouldMirror then
+			if formatted and self.messagePane and shouldMirror and not showUtilityInMain then
 				if self.worldDrawerOpen then
 					self.displayedWorldAddonOutputs = self.displayedWorldAddonOutputs or {}
 					table.insert(self.displayedWorldAddonOutputs, entry)
@@ -5383,7 +5595,7 @@ function ns:HandleChatEvent(event, ...)
 						table.remove(self.displayedWorldAddonOutputs, 1)
 					end
 					self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
-				else
+				elseif not self.combatDrawerOpen then
 					self.displayedMainAddonOutputs = self.displayedMainAddonOutputs or {}
 					table.insert(self.displayedMainAddonOutputs, entry)
 					while #self.displayedMainAddonOutputs > 50 do

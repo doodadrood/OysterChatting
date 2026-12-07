@@ -505,6 +505,9 @@ function Config:RefreshPanel()
 	if c.classColorCheck and addon.IsClassColorNamesEnabled then
 		c.classColorCheck:SetChecked(addon:IsClassColorNamesEnabled())
 	end
+	if c.splitUtilityCheck and addon.IsSplitUtilityWindow then
+		c.splitUtilityCheck:SetChecked(addon:IsSplitUtilityWindow())
+	end
 	if c.dmDismissBox then
 		c.dmDismissBox:SetText(tostring(addon:GetDMAutoDismissSeconds()))
 	end
@@ -647,9 +650,17 @@ function Config:RegisterSettingsPanel(addon)
 	classColorCheck:SetPoint("TOPLEFT", combatClickCheck, "BOTTOMLEFT", 0, 2)
 	controls.classColorCheck = classColorCheck
 
+	local splitUtilityCheck = createCheckbox(panel, "Split Loot & System / Combat into separate window", function(checked)
+		if addon.SetSplitUtilityWindow then
+			addon:SetSplitUtilityWindow(checked)
+		end
+	end)
+	splitUtilityCheck:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 0, 2)
+	controls.splitUtilityCheck = splitUtilityCheck
+
 	-- Numeric Settings
 	local timingHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	timingHeader:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 2, -10)
+	timingHeader:SetPoint("TOPLEFT", splitUtilityCheck, "BOTTOMLEFT", 2, -10)
 	timingHeader:SetText("Timers, Opacity & History")
 
 	local dmLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
