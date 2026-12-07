@@ -209,8 +209,12 @@ function Toast:CreateToastCard(index)
 			if targetChannelId and self.addon.SelectChannel then
 				self.addon:SelectChannel(targetChannelId)
 			end
-			if self.addon.inputBar and self.addon.inputBar.Focus then
-				self.addon.inputBar:Focus()
+			local inLockdown = self.addon.IsChatMessagingLockdown and self.addon:IsChatMessagingLockdown() == true
+			local isBNet = type(targetChannelId) == "string" and string.sub(targetChannelId, 1, 3) == "BN:"
+			if not (inLockdown and not isBNet) then
+				if self.addon.inputBar and self.addon.inputBar.Focus then
+					self.addon.inputBar:Focus()
+				end
 			end
 		end
 	end)

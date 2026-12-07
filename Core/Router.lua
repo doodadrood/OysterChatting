@@ -674,6 +674,21 @@ function Router:Route(event, meta)
 		if not author then
 			return nil
 		end
+		if meta.inChatLockdown == true then
+			return {
+				event = event,
+				kind = "DM",
+				isBNet = false,
+				direction = direction,
+				isStatusReply = isStatusReply,
+				author = author,
+				channelId = "WHISPER:SECRET",
+				sidebarId = "WHISPER:SECRET",
+				targets = { "WHISPER:SECRET" },
+				includeInHome = false,
+				isSecretAuthor = false,
+			}
+		end
 		local channelId = "WHISPER:" .. author
 		return {
 			event = event,

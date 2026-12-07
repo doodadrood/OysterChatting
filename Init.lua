@@ -3556,6 +3556,11 @@ function ns:OnSlashTargetApplied(parsed)
 		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("SAY") or "SAY_YELL")
 	elseif parsed.chatType == "YELL" then
 		self:SwitchViewOnly(self:ResolveCollapsedGroupForChannel("YELL") or "SAY_YELL")
+	elseif parsed.chatType == "REPLY" or parsed.channelId == "WHISPER:SECRET" then
+		if self.sidebar then
+			self.sidebar:EnsureDM("WHISPER:SECRET", "Whispers (BG)", false, nil)
+		end
+		self:SwitchViewOnly("WHISPER:SECRET")
 	elseif parsed.chatType == "WHISPER" then
 		local targetName = (not ns.IsSecret(parsed.target) and type(parsed.target) == "string" and parsed.target ~= "") and parsed.target or nil
 		local chanId = parsed.channelId or (targetName and ("WHISPER:" .. targetName) or nil)
@@ -4635,6 +4640,7 @@ function ns:HandleChatEvent(event, ...)
 		author = playerName,
 		bnetID = bnSenderID,
 		channelName = safeBaseName or channelName,
+		inChatLockdown = self:IsChatMessagingLockdown(),
 		isGuildMemberFn = function(memberName)
 			return self:IsGuildMemberName(memberName)
 		end,
@@ -4697,7 +4703,7 @@ function ns:HandleChatEvent(event, ...)
 
 		if self.sidebar then
 			local dmLabel = displayAuthor
-			if route.channelId == "WHISPER:SECRET" and not dmLabel then
+			if route.channelId == "WHISPER:SECRET" then
 				dmLabel = "Whispers (BG)"
 			elseif route.channelId == "BN:SECRET" and (not dmLabel or route.isSecretAuthor) then
 				dmLabel = "BNet (BG)"

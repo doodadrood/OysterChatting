@@ -4505,6 +4505,14 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 			end
 			nativeBox:SetFocus()
 		end,
+		ReplyTell = function()
+			nativeAttrs.chatType = "WHISPER"
+			nativeAttrs.tellTarget = "Schmitty"
+			if hooks.ReplyTell then
+				hooks.ReplyTell()
+			end
+			nativeBox:SetFocus()
+		end,
 	}
 	_G.BNGetNumFriends = function() return 1 end
 	_G.BNet_GetBNetIDAccount = function(token)
@@ -4574,6 +4582,23 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 		nativeBox:SetFocus()
 		assertEqual(testNs.selectedView, "HOME", "normal Enter redirect stays on HOME")
 		assertEqual(testNs.inputBar.target.chatType, "GUILD")
+		testNs.inputBar:ClearFocus()
+
+		-- 5. Pressing plain Enter while in BN:42 with stale WHISPER + tellTarget on nativeBox stays in BN:42
+		testNs:SelectChannel("BN:42")
+		assertEqual(testNs.selectedView, "BN:42")
+		assertEqual(testNs.inputBar.target.chatType, "BN_WHISPER")
+		nativeAttrs.chatType = "WHISPER"
+		nativeAttrs.tellTarget = "Schmitty"
+		nativeBox:SetFocus()
+		assertEqual(testNs.selectedView, "BN:42", "plain Enter with stale WHISPER stays in BN:42")
+		assertEqual(testNs.inputBar.target.chatType, "BN_WHISPER", "target stays BN_WHISPER")
+		testNs.inputBar:ClearFocus()
+
+		-- 6. Explicit ReplyTell() with WHISPER + tellTarget DOES switch to WHISPER:Schmitty
+		_G.ChatFrameUtil.ReplyTell()
+		assertEqual(testNs.selectedView, "WHISPER:Schmitty", "explicit ReplyTell switches to WHISPER:Schmitty")
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -8912,6 +8937,375 @@ runTest("Init + UI/UtilityFrame: Combat tab TO_ME and MY_ACTIONS handle escapes,
 	_G.ChatFrame2 = savedChatFrame2
 	_G.SlashCmdList = savedSlashList
 	_G.UnitName = savedUnitName
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Init + Router + InputBar + Toast + Config: BG Whispers (BG) consolidation, taint-free /r & /h, secret HasFocus, and toast click", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedCtrlDown = _G.IsControlKeyDown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedNativeBox = _G.ChatFrame1EditBox
+	local savedCTimer = _G.C_Timer
+	local savedChatInfo = _G.C_ChatInfo
+	local savedIsInGroup = _G.IsInGroup
+	local savedLeInst = _G.LE_PARTY_CATEGORY_INSTANCE
+	local savedChatUtil = _G.ChatFrameUtil
+	local savedHookSecure = _G.hooksecurefunc
+	local savedUpdateHeader = _G.ChatEdit_UpdateHeader
+	local savedParseText = _G.ChatEdit_ParseText
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedBattleNet = _G.C_BattleNet
+
+	local inLockdown = true
+	local secretFocusBool = false
+	local useSecretFocus = false
+	local secretTellTarget = "__SECRET_TELL_TARGET__"
+	local replyTellCalls = 0
+	local sendTellCalls = 0
+	local openChatCalls = {}
+	local toastCards = {}
+
+	local function makeBgWidget(wType, name)
+		local scripts = {}
+		local w = {
+			_name = name,
+			_type = wType,
+			shown = true,
+			focused = false,
+			text = "",
+			alpha = 1,
+			attrs = {},
+		}
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "AddMessage",
+			"Clear", "RegisterEvent", "UnregisterEvent",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = function(_, ev, fn)
+			local prev = scripts[ev]
+			scripts[ev] = function(...)
+				if prev then prev(...) end
+				fn(...)
+			end
+		end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self)
+			if not self.focused then
+				self.focused = true
+				if scripts["OnEditFocusGained"] then
+					scripts["OnEditFocusGained"](self)
+				end
+			end
+		end
+		w.ClearFocus = function(self)
+			if self.focused then
+				self.focused = false
+				if scripts["OnEditFocusLost"] then
+					scripts["OnEditFocusLost"](self)
+				end
+			end
+		end
+		w.HasFocus = function(self)
+			if self._isNative and useSecretFocus then
+				return secretFocusBool
+			end
+			return self.focused
+		end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.SetAlpha = function(self, a) self.alpha = a end
+		w.SetIgnoreParentAlpha = noop
+		w.SetCursorPosition = noop
+		w.GetAttribute = function(self, k) return self.attrs[k] end
+		w.SetAttribute = function(self, k, v) self.attrs[k] = v end
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.CreateTexture = function()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop,
+				SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop,
+				SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end,
+						Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function()
+							return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop }
+						end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop
+			fs.ClearAllPoints = noop
+			fs.SetJustifyH = noop
+			fs.SetWordWrap = noop
+			fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end
+			fs.GetText = function(self) return self.text end
+			fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end
+			fs.Hide = function(self) self.shown = false end
+			fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	local nativeBox = makeBgWidget("EditBox", "ChatFrame1EditBox")
+	nativeBox._isNative = true
+	nativeBox:SetAttribute("chatType", "SAY")
+	function nativeBox:ParseText()
+		if string.sub(self.text or "", 1, 3) == "/r " then
+			self:SetAttribute("chatType", "WHISPER")
+			self:SetAttribute("tellTarget", secretTellTarget)
+		end
+	end
+
+	local hooks = {}
+	_G.hooksecurefunc = function(tblOrName, methodOrFn, maybeFn)
+		if type(tblOrName) == "string" and type(methodOrFn) == "function" then
+			hooks[tblOrName] = hooks[tblOrName] or {}
+			table.insert(hooks[tblOrName], methodOrFn)
+			local orig = _G[tblOrName]
+			if type(orig) == "function" then
+				_G[tblOrName] = function(...)
+					local res = orig(...)
+					for _, cb in ipairs(hooks[tblOrName]) do
+						cb(...)
+					end
+					return res
+				end
+			end
+		elseif type(tblOrName) == "table" and type(methodOrFn) == "string" and type(maybeFn) == "function" then
+			local orig = tblOrName[methodOrFn]
+			if type(orig) == "function" then
+				tblOrName[methodOrFn] = function(...)
+					local res = orig(...)
+					maybeFn(...)
+					return res
+				end
+			end
+		end
+	end
+
+	_G.ChatFrame1EditBox = nativeBox
+	_G.CreateFrame = function(wType, name)
+		local w = makeBgWidget(wType, name)
+		if wType == "Button" and type(name) == "string" and string.sub(name, 1, 15) == "OysterChatToast" then
+			table.insert(toastCards, w)
+		end
+		return w
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsControlKeyDown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v)
+		return v == secretTellTarget or (useSecretFocus and v == secretFocusBool)
+	end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_Timer = { After = function(_, fn) fn() end }
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
+	_G.IsInGroup = function() return true end
+	_G.LE_PARTY_CATEGORY_INSTANCE = 2
+	_G.C_BattleNet = {
+		GetAccountInfoByID = function(id)
+			if id == 77 then
+				return { accountName = "BNetPal" }
+			end
+			return nil
+		end,
+	}
+	_G.ChatEdit_UpdateHeader = function() end
+	_G.ChatEdit_ParseText = function() end
+	_G.ChatFrameUtil = {
+		OpenChat = function(txt)
+			table.insert(openChatCalls, txt or "")
+		end,
+		ReplyTell = function()
+			replyTellCalls = replyTellCalls + 1
+		end,
+		SendTell = function()
+			sendTellCalls = sendTellCalls + 1
+		end,
+	}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 1. Non-secret BG character whispers consolidate into WHISPER:SECRET ("Whispers (BG)"), while BNet stays separate
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey bg?", "Ferris Zeusler")
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER_INFORM", "yup!", "Ferris Zeusler")
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:SECRET"), "BG whisper creates WHISPER:SECRET")
+		assertEqual(testNs.sidebar:GetDMInfo("WHISPER:SECRET").displayName, "Whispers (BG)", "label stays Whispers (BG)")
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:Ferris Zeusler"), "no separate per-player whisper tab in BG lockdown")
+		local bgMsgs = testNs.history:Get("WHISPER:SECRET")
+		assertEqual(#bgMsgs, 2, "both incoming and outgoing BG whispers stored in WHISPER:SECRET")
+		assertEqual(bgMsgs[1].author, "Ferris Zeusler", "sender name preserved inside Whispers (BG)")
+
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "yo bnet", "BNetPal", "", "", "", "", 0, 0, "", 0, 1, false, 77)
+		assertNotNil(testNs.sidebar:GetDMInfo("BN:77"), "BNet whisper keeps its own BN:77 DM tab during BG")
+
+		-- 2. Secret HasFocus() boolean in SyncNativeEditBoxDock does not throw and falls back to nativeDockedFocused
+		useSecretFocus = true
+		testNs.inputBar.nativeDockedFocused = true
+		testNs.inputBar:SyncNativeEditBoxDock()
+		assertTrue(testNs.inputBar.nativeDocked, "SyncNativeEditBoxDock succeeds when HasFocus returns secret boolean")
+		testNs.inputBar.nativeDockedFocused = false
+		useSecretFocus = false
+
+		-- 3. In BG lockdown, typing /r (via ChatFrame1EditBox:ParseText) and pressing R switches to WHISPER:SECRET,
+		-- and OnEditFocusLost with Blizzard's sticky SAY does NOT snap back to SAY_YELL
+		testNs:SelectChannel("HOME")
+		nativeBox:SetAttribute("chatType", "SAY")
+		nativeBox:SetText("")
+		nativeBox:SetFocus()
+		nativeBox:SetText("/r ")
+		nativeBox:ParseText()
+		assertEqual(testNs.selectedView, "WHISPER:SECRET", "native /r via ParseText switches to WHISPER:SECRET")
+		nativeBox:SetAttribute("chatType", "SAY")
+		nativeBox:ClearFocus()
+		assertEqual(testNs.selectedView, "WHISPER:SECRET", "OnEditFocusLost sticky SAY does NOT snap view to SAY_YELL")
+		assertEqual(testNs.inputBar.target.chatType, "REPLY", "target remains REPLY after OnEditFocusLost")
+
+		-- Pressing R directly in BG (OnEditFocusGained with chatType=WHISPER and secret tellTarget) also syncs to WHISPER:SECRET without ReplyTell taint
+		testNs:SelectChannel("HOME")
+		local preReply = replyTellCalls
+		local preTell = sendTellCalls
+		nativeBox:SetAttribute("chatType", "WHISPER")
+		nativeBox:SetAttribute("tellTarget", secretTellTarget)
+		nativeBox:SetText("")
+		nativeBox:SetFocus()
+		assertEqual(testNs.selectedView, "WHISPER:SECRET", "pressing R in BG switches to WHISPER:SECRET")
+		assertEqual(replyTellCalls, preReply, "pressing R in BG does not call ReplyTell from tainted code")
+		assertEqual(sendTellCalls, preTell, "pressing R in BG does not call SendTell from tainted code")
+		nativeBox:ClearFocus()
+
+		-- 4. Clicking a WHISPER:SECRET toast in BG switches to WHISPER:SECRET without focusing/tainting ReplyTell
+		testNs:SelectChannel("HOME")
+		testNs.toast:ShowToast({ channelId = "WHISPER:SECRET", title = "Whisper from Player", body = "hi" })
+		local shownCard
+		for _, c in ipairs(toastCards) do
+			if c.targetChannelId == "WHISPER:SECRET" and c:IsShown() then
+				shownCard = c
+				break
+			end
+		end
+		assertNotNil(shownCard, "WHISPER:SECRET toast card shown")
+		preReply = replyTellCalls
+		shownCard:GetScript("OnClick")(shownCard, "LeftButton")
+		assertEqual(testNs.selectedView, "WHISPER:SECRET", "clicking BG whisper toast jumps to WHISPER:SECRET")
+		assertEqual(replyTellCalls, preReply, "clicking BG whisper toast does not call tainted ReplyTell")
+
+		-- Outside BG, clicking a whisper toast still focuses inputBar
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		testNs:SelectChannel("HOME")
+		testNs.toast:ShowToast({ channelId = "WHISPER:Friend", title = "Whisper from Friend", body = "hi" })
+		local outsideCard
+		for _, c in ipairs(toastCards) do
+			if c.targetChannelId == "WHISPER:Friend" and c:IsShown() then
+				outsideCard = c
+				break
+			end
+		end
+		assertNotNil(outsideCard, "outside-BG whisper toast shown")
+		outsideCard:GetScript("OnClick")(outsideCard, "LeftButton")
+		assertEqual(testNs.selectedView, "WHISPER:Friend", "outside toast jumps to WHISPER:Friend")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "outside toast focuses inputBar")
+		testNs.inputBar.editBox:ClearFocus()
+
+		-- 5. /h slash command switches back to HOME even inside BG native chat
+		inLockdown = true
+		testNs:RefreshChatLockdownState()
+		testNs:SelectChannel("WHISPER:SECRET")
+		assertNotNil(_G.SlashCmdList["OYSTERCHATHOME"], "/h slash command registered")
+		_G.SlashCmdList["OYSTERCHATHOME"]("")
+		assertEqual(testNs.selectedView, "HOME", "/h switches view back to HOME")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsControlKeyDown = savedCtrlDown
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.ChatFrame1EditBox = savedNativeBox
+	_G.C_Timer = savedCTimer
+	_G.C_ChatInfo = savedChatInfo
+	_G.IsInGroup = savedIsInGroup
+	_G.LE_PARTY_CATEGORY_INSTANCE = savedLeInst
+	_G.ChatFrameUtil = savedChatUtil
+	_G.hooksecurefunc = savedHookSecure
+	_G.ChatEdit_UpdateHeader = savedUpdateHeader
+	_G.ChatEdit_ParseText = savedParseText
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_BattleNet = savedBattleNet
 
 	if not ok then
 		error(err, 2)

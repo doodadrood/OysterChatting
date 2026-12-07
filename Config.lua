@@ -451,6 +451,13 @@ function Config:RegisterSlashCommands(addon)
 	SlashCmdList["OYSTERCHAT"] = function(msg)
 		self:HandleSlashCommand(msg)
 	end
+	SLASH_OYSTERCHATHOME1 = "/h"
+	SLASH_OYSTERCHATHOME2 = "/home"
+	SlashCmdList["OYSTERCHATHOME"] = function()
+		if self.addon and self.addon.SelectChannel then
+			self.addon:SelectChannel("HOME")
+		end
+	end
 end
 
 function Config:RefreshPanel()

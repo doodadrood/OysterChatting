@@ -166,6 +166,7 @@ function InputBar:Create(parent, addon)
 	self.lastLinkInsertText = nil
 	self.pendingBNetTellTarget = nil
 	self.pendingBNetTellTime = nil
+	self.pendingReplyTellTime = nil
 	self.pendingWhisperTellTarget = nil
 	self.pendingWhisperTellTime = nil
 	self.autoCompleteMatches = {}
@@ -699,6 +700,9 @@ function InputBar:Create(parent, addon)
 				self.pendingBNetTellTime = nil
 			end
 		end
+		local function recordReplyTell()
+			self.pendingReplyTellTime = GetTime and GetTime() or 0
+		end
 		if ChatFrameUtil and type(ChatFrameUtil.SendBNetTell) == "function" then
 			hooksecurefunc(ChatFrameUtil, "SendBNetTell", recordBNetTell)
 		end
@@ -710,6 +714,18 @@ function InputBar:Create(parent, addon)
 		end
 		if type(ChatFrame_SendTell) == "function" then
 			hooksecurefunc("ChatFrame_SendTell", recordWhisperTell)
+		end
+		if ChatFrameUtil and type(ChatFrameUtil.ReplyTell) == "function" then
+			hooksecurefunc(ChatFrameUtil, "ReplyTell", recordReplyTell)
+		end
+		if type(ChatFrame_ReplyTell) == "function" then
+			hooksecurefunc("ChatFrame_ReplyTell", recordReplyTell)
+		end
+		if ChatFrameUtil and type(ChatFrameUtil.ReplyTell2) == "function" then
+			hooksecurefunc(ChatFrameUtil, "ReplyTell2", recordReplyTell)
+		end
+		if type(ChatFrame_ReplyTell2) == "function" then
+			hooksecurefunc("ChatFrame_ReplyTell2", recordReplyTell)
 		end
 	end
 
@@ -731,7 +747,6 @@ function InputBar:Create(parent, addon)
 		end
 
 		ChatFrame1EditBox:HookScript("OnEditFocusLost", function(nativeBox)
-			self:SyncTargetFromNativeBox(nativeBox)
 			self.allowNativeChatOnce = false
 			self:SetDockedNativeFocusVisual(false)
 			if self.nativeDocked then
@@ -786,8 +801,10 @@ function InputBar:Create(parent, addon)
 					end
 				end
 				local curTarget = self.target
+				local isWhisperTarget = type(curTarget) == "table" and (curTarget.chatType == "WHISPER" or curTarget.chatType == "REPLY")
 				local hasValidTarget = type(curTarget) == "table" and type(curTarget.chatType) == "string"
-					and (getNativeSlashPrefix(curTarget) ~= "" or curTarget.chatType == "WHISPER" or curTarget.chatType == "REPLY")
+					and (not isWhisperTarget)
+					and getNativeSlashPrefix(curTarget) ~= ""
 				local needsSync = hasValidTarget and (
 					nativeType ~= curTarget.chatType
 					or (curTarget.chatType == "CHANNEL" and nativeChan ~= curTarget.target)
@@ -799,6 +816,9 @@ function InputBar:Create(parent, addon)
 				end
 				self.allowNativeChatOnce = true
 				activateNativeBox(nativeBox)
+				if nativeType == "WHISPER" then
+					self:SyncTargetFromNativeBox(nativeBox)
+				end
 				return
 			end
 			local mainVisible = addon and addon.mainFrame and addon.mainFrame.IsShown and addon.mainFrame:IsShown()
@@ -842,12 +862,14 @@ function InputBar:Create(parent, addon)
 				if self.pendingWhisperTellTarget and (not GetTime or (now - (self.pendingWhisperTellTime or 0)) <= 1.0) then
 					pendingW = self.pendingWhisperTellTarget
 				end
+				local pendingReply = (self.pendingReplyTellTime ~= nil) and (not GetTime or (now - self.pendingReplyTellTime) <= 1.0)
 				self.pendingBNetTellTarget = nil
 				self.pendingBNetTellTime = nil
 				self.pendingWhisperTellTarget = nil
 				self.pendingWhisperTellTime = nil
+				self.pendingReplyTellTime = nil
 
-				if safeType == "BN_WHISPER" or pendingBN ~= nil then
+				if pendingBN ~= nil or (pendingReply and safeType == "BN_WHISPER") then
 					local targetToken = (type(safeTarget) == "string" and safeTarget ~= "") and safeTarget or pendingBN
 					local resolved = addon and addon.ResolveBNetTarget and addon:ResolveBNetTarget(targetToken) or nil
 					if not resolved and targetToken == nil then
@@ -869,7 +891,7 @@ function InputBar:Create(parent, addon)
 							isReply = false,
 						})
 					end
-				elseif safeType == "WHISPER" or pendingW ~= nil then
+				elseif pendingW ~= nil or (pendingReply and safeType == "WHISPER") then
 					local whisperTarget = (type(safeTarget) == "string" and safeTarget ~= "") and safeTarget or pendingW
 					if type(whisperTarget) == "string" and whisperTarget ~= "" then
 						self:ApplyParsedTarget({
@@ -929,21 +951,25 @@ function InputBar:Create(parent, addon)
 				self:SyncTargetFromNativeBox(eb)
 			end)
 		end
-		if type(_G and _G.ChatEdit_ParseText) == "function" then
-			hooksecurefunc("ChatEdit_ParseText", function(eb)
-				if eb and eb.GetText and addon and addon.ArmSystemMirrorWindow then
-					local raw = eb:GetText()
-					if not (addon.IsSecret and addon.IsSecret(raw)) and type(raw) == "string" then
-						local cmdLower = string.lower(raw)
-						if string.find(cmdLower, "^/who") or string.find(cmdLower, "^/played")
-							or string.find(cmdLower, "^/roll") or string.find(cmdLower, "^/random")
-						then
-							addon:ArmSystemMirrorWindow(4)
-						end
+		local function handleNativeParseText(eb)
+			if eb and eb.GetText and addon and addon.ArmSystemMirrorWindow then
+				local raw = eb:GetText()
+				if not (addon.IsSecret and addon.IsSecret(raw)) and type(raw) == "string" then
+					local cmdLower = string.lower(raw)
+					if string.find(cmdLower, "^/who") or string.find(cmdLower, "^/played")
+						or string.find(cmdLower, "^/roll") or string.find(cmdLower, "^/random")
+					then
+						addon:ArmSystemMirrorWindow(4)
 					end
 				end
-				self:SyncTargetFromNativeBox(eb)
-			end)
+			end
+			self:SyncTargetFromNativeBox(eb)
+		end
+		if type(_G and _G.ChatEdit_ParseText) == "function" then
+			hooksecurefunc("ChatEdit_ParseText", handleNativeParseText)
+		end
+		if ChatFrame1EditBox and type(ChatFrame1EditBox.ParseText) == "function" then
+			hooksecurefunc(ChatFrame1EditBox, "ParseText", handleNativeParseText)
 		end
 	end
 	self:SyncNativeEditBoxDock()
@@ -1156,7 +1182,14 @@ function InputBar:SyncNativeEditBoxDock()
 		self:SetNativeBorderChromeHidden(ChatFrame1EditBox, true)
 		self.nativeDocked = true
 
-		local isNativeFocused = (ChatFrame1EditBox.HasFocus and ChatFrame1EditBox:HasFocus() == true) or false
+		local rawFocused = ChatFrame1EditBox.HasFocus and ChatFrame1EditBox:HasFocus()
+		local isSecretFn = self.addon and self.addon.IsSecret or nil
+		local isNativeFocused
+		if isSecretFn and isSecretFn(rawFocused) then
+			isNativeFocused = (self.nativeDockedFocused == true)
+		else
+			isNativeFocused = (rawFocused == true)
+		end
 		if ChatFrame1EditBox.EnableMouse then
 			ChatFrame1EditBox:EnableMouse(isNativeFocused)
 		end
@@ -1274,15 +1307,26 @@ function InputBar:SyncTargetFromNativeBox(nativeBox)
 			isWorldChannel = isWorldChannel,
 			isReply = false,
 		}
-	elseif chatType == "WHISPER" and tellTarget then
-		parsed = {
-			chatType = "WHISPER",
-			channelId = "WHISPER:" .. tellTarget,
-			target = tellTarget,
-			bnetID = nil,
-			label = tellTarget,
-			isReply = false,
-		}
+	elseif chatType == "WHISPER" then
+		if self:IsChatMessagingLockdown() or not tellTarget then
+			parsed = {
+				chatType = "REPLY",
+				channelId = "WHISPER:SECRET",
+				target = nil,
+				bnetID = nil,
+				label = "Reply (/r)",
+				isReply = true,
+			}
+		else
+			parsed = {
+				chatType = "WHISPER",
+				channelId = "WHISPER:" .. tellTarget,
+				target = tellTarget,
+				bnetID = nil,
+				label = tellTarget,
+				isReply = false,
+			}
+		end
 	elseif chatType == "BN_WHISPER" and tellTarget then
 		local resolved = self.addon and self.addon.ResolveBNetTarget and self.addon:ResolveBNetTarget(tellTarget) or nil
 		if not resolved or resolved.bnetID == nil then
@@ -1358,6 +1402,7 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 	self.pendingWhisperTellTime = nil
 	self.pendingBNetTellTarget = nil
 	self.pendingBNetTellTime = nil
+	self.pendingReplyTellTime = nil
 	if self.editBox and self.editBox.ClearFocus then
 		self.editBox:ClearFocus()
 	end
