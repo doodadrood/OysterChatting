@@ -142,6 +142,7 @@ function Sidebar:Create(parent, addon)
 	self.parent = parent
 	self.selectedId = "HOME"
 	self.unreadCounts = {}
+	self.mentionUnreads = {}
 	self.activeDMs = {}
 	self.dmOrder = {}
 	self.channelRows = {}
@@ -272,6 +273,9 @@ end
 function Sidebar:SetSelected(channelId)
 	self.selectedId = channelId or "HOME"
 	self.unreadCounts[self.selectedId] = 0
+	if self.mentionUnreads then
+		self.mentionUnreads[self.selectedId] = nil
+	end
 	if self.activeDMs[self.selectedId] then
 		self.activeDMs[self.selectedId].lastActivity = nowTimestamp()
 	end
@@ -298,6 +302,9 @@ function Sidebar:ClearUnread(sidebarId)
 		return
 	end
 	self.unreadCounts[sidebarId] = 0
+	if self.mentionUnreads then
+		self.mentionUnreads[sidebarId] = nil
+	end
 	if self.activeDMs[sidebarId] then
 		self.activeDMs[sidebarId].lastActivity = nowTimestamp()
 	end
@@ -313,10 +320,29 @@ function Sidebar:SetUnreadCount(sidebarId, count)
 	end
 	local num = (type(count) == "number" and count > 0) and math.floor(count) or 0
 	self.unreadCounts[sidebarId] = num
+	if num <= 0 and self.mentionUnreads then
+		self.mentionUnreads[sidebarId] = nil
+	end
 	if isDMChannel(sidebarId) and self.addon and self.addon.SetDMUnreadCount then
 		self.addon:SetDMUnreadCount(sidebarId, num)
 	end
 	self:Refresh()
+end
+
+function Sidebar:SetMentionUnread(sidebarId, flag)
+	if not sidebarId then
+		return
+	end
+	self.mentionUnreads = self.mentionUnreads or {}
+	self.mentionUnreads[sidebarId] = flag and true or nil
+	self:Refresh()
+end
+
+function Sidebar:HasMentionUnread(sidebarId)
+	if not sidebarId or not self.mentionUnreads then
+		return false
+	end
+	return self.mentionUnreads[sidebarId] == true
 end
 
 function Sidebar:GetTotalUnreadDMs()
@@ -452,7 +478,11 @@ function Sidebar:AcquireChannelRow(index)
 			GameTooltip:AddLine(title, 1, 0.84, 0.35)
 			local unread = self.unreadCounts[btn.channelId] or 0
 			if unread > 0 then
-				GameTooltip:AddLine("Unread: " .. tostring(unread), 0.75, 0.90, 1.0)
+				if self:HasMentionUnread(btn.channelId) then
+					GameTooltip:AddLine("Unread: " .. tostring(unread) .. " (Mention!)", 1.0, 0.30, 0.30)
+				else
+					GameTooltip:AddLine("Unread: " .. tostring(unread), 0.75, 0.90, 1.0)
+				end
 				if (def.kind == "HOME" or def.kind == "GROUP") and self.addon and self.addon.GetUnreadBreakdownForView then
 					local breakdown = self.addon:GetUnreadBreakdownForView(btn.channelId)
 					for _, item in ipairs(breakdown) do
@@ -935,12 +965,18 @@ function Sidebar:Refresh()
 
 		local selected = (self.selectedId == def.id)
 		local unread = self.unreadCounts[def.id] or 0
+		local hasMention = (unread > 0) and self:HasMentionUnread(def.id)
 		if selected then
 			row.bg:SetColorTexture(0.78, 0.65, 0.32, 0.22)
 			row.label:SetTextColor(1, 0.90, 0.55)
 		elseif unread > 0 then
-			row.bg:SetColorTexture(0.25, 0.38, 0.55, 0.14)
-			row.label:SetTextColor(0.98, 0.98, 1)
+			if hasMention then
+				row.bg:SetColorTexture(0.65, 0.14, 0.14, 0.24)
+				row.label:SetTextColor(1.0, 0.85, 0.85)
+			else
+				row.bg:SetColorTexture(0.25, 0.38, 0.55, 0.14)
+				row.label:SetTextColor(0.98, 0.98, 1)
+			end
 		elseif def.kind == "CUSTOM" then
 			row.bg:SetColorTexture(0, 0, 0, 0)
 			row.label:SetTextColor(0.92, 0.78, 0.78)
@@ -953,6 +989,13 @@ function Sidebar:Refresh()
 		end
 
 		if unread > 0 then
+			if row.badge and row.badge.SetTextColor then
+				if hasMention then
+					row.badge:SetTextColor(1.0, 0.22, 0.22)
+				else
+					row.badge:SetTextColor(1, 0.82, 0.25)
+				end
+			end
 			if compact then
 				row.badge:SetText(unread > 9 and "9+" or tostring(unread))
 			else

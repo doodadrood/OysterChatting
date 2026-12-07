@@ -361,6 +361,17 @@ function Config:HandleSlashCommand(msg)
 		printMsg("Window and toast positions reset to defaults.")
 	elseif action == "keywords" then
 		self:HandleKeywordsCommand(rest)
+	elseif action == "mentions" then
+		local arg = trim(rest or "")
+		if arg == "" then
+			local list = addon.GetMentions and addon:GetMentions() or {}
+			printMsg("Mention nicknames: " .. (#list > 0 and table_concat(list, ", ") or "(none; current character name is always matched)"))
+		else
+			local parsed = Config.ParseCommaList(arg, addon.IsSecret)
+			addon:SetMentions(parsed)
+			self:RefreshPanel()
+			printMsg("Mention nicknames updated: " .. (#parsed > 0 and table_concat(parsed, ", ") or "(none)"))
+		end
 	elseif action == "defaultchat" then
 		local nextSuppress = not addon:IsSuppressDefaultChat()
 		addon:SetSuppressDefaultChat(nextSuppress)
@@ -441,7 +452,7 @@ function Config:HandleSlashCommand(msg)
 			Settings.OpenToCategory(self.categoryID)
 		end
 	else
-		printMsg("Commands: /oyster show | hide | reset | minimap | keywords [...] | channels | sidebar | group | utilityalpha <0-100> | defaultchat | toast [unlock] | config")
+		printMsg("Commands: /oyster show | hide | reset | minimap | keywords [...] | mentions [...] | channels | sidebar | group | utilityalpha <0-100> | defaultchat | toast [unlock] | config")
 	end
 end
 
@@ -491,6 +502,9 @@ function Config:RefreshPanel()
 	if c.combatClickCheck and addon.IsAllowCombatInteractions then
 		c.combatClickCheck:SetChecked(addon:IsAllowCombatInteractions())
 	end
+	if c.classColorCheck and addon.IsClassColorNamesEnabled then
+		c.classColorCheck:SetChecked(addon:IsClassColorNamesEnabled())
+	end
 	if c.dmDismissBox then
 		c.dmDismissBox:SetText(tostring(addon:GetDMAutoDismissSeconds()))
 	end
@@ -508,6 +522,20 @@ function Config:RefreshPanel()
 	end
 	if c.mentionsBox then
 		c.mentionsBox:SetText(table_concat(addon:GetMentions(), ", "))
+	end
+	if c.mentionSoundCheck and addon.IsMentionSoundEnabled then
+		c.mentionSoundCheck:SetChecked(addon:IsMentionSoundEnabled())
+	end
+	if c.mentionSoundBtn and c.mentionSoundBtn.label and addon.GetMentionSound then
+		local curId = addon:GetMentionSound()
+		local curLabel = "Subtle (Soft Chime)"
+		for _, opt in ipairs(ns.MENTION_SOUNDS or {}) do
+			if opt.id == curId then
+				curLabel = opt.label
+				break
+			end
+		end
+		c.mentionSoundBtn.label:SetText(curLabel .. "  v")
 	end
 end
 
@@ -611,9 +639,17 @@ function Config:RegisterSettingsPanel(addon)
 	combatClickCheck:SetPoint("TOPLEFT", minimapCheck, "BOTTOMLEFT", 0, 2)
 	controls.combatClickCheck = combatClickCheck
 
+	local classColorCheck = createCheckbox(panel, "Color character names by class", function(checked)
+		if addon.SetClassColorNamesEnabled then
+			addon:SetClassColorNamesEnabled(checked)
+		end
+	end)
+	classColorCheck:SetPoint("TOPLEFT", combatClickCheck, "BOTTOMLEFT", 0, 2)
+	controls.classColorCheck = classColorCheck
+
 	-- Numeric Settings
 	local timingHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	timingHeader:SetPoint("TOPLEFT", combatClickCheck, "BOTTOMLEFT", 2, -10)
+	timingHeader:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 2, -10)
 	timingHeader:SetText("Timers, Opacity & History")
 
 	local dmLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -692,8 +728,8 @@ function Config:RegisterSettingsPanel(addon)
 	kwLabel:SetPoint("TOPLEFT", kwHeader, "BOTTOMLEFT", 0, -8)
 	kwLabel:SetText("World Keywords:")
 
-	local kwBox = createEditBox(panel, 300, 22, false)
-	kwBox:SetPoint("LEFT", kwLabel, "RIGHT", 10, 0)
+	local kwBox = createEditBox(panel, 282, 22, false)
+	kwBox:SetPoint("LEFT", kwLabel, "RIGHT", 28, 0)
 	kwBox:SetScript("OnEnterPressed", function(b)
 		addon:SetKeywords(Config.ParseCommaList(b:GetText(), addon.IsSecret))
 		b:ClearFocus()
@@ -703,9 +739,9 @@ function Config:RegisterSettingsPanel(addon)
 
 	local menLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	menLabel:SetPoint("TOPLEFT", kwLabel, "BOTTOMLEFT", 0, -10)
-	menLabel:SetText("Mention Names:")
+	menLabel:SetText("Mention Nicknames:")
 
-	local menBox = createEditBox(panel, 300, 22, false)
+	local menBox = createEditBox(panel, 282, 22, false)
 	menBox:SetPoint("LEFT", kwBox, "LEFT", 0, 0)
 	menBox:SetPoint("TOP", menLabel, "TOP", 0, 4)
 	menBox:SetScript("OnEnterPressed", function(b)
@@ -722,9 +758,99 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	saveListsBtn:SetPoint("LEFT", menBox, "RIGHT", 10, 0)
 
+	local mentionSoundCheck = createCheckbox(panel, "Play Sound on Mention", function(checked)
+		if addon.SetMentionSoundEnabled then
+			addon:SetMentionSoundEnabled(checked)
+		end
+		self:RefreshPanel()
+	end)
+	mentionSoundCheck:SetPoint("TOPLEFT", menLabel, "BOTTOMLEFT", -2, -10)
+	controls.mentionSoundCheck = mentionSoundCheck
+
+	local soundMenu = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+	soundMenu:SetFrameStrata("DIALOG")
+	if soundMenu.SetBackdrop then
+		soundMenu:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 12,
+			edgeSize = 10,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		soundMenu:SetBackdropColor(0.08, 0.08, 0.11, 0.96)
+		soundMenu:SetBackdropBorderColor(0.75, 0.62, 0.28, 0.90)
+	end
+	soundMenu:Hide()
+
+	local mentionSoundBtn = CreateFrame("Button", nil, panel, "BackdropTemplate")
+	mentionSoundBtn:SetSize(166, 22)
+	mentionSoundBtn:SetPoint("LEFT", mentionSoundCheck.labelText, "RIGHT", 12, 0)
+	if mentionSoundBtn.SetBackdrop then
+		mentionSoundBtn:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 10,
+			edgeSize = 8,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		mentionSoundBtn:SetBackdropColor(0.10, 0.10, 0.14, 0.90)
+		mentionSoundBtn:SetBackdropBorderColor(0.60, 0.50, 0.24, 0.85)
+	end
+	local soundBtnLabel = mentionSoundBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	soundBtnLabel:SetPoint("LEFT", mentionSoundBtn, "LEFT", 8, 0)
+	soundBtnLabel:SetPoint("RIGHT", mentionSoundBtn, "RIGHT", -8, 0)
+	if soundBtnLabel.SetJustifyH then
+		soundBtnLabel:SetJustifyH("LEFT")
+	end
+	soundBtnLabel:SetText("Subtle (Soft Chime)  v")
+	mentionSoundBtn.label = soundBtnLabel
+
+	local soundOpts = ns.MENTION_SOUNDS or {
+		{ id = "SUBTLE", label = "Subtle (Soft Chime)" },
+		{ id = "MURLOC", label = "Murloc (Mrglglgl!)" },
+	}
+	soundMenu:SetSize(166, (#soundOpts * 20) + 8)
+	soundMenu:SetPoint("TOPLEFT", mentionSoundBtn, "BOTTOMLEFT", 0, -2)
+	for idx, opt in ipairs(soundOpts) do
+		local item = CreateFrame("Button", nil, soundMenu)
+		item:SetSize(158, 18)
+		item:SetPoint("TOPLEFT", soundMenu, "TOPLEFT", 4, -4 - ((idx - 1) * 20))
+		local hl = item:CreateTexture(nil, "HIGHLIGHT")
+		hl:SetAllPoints()
+		hl:SetColorTexture(0.75, 0.62, 0.28, 0.25)
+		local ilabel = item:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		ilabel:SetPoint("LEFT", item, "LEFT", 6, 0)
+		ilabel:SetText(opt.label)
+		item:SetScript("OnClick", function()
+			if addon.SetMentionSound then
+				addon:SetMentionSound(opt.id)
+			end
+			soundMenu:Hide()
+			self:RefreshPanel()
+		end)
+	end
+	mentionSoundBtn:SetScript("OnClick", function()
+		if soundMenu:IsShown() then
+			soundMenu:Hide()
+		else
+			soundMenu:Show()
+		end
+	end)
+	controls.mentionSoundBtn = mentionSoundBtn
+
+	local testSoundBtn = createClassicButton(panel, "Test", 52, 22, function()
+		if addon.PlayMentionSound then
+			local curSound = addon.GetMentionSound and addon:GetMentionSound() or "SUBTLE"
+			addon:PlayMentionSound(curSound)
+		end
+	end)
+	testSoundBtn:SetPoint("LEFT", mentionSoundBtn, "RIGHT", 8, 0)
+
 	-- Actions
 	local actHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	actHeader:SetPoint("TOPLEFT", menLabel, "BOTTOMLEFT", 0, -14)
+	actHeader:SetPoint("TOPLEFT", mentionSoundCheck, "BOTTOMLEFT", 2, -12)
 	actHeader:SetText("Window & Toast Controls")
 
 	local anchorBtn = createClassicButton(panel, "Toggle Toast Anchor", 136, 22, function()
@@ -862,7 +988,12 @@ function Config:ShowKeywordPopup(anchorFrame)
 
 		local menLabel = popup:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		menLabel:SetPoint("TOPLEFT", kwBox, "BOTTOMLEFT", 0, -10)
-		menLabel:SetText("Mention Names (for Toast alerts):")
+		menLabel:SetText("Mention Nicknames (comma-separated):")
+
+		local menHint = popup:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		menHint:SetPoint("LEFT", menLabel, "RIGHT", 6, 0)
+		menHint:SetText("(e.g. Pulleda Hammy, Ham)")
+		menHint:SetTextColor(0.55, 0.55, 0.62)
 
 		local menBox = createEditBox(popup, 314, 22, false)
 		menBox:SetPoint("TOPLEFT", menLabel, "BOTTOMLEFT", 0, -4)

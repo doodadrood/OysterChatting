@@ -1163,7 +1163,7 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		nativeBox:Show()
 		nativeBox:SetText("/")
 		nativeBox:SetFocus()
-		assertEqual(deactivatedCount, 1, "native box deactivated out of combat")
+		assertFalse(nativeBox:IsShown(), "native box hidden out of combat")
 		assertFalse(nativeBox:HasFocus(), "native box loses focus")
 		assertEqual(nativeBox.alpha, 0, "native box stays hidden (alpha 0) after out-of-combat redirect")
 		assertTrue(InputBar.editBox:HasFocus(), "OysterChatInputBox receives focus")
@@ -1187,7 +1187,8 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		nativeBox:Show()
 		nativeBox:SetText("")
 		nativeBox:SetFocus()
-		assertEqual(deactivatedCount, 2, "native box redirected in combat when Ctrl not held")
+		assertFalse(nativeBox:IsShown(), "native box hidden in combat when Ctrl not held")
+		assertFalse(nativeBox:HasFocus(), "native box loses focus in combat when Ctrl not held")
 		assertEqual(nativeBox.alpha, 0, "native box stays hidden at alpha 0 in combat without Ctrl")
 		assertTrue(InputBar.editBox:HasFocus(), "OysterChatInputBox receives focus in combat")
 		assertEqual(InputBar.editBox:GetText(), "asdf", "retained draft stays in input box")
@@ -8278,7 +8279,7 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 		nativeBox:ClearFocus()
 		ctrlDown = false
 
-		-- 5. Entering BG: OysterChat GUILD pushes /g to stale SAY native box on plain Enter, but not on / or R whisper
+		-- 5. Entering BG: OnEditFocusGained does NOT call tainted OpenChat on native box, and preserves OysterChat GUILD
 		inLockdown = true
 		testNs:RefreshChatLockdownState()
 		testNs.inputBar:SetTarget("GUILD", nil, nil, "Guild", false)
@@ -8288,9 +8289,7 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 		nativeBox:SetText("")
 		_G.ChatEdit_UpdateHeader(nativeBox)
 		nativeBox:SetFocus()
-		assertEqual(#openChatCalls, 1, "BG plain Enter pushes OysterChat GUILD via OpenChat")
-		assertEqual(openChatCalls[1], "/g ")
-		assertEqual(nativeBox:GetAttribute("chatType"), "GUILD", "nativeBox synced to GUILD")
+		assertEqual(#openChatCalls, 0, "BG OnEditFocusGained never calls tainted OpenChat")
 		assertEqual(testNs.inputBar.target.chatType, "GUILD", "OysterChat stays on GUILD")
 		nativeBox:ClearFocus()
 
@@ -9306,6 +9305,1465 @@ runTest("Init + Router + InputBar + Toast + Config: BG Whispers (BG) consolidati
 	_G.OysterChatDB = savedDB
 	_G.SlashCmdList = savedSlashList
 	_G.C_BattleNet = savedBattleNet
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("KeywordMatcher: extraNames and HighlightMentions preserve links and guard secrets", function()
+	local secretText = { __secret = "mention_secret" }
+	local km = KeywordMatcher.New({
+		mentions = { "Pulleda Hammy", "Ham", "Hammy" },
+		isSecretFn = function(v) return v == secretText end,
+	})
+
+	assertTrue(km:MatchMention("Hey Jake Pancake, ready?", { "Jake Pancake" }), "MatchMention matches extraNames")
+	assertFalse(km:MatchMention("Selling shaman gear", { "Jake Pancake" }), "Ham does not match shaman")
+
+	local highlighted, hit = km:HighlightMentions("Hey Pulleda Hammy, check |Hitem:1234|h[Ham Sandwich]|h and hammy!", { "Jake Pancake" })
+	assertTrue(hit, "HighlightMentions reports match")
+	assertEqual(
+		highlighted,
+		"Hey |cffff5533Pulleda Hammy|r, check |Hitem:1234|h[Ham Sandwich]|h and |cffff5533hammy|r!",
+		"longest multi-word nickname highlighted without corrupting hyperlinks"
+	)
+
+	local h2, hit2 = km:HighlightMentions("Yo Jake Pancake!", { "Jake Pancake" })
+	assertTrue(hit2)
+	assertEqual(h2, "Yo |cffff5533Jake Pancake|r!")
+
+	local sOut, sHit = km:HighlightMentions(secretText, { "Jake Pancake" })
+	assertFalse(sHit, "secret text returns false")
+	assertEqual(sOut, secretText, "secret text returned untouched")
+end)
+
+runTest("Init + Sidebar + Toast + Config: mention alerts, inline highlights, red badges, sounds, and /oyster mentions", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedUnitName = _G.UnitName
+	local savedPlaySound = _G.PlaySound
+	local savedSoundKit = _G.SOUNDKIT
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedGetChanList = _G.GetChannelList
+
+	local playedSounds = {}
+	local toastCards = {}
+
+	local function makeMentionWidget(wType, name)
+		local scripts = {}
+		local w = {
+			_name = name,
+			_type = wType,
+			shown = true,
+			focused = false,
+			text = "",
+			messages = {},
+			textColor = nil,
+		}
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = function(_, ev, fn)
+			local prev = scripts[ev]
+			scripts[ev] = function(...)
+				if prev then prev(...) end
+				fn(...)
+			end
+		end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = function(self, r, g, b) self.textColor = { r = r, g = g, b = b } end
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b)
+			table.insert(self.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		w.Clear = function(self)
+			for i = #self.messages, 1, -1 do
+				self.messages[i] = nil
+			end
+		end
+		w.CreateTexture = function()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop,
+				SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop,
+				SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end,
+						Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function()
+							return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop }
+						end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true, textColor = nil }
+			fs.SetPoint = noop
+			fs.ClearAllPoints = noop
+			fs.SetJustifyH = noop
+			fs.SetWordWrap = noop
+			fs.SetTextColor = function(self, r, g, b) self.textColor = { r = r, g = g, b = b } end
+			fs.SetText = function(self, t) self.text = t end
+			fs.GetText = function(self) return self.text end
+			fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end
+			fs.Hide = function(self) self.shown = false end
+			fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name)
+		local w = makeMentionWidget(wType, name)
+		if wType == "Button" and type(name) == "string" and string.sub(name, 1, 15) == "OysterChatToast" then
+			table.insert(toastCards, w)
+		end
+		return w
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.UnitName = function(unit)
+		if unit == "player" then
+			return "Jake Pancake-Forever"
+		end
+		return nil
+	end
+	_G.PlaySound = function(kitId, channel)
+		table.insert(playedSounds, { kitId = kitId, channel = channel })
+	end
+	_G.SOUNDKIT = { TELL_MESSAGE = 3081 }
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.GetChannelList = function()
+		return 1, "General - Stormwind", false, 5, "HealerChat", false
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- Defaults: mention sound OFF + SUBTLE
+		assertFalse(testNs:IsMentionSoundEnabled(), "mentionSoundEnabled defaults to false")
+		assertEqual(testNs:GetMentionSound(), "SUBTLE", "mentionSound defaults to SUBTLE")
+
+		-- Set shared nicknames via /oyster mentions
+		_G.SlashCmdList["OYSTERCHAT"]("mentions Pulleda Hammy, Ham, Hammy")
+		assertEqual(#testNs:GetMentions(), 3, "/oyster mentions updates nickname list")
+
+		-- Collapse HOME and switch to a whisper conversation so Guild/Say/Yell/Raid/Custom are off-channel
+		testNs:SetGroupCollapsed("HOME", true)
+		testNs:SelectChannel("WHISPER:Friend")
+		for _, c in ipairs(toastCards) do
+			if c:IsShown() then c:Hide() end
+		end
+
+		-- Guild mention using nickname "Hammy" while on Whisper
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "Hey Hammy, can you heal?", "OfficerPal")
+		local guildHist = testNs.history:Get("GUILD")
+		assertEqual(#guildHist, 1)
+		assertTrue(string.find(guildHist[1].text, "|cffff5533Hammy|r", 1, true) ~= nil, "Guild mention highlighted inline")
+		assertTrue(testNs.sidebar:HasMentionUnread("GUILD"), "Guild row marked red mention unread")
+		assertTrue(testNs.sidebar:HasMentionUnread("HOME"), "Collapsed HOME bubbles red mention unread")
+		assertEqual(#playedSounds, 0, "no sound played while mentionSoundEnabled is false")
+
+		local guildToast
+		for _, c in ipairs(toastCards) do
+			if c:IsShown() and c.targetChannelId == "HOME" then
+				guildToast = c
+				break
+			end
+		end
+		assertNotNil(guildToast, "off-channel Guild mention shows toast pointing to collapsed HOME")
+
+		-- Say & Custom channel mentions + current alt name ("Jake Pancake")
+		testNs:SetGroupCollapsed("HOME", false)
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "Yo Jake Pancake over here!", "Passerby")
+		assertTrue(testNs.sidebar:HasMentionUnread("SAY_YELL"), "Say/Yell row marked red when alt name matched")
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "Hey Ham, spot open", "HealerPal", "", "", "", "", 0, 5, "HealerChat")
+		assertTrue(testNs.sidebar:HasMentionUnread("CUSTOM:healerchat"), "Custom channel row marked red on nickname")
+
+		-- World/Trade channel does NOT trigger mention toast or red highlight
+		local shownBeforeWorld = 0
+		for _, c in ipairs(toastCards) do
+			if c:IsShown() then shownBeforeWorld = shownBeforeWorld + 1 end
+		end
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "WTB Hammy carry", "Spammer", "", "", "", "", 0, 1, "Trade - City")
+		local shownAfterWorld = 0
+		for _, c in ipairs(toastCards) do
+			if c:IsShown() then shownAfterWorld = shownAfterWorld + 1 end
+		end
+		assertEqual(shownAfterWorld, shownBeforeWorld, "World/Trade does not trigger mention toast")
+
+		-- Sound test: enable SUBTLE -> 3081, switch to MURLOC -> 416; NO toast when already viewing channel
+		testNs:SetMentionSoundEnabled(true)
+		testNs:HandleChatEvent("CHAT_MSG_YELL", "HAM come buff!", "Buffer")
+		assertEqual(#playedSounds, 1, "SUBTLE mention sound plays when enabled")
+		assertEqual(playedSounds[1].kitId, 3081)
+
+		testNs:SetMentionSound("MURLOC")
+		testNs:SelectChannel("GUILD")
+		assertFalse(testNs.sidebar:HasMentionUnread("GUILD"), "selecting GUILD clears red mention unread")
+		local preMurlocSounds = #playedSounds
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "Hey Hammy again", "OfficerPal")
+		assertEqual(#playedSounds, preMurlocSounds, "no mention sound/toast when already viewing GUILD")
+
+		testNs:SelectChannel("WHISPER:Friend")
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "Hammy look!", "OfficerPal")
+		assertEqual(#playedSounds, preMurlocSounds + 1, "MURLOC sound plays off-channel")
+		assertEqual(playedSounds[#playedSounds].kitId, 416)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.UnitName = savedUnitName
+	_G.PlaySound = savedPlaySound
+	_G.SOUNDKIT = savedSoundKit
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.GetChannelList = savedGetChanList
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Init + Router: post-BG whisper breakout and BNet secret-ID fallback", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedBattleNet = _G.C_BattleNet
+
+	local inLockdown = true
+	local secretAuthor = "__SECRET_BG_WHISPER__"
+	local secretBnId = "__SECRET_BN_ID__"
+
+	local function makeBreakoutWidget(wType, name)
+		local scripts = {}
+		local w = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = noop
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = function(self)
+			for i = #self.messages, 1, -1 do self.messages[i] = nil end
+		end
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name) return makeBreakoutWidget(wType, name) end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretAuthor or v == secretBnId end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
+	_G.C_BattleNet = {
+		GetAccountInfoByID = function(id)
+			if id == 42 then
+				return { accountName = "|Ks12|k", battleTag = "Zeuseidon#1234" }
+			end
+			return nil
+		end,
+	}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:RefreshChatLockdownState()
+
+		-- 1. BNet whisper in BG with secret bnSenderID + readable |Ks12|k resolves back to BN:42
+		testNs.ResolveBNetTarget = function(_, token)
+			if token == "|Ks12|k" then
+				return { bnetID = 42, displayName = "Zeuseidon" }
+			end
+			return nil
+		end
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "hey from bnet", "|Ks12|k", "", "", "", "", 0, 0, "", 0, 1, false, secretBnId)
+		assertNotNil(testNs.sidebar:GetDMInfo("BN:42"), "BNet secret-ID fallback keeps Zeuseidon in BN:42")
+		assertNil(testNs.sidebar:GetDMInfo("BN:SECRET"), "does not split into BN:SECRET when author resolves")
+
+		-- 2. In BG, non-secret whispers consolidate into WHISPER:SECRET; secret-author stays too
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey ferris", "Ferris Zeusler")
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER_INFORM", "reply ferris", "Ferris Zeusler")
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "hey other", "Other Pal")
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "secret hi", secretAuthor)
+		assertEqual(#testNs.history:Get("WHISPER:SECRET"), 3, "3 non-secret BG whispers stored in WHISPER:SECRET")
+
+		-- 3. Leaving BG breaks readable whispers out into individual DMs while keeping secret entry in WHISPER:SECRET
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		assertEqual(#testNs.history:Get("WHISPER:Ferris Zeusler"), 2, "Ferris Zeusler messages moved to WHISPER:Ferris Zeusler")
+		assertEqual(#testNs.history:Get("WHISPER:Other Pal"), 1, "Other Pal message moved to WHISPER:Other Pal")
+		assertEqual(#testNs.history:Get("WHISPER:SECRET"), 0, "readable entries cleared from WHISPER:SECRET")
+		assertNotNil(testNs.sidebar:GetDMInfo("WHISPER:SECRET"), "WHISPER:SECRET kept while volatile secret entry remains")
+
+		-- 4. When all entries in WHISPER:SECRET have readable authors, WHISPER:SECRET is removed on BG exit
+		inLockdown = true
+		testNs:RefreshChatLockdownState()
+		testNs.volatileSecretHistory["WHISPER:SECRET"] = nil
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "clean breakout", "Clean Friend")
+		testNs:SelectChannel("WHISPER:SECRET")
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:SECRET"), "WHISPER:SECRET removed when all entries broke out")
+		assertEqual(testNs.selectedView, "WHISPER:Clean Friend", "viewing WHISPER:SECRET switches to split DM")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.C_BattleNet = savedBattleNet
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar + Init: sanitizes secret ChatFrame1EditBox state before ClearFocus and on BG exit", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedNativeBox = _G.ChatFrame1EditBox
+	local savedNativeHeader = _G.ChatFrame1EditBoxHeader
+
+	local inLockdown = false
+	local secretTell = "__SECRET_TELL_TARGET__"
+	local secretWidth = "__SECRET_HEADER_WIDTH__"
+
+	local header = {
+		text = "",
+		width = 0,
+		SetText = function(self, t)
+			self.text = t
+			if t == "" then
+				self.width = 0
+			end
+		end,
+		GetText = function(self) return self.text end,
+		GetWidth = function(self) return self.width end,
+		GetStringWidth = function(self) return self.width end,
+	}
+
+	local nativeHooks = {}
+	local nativeBox = {
+		shown = false,
+		focused = false,
+		alpha = 1,
+		text = "",
+		header = header,
+		attrs = { chatType = "SAY", stickyType = "SAY", tellTarget = nil },
+		HookScript = function(_, ev, fn)
+			nativeHooks[ev] = nativeHooks[ev] or {}
+			table.insert(nativeHooks[ev], fn)
+		end,
+		Show = function(self) self.shown = true end,
+		Hide = function(self)
+			self.shown = false
+			for _, fn in ipairs(nativeHooks.OnHide or {}) do
+				fn(self)
+			end
+		end,
+		IsShown = function(self) return self.shown end,
+		SetAlpha = function(self, a) self.alpha = a end,
+		GetAlpha = function(self) return self.alpha end,
+		SetIgnoreParentAlpha = function() end,
+		EnableMouse = function() end,
+		SetText = function(self, t) self.text = t end,
+		GetText = function(self) return self.text end,
+		GetAttribute = function(self, k) return self.attrs[k] end,
+		SetAttribute = function(self, k, v) self.attrs[k] = v end,
+		ClearFocus = function(self)
+			self.focused = false
+			for _, fn in ipairs(nativeHooks.OnEditFocusLost or {}) do
+				fn(self)
+			end
+			-- Simulate Blizzard UpdateHeader arithmetic on header:GetWidth() inside ResetChatType/DeactivateChat
+			local _ = 15 + header:GetWidth()
+		end,
+		SetFocus = function(self)
+			self.focused = true
+			for _, fn in ipairs(nativeHooks.OnEditFocusGained or {}) do
+				fn(self)
+			end
+		end,
+		HasFocus = function(self) return self.focused end,
+		ClearAllPoints = function() end,
+		SetPoint = function() end,
+		SetFrameLevel = function() end,
+		GetFrameLevel = function() return 1 end,
+		GetNumRegions = function() return 0 end,
+	}
+
+	local function makeTestWidget(wType, name)
+		local scripts = {}
+		local w = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = noop
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self)
+			self.focused = true
+			if scripts.OnEditFocusGained then scripts.OnEditFocusGained(self) end
+		end
+		w.ClearFocus = function(self)
+			self.focused = false
+			if scripts.OnEditFocusLost then scripts.OnEditFocusLost(self) end
+		end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = function(self)
+			for i = #self.messages, 1, -1 do self.messages[i] = nil end
+		end
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name) return makeTestWidget(wType, name) end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretTell or v == secretWidth end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
+	_G.ChatFrame1EditBox = nativeBox
+	_G.ChatFrame1EditBoxHeader = header
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:RefreshChatLockdownState()
+
+		-- 1. performRedirect sanitizes secret tellTarget/chatType/header before ClearFocus runs UpdateHeader arithmetic
+		nativeBox.attrs.tellTarget = secretTell
+		nativeBox.attrs.chatType = "WHISPER"
+		nativeBox.attrs.stickyType = "WHISPER"
+		header.text = secretTell
+		header.width = secretWidth
+		nativeBox:SetFocus()
+		assertNil(nativeBox:GetAttribute("tellTarget"), "secret tellTarget cleared before ClearFocus")
+		assertEqual(nativeBox:GetAttribute("chatType"), "SAY", "chatType reset to SAY when secret whisper target cleared")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "SAY", "stickyType reset to SAY when secret whisper target cleared")
+		assertEqual(header:GetText(), "", "secret header text cleared")
+		assertEqual(header:GetWidth(), 0, "secret header width reset to 0")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "redirect focused OysterChat input box cleanly")
+
+		-- 2. Message received under lockdown sets wasInChatLockdown even if UI reloaded mid-BG, and BG exit sanitizes secrets
+		testNs.inputBar.editBox:ClearFocus()
+		testNs.wasInChatLockdown = false
+		inLockdown = true
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "bg hi", "Ferris Zeusler")
+		assertTrue(testNs.wasInChatLockdown, "HandleChatEvent marks wasInChatLockdown during active lockdown")
+
+		nativeBox.attrs.tellTarget = secretTell
+		nativeBox.attrs.chatType = "WHISPER"
+		header.text = secretTell
+		header.width = secretWidth
+		inLockdown = false
+		testNs:RefreshChatLockdownState()
+		assertFalse(testNs.wasInChatLockdown, "wasInChatLockdown cleared after leaving lockdown")
+		assertNil(nativeBox:GetAttribute("tellTarget"), "BG exit sanitizes nativeBox secret tellTarget")
+		assertEqual(header:GetWidth(), 0, "BG exit sanitizes secret header width")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.ChatFrame1EditBox = savedNativeBox
+	_G.ChatFrame1EditBoxHeader = savedNativeHeader
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar: BG docked native focus survives OnCombatStart and resets cleanly on OnHide", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedNativeBox = _G.ChatFrame1EditBox
+
+	local inLockdown = true
+	local inCombat = false
+	local nativeHooks = {}
+	local nativeBox = {
+		shown = true,
+		focused = false,
+		alpha = 1,
+		text = "",
+		HookScript = function(_, ev, fn)
+			nativeHooks[ev] = nativeHooks[ev] or {}
+			table.insert(nativeHooks[ev], fn)
+		end,
+		Show = function(self) self.shown = true end,
+		Hide = function(self)
+			self.shown = false
+			for _, fn in ipairs(nativeHooks.OnHide or {}) do
+				fn(self)
+			end
+		end,
+		IsShown = function(self) return self.shown end,
+		SetAlpha = function(self, a) self.alpha = a end,
+		GetAlpha = function(self) return self.alpha end,
+		SetIgnoreParentAlpha = function() end,
+		EnableMouse = function() end,
+		SetText = function(self, t) self.text = t end,
+		GetText = function(self) return self.text end,
+		ClearFocus = function(self)
+			self.focused = false
+			for _, fn in ipairs(nativeHooks.OnEditFocusLost or {}) do
+				fn(self)
+			end
+		end,
+		SetFocus = function(self)
+			self.focused = true
+			for _, fn in ipairs(nativeHooks.OnEditFocusGained or {}) do
+				fn(self)
+			end
+		end,
+		HasFocus = function(self) return self.focused end,
+		ClearAllPoints = function() end,
+		SetPoint = function() end,
+		SetFrameLevel = function() end,
+		GetFrameLevel = function() return 1 end,
+		GetNumRegions = function() return 0 end,
+	}
+
+	local function makeFocusWidget(wType, name)
+		local scripts = {}
+		local w = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = noop
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = noop
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name) return makeFocusWidget(wType, name) end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
+	_G.ChatFrame1EditBox = nativeBox
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:RefreshChatLockdownState()
+		assertTrue(testNs.inputBar.nativeDocked, "BG lockdown docks native box")
+
+		testNs.inputBar.allowNativeChatOnce = true
+		nativeBox:SetFocus()
+		assertTrue(testNs.inputBar.nativeDockedFocused, "nativeDockedFocused set on BG focus gain")
+		assertTrue(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed true when nativeDockedFocused")
+
+		inCombat = true
+		testNs.inputBar:OnCombatStart()
+		assertTrue(testNs.inputBar.allowNativeChatOnce, "OnCombatStart preserves allowNativeChatOnce while native box is focused")
+		assertTrue(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed remains true across combat start")
+
+		inCombat = false
+		nativeBox:Hide()
+		assertFalse(testNs.inputBar.nativeDockedFocused, "OnHide clears nativeDockedFocused")
+		assertFalse(testNs.inputBar.allowNativeChatOnce, "OnHide clears allowNativeChatOnce")
+		assertFalse(testNs.inputBar:IsNativeChatAllowed(), "IsNativeChatAllowed returns false after nativeBox OnHide")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.ChatFrame1EditBox = savedNativeBox
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("UI/InputBar + Init: SelectChannel and SetTarget sync ChatFrame1EditBox target in BG lockdown", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsInGroup = _G.IsInGroup
+	local savedIsInInstance = _G.IsInInstance
+	local savedInstCat = _G.LE_PARTY_CATEGORY_INSTANCE
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedNativeBox = _G.ChatFrame1EditBox
+	local savedNativeHeader = _G.ChatFrame1EditBoxHeader
+
+	local inLockdown = true
+	local secretTell = "__SECRET_BG_TELL__"
+	local secretWidth = "__SECRET_BG_HEADER_WIDTH__"
+
+	local header = {
+		text = "",
+		width = 0,
+		SetText = function(self, t)
+			self.text = t
+			if t == "" then
+				self.width = 0
+			end
+		end,
+		GetText = function(self) return self.text end,
+		GetWidth = function(self) return self.width end,
+		GetStringWidth = function(self) return self.width end,
+	}
+
+	local nativeHooks = {}
+	local nativeBox = {
+		shown = false,
+		focused = false,
+		alpha = 1,
+		text = "",
+		header = header,
+		attrs = { chatType = "WHISPER", stickyType = "WHISPER", tellTarget = secretTell, channelTarget = nil },
+		HookScript = function(_, ev, fn)
+			nativeHooks[ev] = nativeHooks[ev] or {}
+			table.insert(nativeHooks[ev], fn)
+		end,
+		Show = function(self) self.shown = true end,
+		Hide = function(self)
+			self.shown = false
+			for _, fn in ipairs(nativeHooks.OnHide or {}) do fn(self) end
+		end,
+		IsShown = function(self) return self.shown end,
+		SetAlpha = function(self, a) self.alpha = a end,
+		GetAlpha = function(self) return self.alpha end,
+		SetIgnoreParentAlpha = function() end,
+		EnableMouse = function() end,
+		SetText = function(self, t) self.text = t end,
+		GetText = function(self) return self.text end,
+		GetAttribute = function(self, k) return self.attrs[k] end,
+		SetAttribute = function(self, k, v) self.attrs[k] = v end,
+		ClearFocus = function(self)
+			self.focused = false
+			for _, fn in ipairs(nativeHooks.OnEditFocusLost or {}) do fn(self) end
+		end,
+		SetFocus = function(self)
+			self.focused = true
+			for _, fn in ipairs(nativeHooks.OnEditFocusGained or {}) do fn(self) end
+		end,
+		HasFocus = function(self) return self.focused end,
+		ClearAllPoints = function() end,
+		SetPoint = function() end,
+		SetFrameLevel = function() end,
+		GetFrameLevel = function() return 1 end,
+		GetNumRegions = function() return 0 end,
+	}
+
+	local function makeSyncWidget(wType, name)
+		local scripts = {}
+		local w = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = noop
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = noop
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name) return makeSyncWidget(wType, name) end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.LE_PARTY_CATEGORY_INSTANCE = 2
+	_G.IsInGroup = function(cat) return inLockdown and cat == 2 end
+	_G.IsInInstance = function() return inLockdown, inLockdown and "pvp" or "none" end
+	_G.issecretvalue = function(v) return v == secretTell or v == secretWidth end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return inLockdown end }
+	_G.ChatFrame1EditBox = nativeBox
+	_G.ChatFrame1EditBoxHeader = header
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:RefreshChatLockdownState()
+
+		-- 1. SelectChannel("HOME") / GUILD / PARTY_RAID / SAY_YELL sanitizes secret whisper & updates chatType/stickyType
+		nativeBox.attrs.chatType = "WHISPER"
+		nativeBox.attrs.stickyType = "WHISPER"
+		nativeBox.attrs.tellTarget = secretTell
+		header.text = secretTell
+		header.width = secretWidth
+
+		testNs:SelectChannel("HOME")
+		assertNil(nativeBox:GetAttribute("tellTarget"), "HOME click clears secret tellTarget")
+		assertEqual(header:GetWidth(), 0, "HOME click sanitizes secret header width")
+		assertEqual(nativeBox:GetAttribute("chatType"), "GUILD", "HOME click syncs native chatType to GUILD")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "GUILD", "HOME click syncs native stickyType to GUILD")
+
+		testNs:SelectChannel("PARTY_RAID")
+		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "PARTY_RAID click in BG syncs to INSTANCE_CHAT")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "INSTANCE_CHAT", "PARTY_RAID click in BG syncs stickyType to INSTANCE_CHAT")
+
+		testNs:SelectChannel("SAY_YELL")
+		assertEqual(nativeBox:GetAttribute("chatType"), "SAY", "SAY_YELL click syncs to SAY")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "SAY", "SAY_YELL click syncs stickyType to SAY")
+
+		testNs:SelectChannel("GUILD")
+		assertEqual(nativeBox:GetAttribute("chatType"), "GUILD", "GUILD click syncs to GUILD")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "GUILD", "GUILD click syncs stickyType to GUILD")
+
+		-- 2. Custom channel and non-secret WHISPER DM sync channelTarget / tellTarget
+		testNs.customChannelsMap = testNs.customChannelsMap or {}
+		testNs.customChannelsMap["CUSTOM:Healers"] = { id = "CUSTOM:Healers", index = 5, name = "Healers", rawName = "Healers" }
+		testNs:SelectChannel("CUSTOM:Healers")
+		assertEqual(nativeBox:GetAttribute("chatType"), "CHANNEL", "custom channel click syncs to CHANNEL")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "CHANNEL", "custom channel click syncs stickyType to CHANNEL")
+		assertEqual(nativeBox:GetAttribute("channelTarget"), 5, "custom channel click sets channelTarget")
+		assertNil(nativeBox:GetAttribute("tellTarget"), "custom channel click clears tellTarget")
+
+		testNs:SelectChannel("WHISPER:Clean Friend")
+		assertEqual(nativeBox:GetAttribute("chatType"), "WHISPER", "non-secret whisper DM syncs chatType to WHISPER")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "WHISPER", "non-secret whisper DM syncs stickyType to WHISPER")
+		assertEqual(nativeBox:GetAttribute("tellTarget"), "Clean Friend", "non-secret whisper DM sets tellTarget")
+		assertNil(nativeBox:GetAttribute("channelTarget"), "non-secret whisper DM clears channelTarget")
+
+		-- 3. Selecting WHISPER:SECRET does not write REPLY or wipe existing chatType/tellTarget
+		nativeBox.attrs.chatType = "INSTANCE_CHAT"
+		nativeBox.attrs.stickyType = "INSTANCE_CHAT"
+		nativeBox.attrs.tellTarget = nil
+		testNs:SelectChannel("WHISPER:SECRET")
+		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "WHISPER:SECRET leaves native chatType untouched")
+		assertEqual(nativeBox:GetAttribute("stickyType"), "INSTANCE_CHAT", "WHISPER:SECRET leaves native stickyType untouched")
+
+		-- 4. Does not clobber active focus (nativeDockedFocused or HasFocus) or run outside lockdown
+		testNs.inputBar.nativeDockedFocused = true
+		testNs:SelectChannel("GUILD")
+		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "does not mutate native box while nativeDockedFocused")
+		testNs.inputBar.nativeDockedFocused = false
+
+		nativeBox.focused = true
+		testNs:SelectChannel("GUILD")
+		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "does not mutate native box while nativeBox:HasFocus()")
+		nativeBox.focused = false
+
+		inLockdown = false
+		testNs:SelectChannel("SAY_YELL")
+		assertEqual(nativeBox:GetAttribute("chatType"), "INSTANCE_CHAT", "does not mutate native box outside lockdown")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.IsInGroup = savedIsInGroup
+	_G.IsInInstance = savedIsInInstance
+	_G.LE_PARTY_CATEGORY_INSTANCE = savedInstCat
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.ChatFrame1EditBox = savedNativeBox
+	_G.ChatFrame1EditBoxHeader = savedNativeHeader
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("History + Init + Config: class-colored character names across all chats with secret safety and toggle", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsInRaid = _G.IsInRaid
+	local savedIsInGroup = _G.IsInGroup
+	local savedGetNumGuild = _G.GetNumGuildMembers
+	local savedGetGuildInfo = _G.GetGuildRosterInfo
+	local savedGetNumGroup = _G.GetNumGroupMembers
+	local savedGetRaidInfo = _G.GetRaidRosterInfo
+	local savedUnitName = _G.UnitName
+	local savedUnitClass = _G.UnitClass
+	local savedGetPlayerInfoByGUID = _G.GetPlayerInfoByGUID
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedBattleNet = _G.C_BattleNet
+	local savedLocalizedMale = _G.LOCALIZED_CLASS_NAMES_MALE
+
+	local secretGuid = "__SECRET_PLAYER_GUID__"
+	local secretClass = "__SECRET_CLASS__"
+
+	local function makeClassWidget(wType, name)
+		local scripts = {}
+		local w = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetFontObject", "SetJustifyH", "SetWordWrap", "SetNonSpaceWrap",
+			"SetJustifyV", "SetMaxLines", "SetFading", "SetInsertMode", "SetIndentedWordWrap",
+			"SetHyperlinksEnabled", "SetScrollChild", "SetVerticalScroll", "SetAutoFocus",
+			"SetHistoryLines", "SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode",
+			"SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks",
+			"RegisterEvent", "UnregisterEvent", "SetAlpha", "SetIgnoreParentAlpha", "SetCursorPosition",
+		}) do
+			w[m] = noop
+		end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.HookScript = noop
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetTextColor = noop
+		w.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = function(self)
+			for i = #self.messages, 1, -1 do self.messages[i] = nil end
+		end
+		w.CreateTexture = function()
+			return {
+				shown = true, Show = function(s) s.shown = true end, Hide = function(s) s.shown = false end, IsShown = function(s) return s.shown end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(wType, name) return makeClassWidget(wType, name) end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	local guildCount = 1
+	local inRaid = false
+	_G.IsInGuild = function() return true end
+	_G.IsInRaid = function() return inRaid end
+	_G.IsInGroup = function() return inRaid end
+	_G.GetNumGuildMembers = function() return guildCount end
+	_G.GetGuildRosterInfo = function(i)
+		if i == 1 then
+			return "RosterPal-Forever", "Officer", 1, 60, "Paladin", "", "", "", true, nil, "PALADIN"
+		elseif i == 2 and guildCount >= 2 then
+			return "GuildyTwo-Forever", "Member", 2, 60, "Warlock", "", "", "", true, nil, "WARLOCK"
+		end
+	end
+	_G.GetNumGroupMembers = function() return inRaid and 1 or 0 end
+	_G.GetRaidRosterInfo = function(i)
+		if inRaid and i == 1 then
+			return "BgHealer-SomeRealm", 0, 1, 60, "Priest", "PRIEST"
+		end
+	end
+	_G.UnitName = function(u)
+		if u == "player" then return "SelfMage" end
+	end
+	_G.UnitClass = function(u)
+		if u == "player" then return "Mage", "MAGE" end
+	end
+	_G.GetPlayerInfoByGUID = function(guid)
+		if guid == "Player-1-MAGE" then
+			return "Mage", "MAGE", "Human", "HUMAN", 1, "Jaina"
+		elseif guid == "Player-1-WAR" then
+			return "Warrior", "WARRIOR", "Orc", "ORC", 2, "Grom"
+		elseif guid == "Player-1-ROG" then
+			return "Rogue", "ROGUE", "Undead", "SCOURGE", 2, "Garona"
+		elseif guid == "Player-1-DRU" then
+			return "Druid", "DRUID", "Tauren", "TAUREN", 2, "Hammy"
+		end
+	end
+	_G.LOCALIZED_CLASS_NAMES_MALE = { SHAMAN = "Shaman" }
+	_G.issecretvalue = function(v) return v == secretGuid or v == secretClass end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.C_BattleNet = {
+		GetAccountInfoByID = function(id)
+			if id == 77 then
+				return {
+					accountName = "Zeuseidon",
+					gameAccountInfo = { className = "Shaman", characterName = "Zeussham" },
+				}
+			end
+			return nil
+		end,
+	}
+
+	local ok, err = pcall(function()
+		local function assertHas(haystack, needle, label)
+			assertTrue(type(haystack) == "string" and string.find(haystack, needle, 1, true) ~= nil,
+				(label or "assertHas") .. " (expected substring '" .. tostring(needle) .. "' in '" .. tostring(haystack) .. "')")
+		end
+
+		-- 1. History preserves classFile and rejects secret classFile
+		local h = History.New({ isSecretFn = _G.issecretvalue })
+		assertTrue(h:Add("GUILD", { ts = 100, author = "Jaina", text = "hi", event = "CHAT_MSG_GUILD", classFile = "MAGE" }), "History stores valid classFile")
+		assertFalse(h:Add("GUILD", { ts = 101, author = "Bad", text = "hi", event = "CHAT_MSG_GUILD", classFile = secretClass }), "History rejects secret classFile")
+		local got = h:Get("GUILD")
+		assertEqual(#got, 1)
+		assertEqual(got[1].classFile, "MAGE", "History:Get preserves classFile")
+
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 2. Enabled by default
+		assertTrue(testNs:IsClassColorNamesEnabled(), "class color names enabled by default")
+
+		-- 3. Guild, Party, Whisper, World/Trade, Emote, and BNet messages wrap only character name in class color
+		testNs.router.playerRealm = "Forever"
+		testNs:HandleChatEvent("CHAT_MSG_GUILD", "raid at 8", "Jaina", "", "", "", "", 0, 0, "", 0, 0, "Player-1-MAGE")
+		local guildMsg = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(guildMsg, "|Hoysterchan:GUILD::Guild|h[G]|h |Hplayer:Jaina|h[|cff3fc7ebJaina|r]|h: raid at 8", "Guild keeps [G] and body outside mage-blue name")
+
+		testNs:HandleChatEvent("CHAT_MSG_PARTY", "pulling", "Grom", "", "", "", "", 0, 0, "", 0, 0, "Player-1-WAR")
+		local partyMsg = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(partyMsg, "[|cffc69b6dGrom|r]|h: pulling", "Party uses warrior color for name only")
+
+		testNs:HandleChatEvent("CHAT_MSG_EMOTE", "waves", "Hammy", "", "", "", "", 0, 0, "", 0, 0, "Player-1-DRU")
+		local emoteMsg = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(emoteMsg, "[|cffff7c0aHammy|r]|h waves", "Emote uses druid color for name only")
+
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER", "psst", "Garona", "", "", "", "", 0, 0, "", 0, 0, "Player-1-ROG")
+		local whisperEntries = testNs.history:Get("WHISPER:Garona")
+		assertEqual(whisperEntries[1].classFile, "ROGUE", "Whisper resolves ROGUE classFile")
+		assertHas(testNs.FormatEntry(whisperEntries[1]), "[|cfffff468Garona|r]|h: psst", "Whisper formats rogue-yellow name")
+
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "lfm strat", "Jaina", "", "1. General - Orgrimmar", "", "", 0, 1, "General", 0, 0, "Player-1-MAGE")
+		local worldEntries = testNs.history:Get("WORLD")
+		assertEqual(worldEntries[1].classFile, "MAGE", "World/Trade resolves classFile")
+		assertHas(testNs.FormatEntry(worldEntries[1]), "[|cff3fc7ebJaina|r]|h: lfm strat", "World formats mage-blue name")
+
+		testNs:HandleChatEvent("CHAT_MSG_BN_WHISPER", "yo", "Zeuseidon", "", "", "", "", 0, 0, "", 0, 0, nil, 77)
+		local bnEntries = testNs.history:Get("BN:77")
+		assertEqual(bnEntries[1].classFile, "SHAMAN", "BNet resolves SHAMAN from gameAccountInfo.className")
+		assertHas(testNs.FormatEntry(bnEntries[1]), "[|cff0070ddZeuseidon|r]|h: yo", "BNet formats shaman-blue name")
+
+		-- 4. Guild roster cache colors messages without GUID (e.g. outgoing CHAT_MSG_WHISPER_INFORM)
+		testNs:RefreshGuildRosterCache()
+		testNs:HandleChatEvent("CHAT_MSG_WHISPER_INFORM", "omw", "RosterPal", "", "", "", "", 0, 0, "", 0, 0, nil)
+		local informEntries = testNs.history:Get("WHISPER:RosterPal")
+		assertEqual(informEntries[1].classFile, "PALADIN", "Guild roster cache colors outgoing whisper without GUID")
+		assertHas(testNs.FormatEntry(informEntries[1]), "[|cfff48cbaRosterPal|r]|h: omw", "Outgoing whisper uses paladin pink")
+
+		-- 5. Secret GUID is safely ignored without error
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "secret guid test", "UnknownGuy", "", "", "", "", 0, 0, "", 0, 0, secretGuid)
+		local lastSay = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(lastSay, "|Hplayer:UnknownGuy|h[UnknownGuy]|h: secret guid test", "Secret GUID falls back cleanly to plain name")
+
+		-- 6. Toggling SetClassColorNamesEnabled(false) and back to true re-renders history cleanly
+		testNs:SetClassColorNamesEnabled(false)
+		assertFalse(testNs:IsClassColorNamesEnabled(), "toggle disables class color names")
+		local toggledOffFirst = testNs.messagePane.scrollFrame.messages[1].msg
+		assertHas(toggledOffFirst, "|Hplayer:Jaina|h[Jaina]|h: raid at 8", "disabling removes class hex codes on re-render")
+
+		testNs:SetClassColorNamesEnabled(true)
+		assertTrue(testNs:IsClassColorNamesEnabled(), "toggle re-enables class color names")
+		local toggledOnFirst = testNs.messagePane.scrollFrame.messages[1].msg
+		assertHas(toggledOnFirst, "[|cff3fc7ebJaina|r]|h: raid at 8", "re-enabling restores class hex codes from stored classFile")
+
+		-- 7. Pre-reload history entries (classFile = nil) backfill automatically when Guild roster loads & re-renders
+		testNs.history:Add("GUILD", { ts = time() + 1, author = "GuildyTwo", text = "old pre-reload msg", event = "CHAT_MSG_GUILD" })
+		testNs:RenderActiveView()
+		local beforeRosterMsg = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(beforeRosterMsg, "|Hplayer:GuildyTwo|h[GuildyTwo]|h: old pre-reload msg", "pre-reload entry starts uncolored before roster update")
+
+		guildCount = 2
+		testNs:RefreshGuildRosterCache()
+		local afterRosterMsg = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(afterRosterMsg, "|Hplayer:GuildyTwo|h[|cff8788eeGuildyTwo|r]|h: old pre-reload msg", "RefreshGuildRosterCache backfills class color and re-renders active view")
+
+		-- 8. Group roster cache colors BG /i messages even when GUID is secret
+		inRaid = true
+		testNs:RefreshGroupRosterCache()
+		testNs:HandleChatEvent("CHAT_MSG_INSTANCE_CHAT", "inc lm", "BgHealer-SomeRealm", "", "", "", "", 0, 0, "", 0, 0, secretGuid)
+		local bgMsg = testNs.messagePane.scrollFrame.messages[#testNs.messagePane.scrollFrame.messages].msg
+		assertHas(bgMsg, "|Hplayer:BgHealer-SomeRealm|h[|cffffffffBgHealer-SomeRealm|r]|h: inc lm", "GROUP_ROSTER_UPDATE cache colors BG /i speaker when GUID is secret")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.IsInRaid = savedIsInRaid
+	_G.IsInGroup = savedIsInGroup
+	_G.GetNumGuildMembers = savedGetNumGuild
+	_G.GetGuildRosterInfo = savedGetGuildInfo
+	_G.GetNumGroupMembers = savedGetNumGroup
+	_G.GetRaidRosterInfo = savedGetRaidInfo
+	_G.UnitName = savedUnitName
+	_G.UnitClass = savedUnitClass
+	_G.GetPlayerInfoByGUID = savedGetPlayerInfoByGUID
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.C_BattleNet = savedBattleNet
+	_G.LOCALIZED_CLASS_NAMES_MALE = savedLocalizedMale
 
 	if not ok then
 		error(err, 2)

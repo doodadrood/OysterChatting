@@ -163,7 +163,39 @@ local MENTION_TOAST_CHANNELS = {
 	GUILD = "Guild",
 	PARTY = "Party",
 	RAID = "Raid",
+	SAY = "Say",
+	YELL = "Yell",
 }
+
+ns.MENTION_SOUNDS = {
+	{
+		id = "SUBTLE",
+		label = "Subtle (Soft Chime)",
+		getKit = function()
+			return (SOUNDKIT and SOUNDKIT.TELL_MESSAGE) or 3081
+		end,
+	},
+	{
+		id = "MURLOC",
+		label = "Murloc (Mrglglgl!)",
+		getKit = function()
+			return 416
+		end,
+	},
+}
+
+local function getMentionChannelLabel(event, route)
+	if event == "CHAT_MSG_OFFICER" then
+		return "Officer"
+	elseif event == "CHAT_MSG_INSTANCE_CHAT" or event == "CHAT_MSG_INSTANCE_CHAT_LEADER" then
+		return "Instance / BG"
+	elseif event == "CHAT_MSG_RAID_WARNING" then
+		return "Raid Warning"
+	elseif route and route.isCustomChannel then
+		return route.channelName or "Channel"
+	end
+	return (route and MENTION_TOAST_CHANNELS[route.channelId]) or "Chat"
+end
 
 local QUICK_STRIP_ORDER = {
 	{ key = "G", label = "Guild" },
@@ -241,8 +273,11 @@ local DEFAULT_DB = {
 		keywords = { "strat", "scholo", "enchant" },
 		mentions = {},
 		mentionsInitialized = false,
+		mentionSoundEnabled = false,
+		mentionSound = "SUBTLE",
 		toastDuration = 5,
 		suppressDefaultChat = true,
+		classColorNames = true,
 		positions = { main = {}, utility = {}, toast = {} },
 	},
 	history = {},
@@ -385,6 +420,27 @@ function ns:SetAllowCombatInteractions(enabled)
 	return flag
 end
 
+function ns:IsClassColorNamesEnabled()
+	if self.db and self.db.profile and self.db.profile.classColorNames == false then
+		return false
+	end
+	return true
+end
+
+function ns:SetClassColorNamesEnabled(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.classColorNames = flag
+	end
+	if self.RenderActiveView then
+		self:RenderActiveView()
+	end
+	if self.worldDrawerOpen and self.RenderWorldView then
+		self:RenderWorldView()
+	end
+	return flag
+end
+
 function ns:IsMinimapButtonShown()
 	if self.db and self.db.profile and type(self.db.profile.minimap) == "table" then
 		return self.db.profile.minimap.hide ~= true
@@ -481,6 +537,16 @@ function ns:IsChatMessagingLockdown()
 end
 
 function ns:RefreshChatLockdownState()
+	local nowLocked = self:IsChatMessagingLockdown()
+	if self.wasInChatLockdown == true and not nowLocked then
+		if self.SplitBGWhispersToIndividualDMs then
+			self:SplitBGWhispersToIndividualDMs()
+		end
+		if self.inputBar and self.inputBar.SanitizeNativeBoxSecrets then
+			self.inputBar:SanitizeNativeBoxSecrets()
+		end
+	end
+	self.wasInChatLockdown = nowLocked
 	if self.inputBar and self.inputBar.UpdateLockdownState then
 		self.inputBar:UpdateLockdownState()
 	end
@@ -700,6 +766,58 @@ local function formatMonsterEmoteText(text, author)
 	return text
 end
 
+local FALLBACK_CLASS_COLOR_HEX = {
+	WARRIOR = "ffc69b6d",
+	PALADIN = "fff48cba",
+	HUNTER = "ffaad372",
+	ROGUE = "fffff468",
+	PRIEST = "ffffffff",
+	DEATHKNIGHT = "ffc41e3a",
+	SHAMAN = "ff0070dd",
+	MAGE = "ff3fc7eb",
+	WARLOCK = "ff8788ee",
+	MONK = "ff00ff98",
+	DRUID = "ffff7c0a",
+	DEMONHUNTER = "ffa330c9",
+	EVOKER = "ff33937f",
+}
+
+function ns.GetClassColorHex(classFile)
+	if ns.IsSecret(classFile) or type(classFile) ~= "string" or classFile == "" then
+		return nil
+	end
+	if C_ClassColor and type(C_ClassColor.GetClassColor) == "function" then
+		local ok, colorObj = pcall(C_ClassColor.GetClassColor, classFile)
+		if ok and type(colorObj) == "table" and not ns.IsSecret(colorObj) then
+			if type(colorObj.GenerateHexColor) == "function" then
+				local okHex, hex = pcall(colorObj.GenerateHexColor, colorObj)
+				if okHex and not ns.IsSecret(hex) and type(hex) == "string" and #hex >= 6 then
+					return (#hex == 6) and ("ff" .. hex) or hex
+				end
+			end
+			if not ns.IsSecret(colorObj.r) and type(colorObj.r) == "number"
+				and not ns.IsSecret(colorObj.g) and type(colorObj.g) == "number"
+				and not ns.IsSecret(colorObj.b) and type(colorObj.b) == "number"
+			then
+				return string.format("ff%02x%02x%02x", math.floor(colorObj.r * 255 + 0.5), math.floor(colorObj.g * 255 + 0.5), math.floor(colorObj.b * 255 + 0.5))
+			end
+		end
+	end
+	local customTbl = (CUSTOM_CLASS_COLORS and CUSTOM_CLASS_COLORS[classFile]) or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile])
+	if type(customTbl) == "table" and not ns.IsSecret(customTbl) then
+		if not ns.IsSecret(customTbl.colorStr) and type(customTbl.colorStr) == "string" and #customTbl.colorStr >= 6 then
+			return (#customTbl.colorStr == 6) and ("ff" .. customTbl.colorStr) or customTbl.colorStr
+		end
+		if not ns.IsSecret(customTbl.r) and type(customTbl.r) == "number"
+			and not ns.IsSecret(customTbl.g) and type(customTbl.g) == "number"
+			and not ns.IsSecret(customTbl.b) and type(customTbl.b) == "number"
+		then
+			return string.format("ff%02x%02x%02x", math.floor(customTbl.r * 255 + 0.5), math.floor(customTbl.g * 255 + 0.5), math.floor(customTbl.b * 255 + 0.5))
+		end
+	end
+	return FALLBACK_CLASS_COLOR_HEX[string.upper(classFile)]
+end
+
 function ns.FormatEntry(entry)
 	if type(entry) ~= "table" then
 		return nil
@@ -739,6 +857,23 @@ function ns.FormatEntry(entry)
 	local tagStr = tag and (tag .. " ") or ""
 	local prefix = tsStr .. tagStr
 	local author = entry.author
+	local function colorizeAuthor(authorText)
+		if not ns:IsClassColorNamesEnabled() then
+			return authorText
+		end
+		local classFile = entry.classFile
+		if not classFile and type(ns.ResolvePlayerClass) == "function" then
+			classFile = ns:ResolvePlayerClass(nil, authorText, entry.bnetID)
+		end
+		if not classFile then
+			return authorText
+		end
+		local hex = ns.GetClassColorHex(classFile)
+		if hex then
+			return "|c" .. hex .. authorText .. "|r"
+		end
+		return authorText
+	end
 
 	if textSecret or authorSecret then
 		if entry.event == "CHAT_MSG_TEXT_EMOTE" then
@@ -754,7 +889,7 @@ function ns.FormatEntry(entry)
 			return (ok and res ~= nil) and res or entry.text
 		elseif entry.event == "CHAT_MSG_EMOTE" then
 			if not authorSecret and type(author) == "string" and author ~= "" then
-				local authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+				local authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 				local ok, res = pcall(function()
 					return prefix .. authorDisplay .. " " .. entry.text
 				end)
@@ -779,12 +914,12 @@ function ns.FormatEntry(entry)
 			local authorDisplay
 			if entry.event == "CHAT_MSG_BN_WHISPER" or entry.event == "CHAT_MSG_BN_WHISPER_INFORM" then
 				if not ns.IsSecret(entry.bnetID) and entry.bnetID ~= nil then
-					authorDisplay = "|Hoysterbn:" .. tostring(entry.bnetID) .. ":" .. author .. "|h[" .. author .. "]|h"
+					authorDisplay = "|Hoysterbn:" .. tostring(entry.bnetID) .. ":" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 				else
-					authorDisplay = "[" .. author .. "]"
+					authorDisplay = "[" .. colorizeAuthor(author) .. "]"
 				end
 			else
-				authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+				authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 			end
 			local ok, res = pcall(function()
 				return prefix .. authorDisplay .. ": " .. entry.text
@@ -814,7 +949,7 @@ function ns.FormatEntry(entry)
 		return prefix .. body
 	elseif entry.event == "CHAT_MSG_EMOTE" then
 		if type(author) == "string" and author ~= "" then
-			local authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+			local authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 			return prefix .. authorDisplay .. " " .. entry.text
 		end
 		return prefix .. entry.text
@@ -823,12 +958,12 @@ function ns.FormatEntry(entry)
 		local authorDisplay
 		if entry.event == "CHAT_MSG_BN_WHISPER" or entry.event == "CHAT_MSG_BN_WHISPER_INFORM" then
 			if not ns.IsSecret(entry.bnetID) and entry.bnetID ~= nil then
-				authorDisplay = "|Hoysterbn:" .. tostring(entry.bnetID) .. ":" .. author .. "|h[" .. author .. "]|h"
+				authorDisplay = "|Hoysterbn:" .. tostring(entry.bnetID) .. ":" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 			else
-				authorDisplay = "[" .. author .. "]"
+				authorDisplay = "[" .. colorizeAuthor(author) .. "]"
 			end
 		else
-			authorDisplay = "|Hplayer:" .. author .. "|h[" .. author .. "]|h"
+			authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 		end
 		return prefix .. authorDisplay .. ": " .. entry.text
 	end
@@ -1000,7 +1135,7 @@ function ns:GetPaneTitle(channelId)
 	return tostring(channelId or "# Home")
 end
 
-function ns:AddVolatileSecretMessage(channelId, ts, formattedText, color)
+function ns:AddVolatileSecretMessage(channelId, ts, formattedText, color, safeAuthor)
 	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" or formattedText == nil then
 		return
 	end
@@ -1019,11 +1154,13 @@ function ns:AddVolatileSecretMessage(channelId, ts, formattedText, color)
 			b = (not ns.IsSecret(color.b) and type(color.b) == "number") and color.b or 1,
 		}
 	end
+	local storedAuthor = (not ns.IsSecret(safeAuthor) and type(safeAuthor) == "string" and safeAuthor ~= "") and safeAuthor or nil
 	table.insert(list, {
 		ts = (not ns.IsSecret(ts) and type(ts) == "number") and ts or 0,
 		seq = self.volatileSecretSeq,
 		text = formattedText,
 		color = safeColor,
+		author = storedAuthor,
 		isSecretLine = true,
 	})
 	local maxItems = (self.history and self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50
@@ -1266,6 +1403,80 @@ function ns:SetMentions(list)
 	if self.keywordMatcher then
 		self.keywordMatcher:SetMentions(clean)
 	end
+end
+
+function ns:GetCurrentPlayerMentionNames()
+	if type(UnitName) ~= "function" then
+		return nil
+	end
+	local ok, raw = pcall(UnitName, "player")
+	if not ok or ns.IsSecret(raw) or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local short = string.match(raw, "^([^%-]+)") or raw
+	short = string.gsub(short, "^%s*(.-)%s*$", "%1")
+	if short == "" then
+		return nil
+	end
+	return { short }
+end
+
+function ns:IsMentionSoundEnabled()
+	if self.db and self.db.profile and self.db.profile.mentionSoundEnabled ~= nil then
+		return self.db.profile.mentionSoundEnabled == true
+	end
+	return false
+end
+
+function ns:SetMentionSoundEnabled(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.mentionSoundEnabled = flag
+	end
+	return flag
+end
+
+function ns:GetMentionSound()
+	local saved = self.db and self.db.profile and self.db.profile.mentionSound
+	for _, opt in ipairs(ns.MENTION_SOUNDS) do
+		if opt.id == saved then
+			return saved
+		end
+	end
+	return "SUBTLE"
+end
+
+function ns:SetMentionSound(soundId)
+	local chosen = "SUBTLE"
+	for _, opt in ipairs(ns.MENTION_SOUNDS) do
+		if opt.id == soundId then
+			chosen = opt.id
+			break
+		end
+	end
+	if self.db and self.db.profile then
+		self.db.profile.mentionSound = chosen
+	end
+	return chosen
+end
+
+function ns:PlayMentionSound(overrideId)
+	if overrideId == nil and not self:IsMentionSoundEnabled() then
+		return false
+	end
+	local soundId = overrideId or self:GetMentionSound()
+	local kitId = nil
+	for _, opt in ipairs(ns.MENTION_SOUNDS) do
+		if opt.id == soundId then
+			kitId = opt.getKit and opt.getKit() or nil
+			break
+		end
+	end
+	if kitId and type(PlaySound) == "function" then
+		pcall(PlaySound, kitId, "Master")
+		return true
+	end
+	return false
 end
 
 function ns:GetToastDuration()
@@ -2236,6 +2447,119 @@ function ns:OnWorldToggleClicked()
 	self:SetWorldDrawerOpen(not self.worldDrawerOpen)
 end
 
+function ns:RecordPlayerClass(name, classFile)
+	if ns.IsSecret(name) or type(name) ~= "string" or name == "" then
+		return false
+	end
+	if ns.IsSecret(classFile) or type(classFile) ~= "string" or classFile == "" then
+		return false
+	end
+	self.playerClassCache = self.playerClassCache or {}
+	local cache = self.playerClassCache
+	local changed = false
+	local function setKey(k)
+		if k and k ~= "" and cache[k] ~= classFile then
+			cache[k] = classFile
+			changed = true
+		end
+	end
+	local realm = self.router and self.router.playerRealm or ""
+	local clean = stripPlayerRealm(name, realm)
+	setKey(string.lower(name))
+	if clean and clean ~= "" then
+		setKey(string.lower(clean))
+	end
+	local short = string.match(name, "^([^%-]+)")
+	if short and short ~= "" then
+		setKey(string.lower(short))
+	end
+	return changed
+end
+
+local function mapLocalizedClassToFile(className)
+	if ns.IsSecret(className) or type(className) ~= "string" or className == "" then
+		return nil
+	end
+	local upper = string.upper(className)
+	if FALLBACK_CLASS_COLOR_HEX[upper] then
+		return upper
+	end
+	if LOCALIZED_CLASS_NAMES_MALE then
+		for k, v in pairs(LOCALIZED_CLASS_NAMES_MALE) do
+			if v == className then
+				return k
+			end
+		end
+	end
+	if LOCALIZED_CLASS_NAMES_FEMALE then
+		for k, v in pairs(LOCALIZED_CLASS_NAMES_FEMALE) do
+			if v == className then
+				return k
+			end
+		end
+	end
+	return nil
+end
+
+function ns:ResolvePlayerClass(guid, authorName, bnetID)
+	if not ns.IsSecret(guid) and type(guid) == "string" and guid ~= "" and type(GetPlayerInfoByGUID) == "function" then
+		local ok, _, englishClass = pcall(GetPlayerInfoByGUID, guid)
+		if ok and not ns.IsSecret(englishClass) and type(englishClass) == "string" and englishClass ~= "" then
+			if not ns.IsSecret(authorName) and type(authorName) == "string" and authorName ~= "" then
+				self:RecordPlayerClass(authorName, englishClass)
+			end
+			return englishClass
+		end
+	end
+	if not ns.IsSecret(bnetID) and bnetID ~= nil and C_BattleNet and C_BattleNet.GetAccountInfoByID then
+		local ok, info = pcall(C_BattleNet.GetAccountInfoByID, bnetID)
+		if ok and type(info) == "table" and not ns.IsSecret(info)
+			and type(info.gameAccountInfo) == "table" and not ns.IsSecret(info.gameAccountInfo)
+		then
+			local resolvedClass = mapLocalizedClassToFile(info.gameAccountInfo.className)
+			if resolvedClass then
+				local charName = info.gameAccountInfo.characterName
+				if not ns.IsSecret(charName) and type(charName) == "string" and charName ~= "" then
+					self:RecordPlayerClass(charName, resolvedClass)
+				end
+				return resolvedClass
+			end
+		end
+	end
+	if not ns.IsSecret(authorName) and type(authorName) == "string" and authorName ~= "" then
+		local cache = self.playerClassCache
+		if cache then
+			local hit = cache[string.lower(authorName)]
+			if hit then
+				return hit
+			end
+			local realm = self.router and self.router.playerRealm or ""
+			local clean = stripPlayerRealm(authorName, realm)
+			if clean and cache[string.lower(clean)] then
+				return cache[string.lower(clean)]
+			end
+			local short = string.match(authorName, "^([^%-]+)")
+			if short and cache[string.lower(short)] then
+				return cache[string.lower(short)]
+			end
+		end
+		if UnitName and UnitClass then
+			local okSelf, selfName = pcall(UnitName, "player")
+			if okSelf and not ns.IsSecret(selfName) and type(selfName) == "string" and selfName ~= "" then
+				local short = string.match(authorName, "^([^%-]+)") or authorName
+				if string.lower(short) == string.lower(selfName) then
+					local okCls, _, englishClass = pcall(UnitClass, "player")
+					if okCls and not ns.IsSecret(englishClass) and type(englishClass) == "string" and englishClass ~= "" then
+						self:RecordPlayerClass(authorName, englishClass)
+						return englishClass
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
 function ns:RefreshGuildRosterCache()
 	local set = {}
 	local onlineMap = {}
@@ -2253,21 +2577,113 @@ function ns:RefreshGuildRosterCache()
 		return set
 	end
 	local cap = math.min(totalMembers, 1000)
+	local classChanged = false
 	for i = 1, cap do
-		local okRow, fullName, _, _, _, _, _, _, _, isOnline = pcall(GetGuildRosterInfo, i)
+		local okRow, fullName, _, _, _, _, _, _, _, isOnline, _, classFile = pcall(GetGuildRosterInfo, i)
 		if okRow and not ns.IsSecret(fullName) then
 			local clean = stripPlayerRealm(fullName, realm)
 			if clean and clean ~= "" then
 				local lower = string.lower(clean)
 				set[lower] = true
 				onlineMap[lower] = (not ns.IsSecret(isOnline) and isOnline == true)
+				if not ns.IsSecret(classFile) and type(classFile) == "string" and classFile ~= "" then
+					if self:RecordPlayerClass(clean, classFile) then
+						classChanged = true
+					end
+				end
 			end
 		end
 	end
 	if self.sidebar then
 		self:RefreshDMOnlineStatuses()
 	end
+	if classChanged and self.uiInitialized and self:IsClassColorNamesEnabled() then
+		if self.RenderActiveView then
+			self:RenderActiveView()
+		end
+		if self.worldDrawerOpen and self.RenderWorldView then
+			self:RenderWorldView()
+		end
+	end
 	return set
+end
+
+function ns:RefreshGroupRosterCache()
+	local changed = false
+	if IsInRaid and IsInRaid() and GetNumGroupMembers then
+		local okNum, count = pcall(GetNumGroupMembers)
+		if okNum and not ns.IsSecret(count) and type(count) == "number" and count > 0 then
+			local cap = math.min(count, 40)
+			for i = 1, cap do
+				local memberName, classFile = nil, nil
+				if GetRaidRosterInfo then
+					local okRow, rName, _, _, _, _, rFile = pcall(GetRaidRosterInfo, i)
+					if okRow then
+						if not ns.IsSecret(rName) and type(rName) == "string" and rName ~= "" then
+							memberName = rName
+						end
+						if not ns.IsSecret(rFile) and type(rFile) == "string" and rFile ~= "" then
+							classFile = rFile
+						end
+					end
+				end
+				if (not memberName) and UnitName then
+					local okU, uName = pcall(UnitName, "raid" .. i)
+					if okU and not ns.IsSecret(uName) and type(uName) == "string" and uName ~= "" then
+						memberName = uName
+					end
+				end
+				if (not classFile) and UnitClass then
+					local okC, _, uClass = pcall(UnitClass, "raid" .. i)
+					if okC and not ns.IsSecret(uClass) and type(uClass) == "string" and uClass ~= "" then
+						classFile = uClass
+					end
+				end
+				if memberName and classFile and self:RecordPlayerClass(memberName, classFile) then
+					changed = true
+				end
+			end
+		end
+	elseif IsInGroup and IsInGroup() then
+		for i = 1, 4 do
+			local memberName, classFile = nil, nil
+			if UnitName then
+				local okU, uName = pcall(UnitName, "party" .. i)
+				if okU and not ns.IsSecret(uName) and type(uName) == "string" and uName ~= "" then
+					memberName = uName
+				end
+			end
+			if UnitClass then
+				local okC, _, uClass = pcall(UnitClass, "party" .. i)
+				if okC and not ns.IsSecret(uClass) and type(uClass) == "string" and uClass ~= "" then
+					classFile = uClass
+				end
+			end
+			if memberName and classFile and self:RecordPlayerClass(memberName, classFile) then
+				changed = true
+			end
+		end
+	end
+	if UnitName and UnitClass then
+		local okSelf, selfName = pcall(UnitName, "player")
+		local okCls, _, selfClass = pcall(UnitClass, "player")
+		if okSelf and not ns.IsSecret(selfName) and type(selfName) == "string" and selfName ~= ""
+			and okCls and not ns.IsSecret(selfClass) and type(selfClass) == "string" and selfClass ~= ""
+		then
+			if self:RecordPlayerClass(selfName, selfClass) then
+				changed = true
+			end
+		end
+	end
+	if changed and self.uiInitialized and self:IsClassColorNamesEnabled() then
+		if self.RenderActiveView then
+			self:RenderActiveView()
+		end
+		if self.worldDrawerOpen and self.RenderWorldView then
+			self:RenderWorldView()
+		end
+	end
+	return changed
 end
 
 function ns:SetDMOfflineOverride(channelId, isOfflineOrNil)
@@ -3113,8 +3529,11 @@ function ns:SyncCollapsedGroupUnread(groupId)
 	end
 
 	self.unreadByChannel = self.unreadByChannel or {}
+	self.mentionUnreadByChannel = self.mentionUnreadByChannel or {}
 	local groupMap = self.unreadByChannel[groupId] or {}
+	local mentionGroupMap = self.mentionUnreadByChannel[groupId] or {}
 	local seenFallbackSidebar = {}
+	local hasMention = false
 	for _, ch in ipairs(memberList) do
 		local sid = channelIdToSidebarId(ch)
 		local byChan = sid and self.unreadByChannel[sid] or nil
@@ -3130,6 +3549,13 @@ function ns:SyncCollapsedGroupUnread(groupId)
 		if type(childCount) == "number" and childCount > 0 then
 			groupMap[ch] = math.max(groupMap[ch] or 0, childCount)
 		end
+		local mentionByChan = sid and self.mentionUnreadByChannel[sid] or nil
+		if (type(mentionByChan) == "table" and mentionByChan[ch] == true)
+			or (sid and self.sidebar.HasMentionUnread and self.sidebar:HasMentionUnread(sid) and (type(mentionByChan) ~= "table" or next(mentionByChan) == nil))
+		then
+			mentionGroupMap[ch] = true
+			hasMention = true
+		end
 	end
 
 	local total = 0
@@ -3140,6 +3566,12 @@ function ns:SyncCollapsedGroupUnread(groupId)
 	end
 	if total > 0 then
 		self.unreadByChannel[groupId] = groupMap
+		if hasMention then
+			self.mentionUnreadByChannel[groupId] = mentionGroupMap
+			if self.sidebar.SetMentionUnread then
+				self.sidebar:SetMentionUnread(groupId, true)
+			end
+		end
 		self.sidebar:SetUnreadCount(groupId, total)
 	end
 end
@@ -3603,7 +4035,7 @@ function ns:IsViewShowingRoute(selectedView, route)
 	return selectedView == route.channelId
 end
 
-function ns:RecordSidebarUnread(sidebarId, channelId, allowSelected)
+function ns:RecordSidebarUnread(sidebarId, channelId, allowSelected, isMention)
 	if not self.sidebar or not sidebarId then
 		return
 	end
@@ -3615,6 +4047,14 @@ function ns:RecordSidebarUnread(sidebarId, channelId, allowSelected)
 		self.unreadByChannel = self.unreadByChannel or {}
 		self.unreadByChannel[sidebarId] = self.unreadByChannel[sidebarId] or {}
 		self.unreadByChannel[sidebarId][channelId] = (self.unreadByChannel[sidebarId][channelId] or 0) + 1
+		if isMention then
+			self.mentionUnreadByChannel = self.mentionUnreadByChannel or {}
+			self.mentionUnreadByChannel[sidebarId] = self.mentionUnreadByChannel[sidebarId] or {}
+			self.mentionUnreadByChannel[sidebarId][channelId] = true
+		end
+	end
+	if isMention and self.sidebar.SetMentionUnread then
+		self.sidebar:SetMentionUnread(sidebarId, true)
 	end
 end
 
@@ -3654,8 +4094,13 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 		return
 	end
 	self.unreadByChannel = self.unreadByChannel or {}
+	self.mentionUnreadByChannel = self.mentionUnreadByChannel or {}
 	if activeViewId then
 		self.unreadByChannel[activeViewId] = nil
+		self.mentionUnreadByChannel[activeViewId] = nil
+		if self.sidebar.SetMentionUnread then
+			self.sidebar:SetMentionUnread(activeViewId, false)
+		end
 	end
 	local unreadCounts = self.sidebar.unreadCounts
 	if type(unreadCounts) ~= "table" then
@@ -3669,12 +4114,16 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 	for sidebarId, count in pairs(unreadCounts) do
 		if type(count) == "number" and count > 0 and sidebarId ~= activeViewId then
 			local byChan = self.unreadByChannel[sidebarId]
+			local mentionByChan = self.mentionUnreadByChannel[sidebarId]
 			if type(byChan) == "table" and next(byChan) ~= nil then
 				local removedAny = false
 				local remaining = 0
 				for ch, chCount in pairs(byChan) do
 					if visibleChannels[ch] then
 						byChan[ch] = nil
+						if type(mentionByChan) == "table" then
+							mentionByChan[ch] = nil
+						end
 						removedAny = true
 					elseif type(chCount) == "number" and chCount > 0 then
 						remaining = remaining + chCount
@@ -3683,8 +4132,18 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 				if removedAny then
 					if remaining <= 0 then
 						self.unreadByChannel[sidebarId] = nil
+						self.mentionUnreadByChannel[sidebarId] = nil
+						if self.sidebar.SetMentionUnread then
+							self.sidebar:SetMentionUnread(sidebarId, false)
+						end
 						toUpdate[sidebarId] = 0
 					else
+						if type(mentionByChan) ~= "table" or next(mentionByChan) == nil then
+							self.mentionUnreadByChannel[sidebarId] = nil
+							if self.sidebar.SetMentionUnread then
+								self.sidebar:SetMentionUnread(sidebarId, false)
+							end
+						end
 						toUpdate[sidebarId] = remaining
 					end
 				end
@@ -3719,6 +4178,10 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 				end
 				if covered then
 					self.unreadByChannel[sidebarId] = nil
+					self.mentionUnreadByChannel[sidebarId] = nil
+					if self.sidebar.SetMentionUnread then
+						self.sidebar:SetMentionUnread(sidebarId, false)
+					end
 					toUpdate[sidebarId] = 0
 				end
 			end
@@ -3739,7 +4202,7 @@ function ns:ClearUnreadsForView(viewId)
 	self:ClearUnreadsForChannels(self:GetVisibleChannelsForView(targetView), targetView)
 end
 
-function ns:IncrementGroupUnreads(route, isAlreadyVisible)
+function ns:IncrementGroupUnreads(route, isAlreadyVisible, isMention)
 	if isAlreadyVisible or not self.sidebar or not route or route.direction == "OUT" or route.isGuildSystemNotice then
 		return
 	end
@@ -3747,10 +4210,117 @@ function ns:IncrementGroupUnreads(route, isAlreadyVisible)
 	for _, grp in ipairs(self:GetCustomGroups()) do
 		if grp and grp.id and type(grp.channels) == "table" and grp.channels[route.channelId] == true then
 			if (self.selectedView ~= grp.id) or self.worldDrawerOpen then
-				self:RecordSidebarUnread(grp.id, route.channelId, allowSelected)
+				self:RecordSidebarUnread(grp.id, route.channelId, allowSelected, isMention)
 			end
 		end
 	end
+end
+
+function ns:SplitBGWhispersToIndividualDMs()
+	local bgEntries = self.history and self.history:Get("WHISPER:SECRET") or {}
+	local bgVolatile = self.volatileSecretHistory and self.volatileSecretHistory["WHISPER:SECRET"] or nil
+	local hasHistory = (#bgEntries > 0)
+	local hasVolatile = (type(bgVolatile) == "table" and #bgVolatile > 0)
+	if not hasHistory and not hasVolatile then
+		return false
+	end
+
+	local splitDMs = {}
+	local remainingEntries = {}
+	local movedAny = false
+
+	local function ensureSplitInfo(targetId, authorName, ts, isIncoming)
+		local info = splitDMs[targetId]
+		if not info then
+			info = {
+				displayName = authorName,
+				lastTs = (type(ts) == "number") and ts or 0,
+				inCount = 0,
+			}
+			splitDMs[targetId] = info
+		elseif type(ts) == "number" and ts > info.lastTs then
+			info.lastTs = ts
+		end
+		if isIncoming then
+			info.inCount = info.inCount + 1
+		end
+	end
+
+	if hasHistory then
+		for _, e in ipairs(bgEntries) do
+			if type(e) == "table" and not ns.IsSecret(e.author) and type(e.author) == "string" and e.author ~= "" then
+				local targetId = "WHISPER:" .. e.author
+				self.history:Add(targetId, e)
+				local isIncoming = (e.event ~= "CHAT_MSG_WHISPER_INFORM")
+				ensureSplitInfo(targetId, e.author, e.ts, isIncoming)
+				movedAny = true
+			else
+				table.insert(remainingEntries, e)
+			end
+		end
+		if movedAny then
+			self.history:Clear("WHISPER:SECRET")
+			for _, rem in ipairs(remainingEntries) do
+				self.history:Add("WHISPER:SECRET", rem)
+			end
+		end
+	end
+
+	local remainingVolatile = {}
+	if hasVolatile then
+		local maxItems = (self.history and self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50
+		for _, v in ipairs(bgVolatile) do
+			if type(v) == "table" and not ns.IsSecret(v.author) and type(v.author) == "string" and v.author ~= "" then
+				local targetId = "WHISPER:" .. v.author
+				self.volatileSecretHistory[targetId] = self.volatileSecretHistory[targetId] or {}
+				table.insert(self.volatileSecretHistory[targetId], v)
+				while #self.volatileSecretHistory[targetId] > maxItems do
+					table.remove(self.volatileSecretHistory[targetId], 1)
+				end
+				ensureSplitInfo(targetId, v.author, v.ts, true)
+				movedAny = true
+			else
+				table.insert(remainingVolatile, v)
+			end
+		end
+		self.volatileSecretHistory["WHISPER:SECRET"] = (#remainingVolatile > 0) and remainingVolatile or nil
+	end
+
+	if not movedAny then
+		return false
+	end
+
+	local bgUnread = (self.sidebar and self.sidebar.unreadCounts and self.sidebar.unreadCounts["WHISPER:SECRET"]) or 0
+	local latestTargetId = nil
+	local latestTs = -1
+	for targetId, info in pairs(splitDMs) do
+		if info.lastTs >= latestTs then
+			latestTs = info.lastTs
+			latestTargetId = targetId
+		end
+		if self.sidebar and self.sidebar.EnsureDM then
+			self.sidebar:EnsureDM(targetId, info.displayName, false, nil, info.lastTs)
+		end
+		if bgUnread > 0 and self.selectedView ~= "WHISPER:SECRET" and self.selectedView ~= targetId and self.sidebar then
+			local addCount = (info.inCount > 0) and info.inCount or 1
+			self.sidebar:SetUnreadCount(targetId, (self.sidebar.unreadCounts[targetId] or 0) + addCount)
+		end
+	end
+
+	local hasLeftover = (#remainingEntries > 0) or (#remainingVolatile > 0)
+	if not hasLeftover and self.sidebar then
+		self.sidebar:RemoveDM("WHISPER:SECRET")
+		if self.selectedView == "WHISPER:SECRET" then
+			self:SelectChannel(latestTargetId or "HOME")
+			return true
+		end
+	elseif self.selectedView == "WHISPER:SECRET" then
+		self:RenderActiveView()
+	end
+	if self.selectedView and splitDMs[self.selectedView] then
+		self:RenderActiveView()
+	end
+	return true
 end
 
 function ns:GetDMUnreadCount(channelId)
@@ -4620,7 +5190,7 @@ function ns:HandleChatEvent(event, ...)
 	if not self.router then
 		return
 	end
-	local text, playerName, _, channelName, _, _, _, channelIndex, channelBaseName, _, lineID, _, bnSenderID = ...
+	local text, playerName, _, channelName, _, _, _, channelIndex, channelBaseName, _, lineID, guid, bnSenderID = ...
 	local safeLineID = (not ns.IsSecret(lineID) and type(lineID) == "number") and lineID or nil
 	local isCensored = false
 	if safeLineID and C_ChatInfo and C_ChatInfo.IsChatLineCensored then
@@ -4635,12 +5205,28 @@ function ns:HandleChatEvent(event, ...)
 		end
 	end
 	local safeBaseName = (not ns.IsSecret(channelBaseName) and type(channelBaseName) == "string" and channelBaseName ~= "") and channelBaseName or nil
+	if (event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM")
+		and ns.IsSecret(bnSenderID)
+		and not ns.IsSecret(playerName)
+		and type(playerName) == "string"
+		and playerName ~= ""
+		and self.ResolveBNetTarget
+	then
+		local resolved = self:ResolveBNetTarget(playerName)
+		if resolved and resolved.bnetID ~= nil then
+			bnSenderID = resolved.bnetID
+		end
+	end
+	local inLockdown = self:IsChatMessagingLockdown()
+	if inLockdown == true then
+		self.wasInChatLockdown = true
+	end
 	local route = self.router:Route(event, {
 		text = text,
 		author = playerName,
 		bnetID = bnSenderID,
 		channelName = safeBaseName or channelName,
-		inChatLockdown = self:IsChatMessagingLockdown(),
+		inChatLockdown = inLockdown,
 		isGuildMemberFn = function(memberName)
 			return self:IsGuildMemberName(memberName)
 		end,
@@ -4734,6 +5320,13 @@ function ns:HandleChatEvent(event, ...)
 		displayAuthor = nil
 	elseif not ns.IsSecret(playerName) and type(playerName) == "string" and playerName ~= "" then
 		displayAuthor = playerName
+	end
+
+	local authorClassFile = nil
+	if not route.isGuildSystemNotice and not route.isNpcEmote and event ~= "CHAT_MSG_TEXT_EMOTE" then
+		local lookupAuthor = (not ns.IsSecret(displayAuthor) and type(displayAuthor) == "string" and displayAuthor ~= "") and displayAuthor
+			or ((not ns.IsSecret(playerName) and type(playerName) == "string" and playerName ~= "") and playerName or nil)
+		authorClassFile = self:ResolvePlayerClass(guid, lookupAuthor, bnSenderID)
 	end
 
 	if not hasSecret and route.kind ~= "UTILITY" and not route.isBNet and not route.isGuildSystemNotice and not route.isNpcEmote then
@@ -4857,6 +5450,7 @@ function ns:HandleChatEvent(event, ...)
 				channelName = route.channelName,
 				channelIndex = safeIndex,
 				sourceChannel = route.worldCategory,
+				classFile = authorClassFile,
 			}) or text
 			self:AddVolatileSecretMessage("WORLD", now, formatted, color)
 			if self.worldDrawerOpen and self.messagePane and (self.messagePane:GetWorldSearchQuery() == "") then
@@ -4877,6 +5471,7 @@ function ns:HandleChatEvent(event, ...)
 			channelName = route.channelName,
 			channelIndex = (not ns.IsSecret(channelIndex) and type(channelIndex) == "number") and channelIndex or nil,
 			sourceChannel = route.worldCategory,
+			classFile = authorClassFile,
 			lineID = isCensored and safeLineID or nil,
 			isCensored = isCensored or nil,
 		}
@@ -4946,8 +5541,9 @@ function ns:HandleChatEvent(event, ...)
 			channelName = route.channelName,
 			channelIndex = safeIndex,
 			sourceChannel = route.sourceChannel or route.worldCategory,
+			classFile = authorClassFile,
 		}) or text
-		self:AddVolatileSecretMessage(route.channelId, now, formatted, color)
+		self:AddVolatileSecretMessage(route.channelId, now, formatted, color, (not ns.IsSecret(displayAuthor) and type(displayAuthor) == "string") and displayAuthor or nil)
 		if self.messagePane and matchesView then
 			self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 		end
@@ -4983,6 +5579,33 @@ function ns:HandleChatEvent(event, ...)
 		entryAuthor = nil
 	end
 
+	local isMentionMatch = false
+	if route.kind == "SOCIAL"
+		and not route.isGuildSystemNotice
+		and not route.isNpcEmote
+		and event ~= "CHAT_MSG_TEXT_EMOTE"
+		and (MENTION_TOAST_CHANNELS[route.channelId] ~= nil or route.isCustomChannel == true)
+		and self.keywordMatcher
+	then
+		local isSelf = false
+		if UnitName and type(displayAuthor) == "string" then
+			local playerName = UnitName("player")
+			if not ns.IsSecret(playerName) and type(playerName) == "string" and playerName ~= "" then
+				local shortAuthor = string.match(displayAuthor, "^([^%-]+)") or displayAuthor
+				if string.lower(shortAuthor) == string.lower(playerName) then
+					isSelf = true
+				end
+			end
+		end
+		if not isSelf then
+			local highlighted, matched = self.keywordMatcher:HighlightMentions(entryText, self:GetCurrentPlayerMentionNames())
+			if matched then
+				entryText = highlighted
+				isMentionMatch = true
+			end
+		end
+	end
+
 	local entry = {
 		ts = now,
 		author = entryAuthor,
@@ -4993,8 +5616,10 @@ function ns:HandleChatEvent(event, ...)
 		channelName = route.channelName,
 		channelIndex = (not ns.IsSecret(channelIndex) and type(channelIndex) == "number") and channelIndex or nil,
 		sourceChannel = route.sourceChannel or route.worldCategory,
+		classFile = authorClassFile,
 		lineID = isCensored and safeLineID or nil,
 		isCensored = isCensored or nil,
+		isMention = isMentionMatch or nil,
 	}
 	if self.history then
 		self.history:Add(route.channelId, entry)
@@ -5006,12 +5631,12 @@ function ns:HandleChatEvent(event, ...)
 	end
 	if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and not route.isStatusReply and self.sidebar then
 		local allowSelected = (self.worldDrawerOpen == true)
-		self:RecordSidebarUnread(route.sidebarId, route.channelId, allowSelected)
+		self:RecordSidebarUnread(route.sidebarId, route.channelId, allowSelected, isMentionMatch)
 		if route.includeInHome and self:IsGroupCollapsed("HOME") and ((self.selectedView ~= "HOME") or self.worldDrawerOpen) then
-			self:RecordSidebarUnread("HOME", route.channelId, allowSelected)
+			self:RecordSidebarUnread("HOME", route.channelId, allowSelected, isMentionMatch)
 		end
 	end
-	self:IncrementGroupUnreads(route, isVisibleInMain)
+	self:IncrementGroupUnreads(route, isVisibleInMain, isMentionMatch)
 
 	if route.isGuildSystemNotice and route.guildNoticePlayer and route.guildNoticeStatus then
 		local existingDmId = self:FindExistingDMChannelId(route.guildNoticePlayer, true)
@@ -5028,7 +5653,7 @@ function ns:HandleChatEvent(event, ...)
 		end
 	end
 
-	-- Floating Toasts for incoming DMs and Guild/Party/Raid mentions
+	-- Floating Toasts for incoming DMs and off-channel nickname mentions
 	if route.kind == "DM" and route.direction == "IN" and not route.isStatusReply and self.toast then
 		local toastTitle = route.isBNet
 			and ("Battle.net - " .. (displayAuthor or "Friend"))
@@ -5039,26 +5664,18 @@ function ns:HandleChatEvent(event, ...)
 			body = text,
 			color = color,
 		})
-	elseif route.kind == "SOCIAL" and not route.isGuildSystemNotice and MENTION_TOAST_CHANNELS[route.channelId] and self.toast and self.keywordMatcher then
-		local isSelf = false
-		if UnitName and type(displayAuthor) == "string" then
-			local playerName = UnitName("player")
-			if not ns.IsSecret(playerName) and type(playerName) == "string" and playerName ~= "" then
-				local shortAuthor = string.match(displayAuthor, "^([^%-]+)") or displayAuthor
-				if string.lower(shortAuthor) == string.lower(playerName) then
-					isSelf = true
-				end
-			end
-		end
-		if not isSelf and self.keywordMatcher:MatchMention(text) then
-			local chanLabel = MENTION_TOAST_CHANNELS[route.channelId]
+	elseif isMentionMatch and not isVisibleInMain then
+		local chanLabel = getMentionChannelLabel(event, route)
+		local toastTarget = self:ResolveCollapsedGroupForSidebarId(route.sidebarId) or route.sidebarId
+		if self.toast then
 			self.toast:ShowToast({
-				channelId = route.sidebarId,
+				channelId = toastTarget,
 				title = "Mention in " .. chanLabel .. " - " .. (displayAuthor or "Player"),
 				body = text,
-				color = color,
+				color = { r = 1.0, g = 0.35, b = 0.25 },
 			})
 		end
+		self:PlayMentionSound()
 	end
 end
 
@@ -5069,6 +5686,7 @@ eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("UPDATE_CHAT_WINDOWS")
 eventFrame:RegisterEvent("UPDATE_FLOATING_CHAT_WINDOWS")
 eventFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
+eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 eventFrame:RegisterEvent("FRIENDLIST_UPDATE")
 eventFrame:RegisterEvent("BN_FRIEND_INFO_CHANGED")
 eventFrame:RegisterEvent("BN_FRIEND_ACCOUNT_ONLINE")
@@ -5114,6 +5732,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			end
 			ns:RefreshGuildRosterCache()
 		end
+		ns:RefreshGroupRosterCache()
 		ns:RefreshJoinedChannels()
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0, function()
@@ -5146,6 +5765,8 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:ArmSystemMirrorWindow(4)
 	elseif event == "GUILD_ROSTER_UPDATE" then
 		ns:RefreshGuildRosterCache()
+	elseif event == "GROUP_ROSTER_UPDATE" then
+		ns:RefreshGroupRosterCache()
 	elseif event == "FRIENDLIST_UPDATE" or event == "BN_FRIEND_INFO_CHANGED" or event == "BN_FRIEND_ACCOUNT_ONLINE" or event == "BN_FRIEND_ACCOUNT_OFFLINE" then
 		ns:RefreshDMOnlineStatuses()
 	elseif event == "CHANNEL_UI_UPDATE" or event == "CHAT_MSG_CHANNEL_NOTICE" then

@@ -729,6 +729,94 @@ function InputBar:Create(parent, addon)
 		end
 	end
 
+local function sanitizeNativeBoxSecrets(nativeBox, isSecretFn)
+	if not nativeBox then
+		return
+	end
+	local function isSecret(val)
+		if type(isSecretFn) == "function" then
+			local ok, res = pcall(isSecretFn, val)
+			if ok and res then
+				return true
+			end
+		end
+		if _G and type(_G.issecretvalue) == "function" then
+			local ok, res = pcall(_G.issecretvalue, val)
+			if ok and res then
+				return true
+			end
+		end
+		return false
+	end
+	local hadSecretTarget = false
+	if nativeBox.GetAttribute and nativeBox.SetAttribute then
+		local okTell, tellTarget = pcall(nativeBox.GetAttribute, nativeBox, "tellTarget")
+		if okTell and isSecret(tellTarget) then
+			hadSecretTarget = true
+			pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", nil)
+		end
+		local okChan, chanTarget = pcall(nativeBox.GetAttribute, nativeBox, "channelTarget")
+		if okChan and isSecret(chanTarget) then
+			pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", nil)
+		end
+		local okType, chatType = pcall(nativeBox.GetAttribute, nativeBox, "chatType")
+		if okType and (isSecret(chatType) or (hadSecretTarget and (chatType == "WHISPER" or chatType == "BN_WHISPER"))) then
+			pcall(nativeBox.SetAttribute, nativeBox, "chatType", "SAY")
+		end
+		local okSticky, stickyType = pcall(nativeBox.GetAttribute, nativeBox, "stickyType")
+		if okSticky and (isSecret(stickyType) or (hadSecretTarget and (stickyType == "WHISPER" or stickyType == "BN_WHISPER"))) then
+			pcall(nativeBox.SetAttribute, nativeBox, "stickyType", "SAY")
+		end
+	end
+	if nativeBox.GetText and nativeBox.SetText then
+		local okText, text = pcall(nativeBox.GetText, nativeBox)
+		if okText and isSecret(text) then
+			pcall(nativeBox.SetText, nativeBox, "")
+		end
+	end
+	local checkedHeaders = {}
+	local candidates = {
+		nativeBox.header,
+		nativeBox.headerSuffix,
+		_G and _G.ChatFrame1EditBoxHeader or nil,
+		_G and _G.ChatFrame1EditBoxHeaderSuffix or nil,
+	}
+	for i = 1, 4 do
+		local hdr = candidates[i]
+		if hdr and not checkedHeaders[hdr] then
+			checkedHeaders[hdr] = true
+			local needsReset = false
+			if hdr.GetText then
+				local okT, t = pcall(hdr.GetText, hdr)
+				if okT and isSecret(t) then
+					needsReset = true
+				end
+			end
+			if not needsReset and hdr.GetWidth then
+				local okW, w = pcall(hdr.GetWidth, hdr)
+				if okW and isSecret(w) then
+					needsReset = true
+				end
+			end
+			if not needsReset and hdr.GetStringWidth then
+				local okSW, sw = pcall(hdr.GetStringWidth, hdr)
+				if okSW and isSecret(sw) then
+					needsReset = true
+				end
+			end
+			if needsReset and hdr.SetText then
+				pcall(hdr.SetText, hdr, "")
+			end
+		end
+	end
+end
+
+function InputBar:SanitizeNativeBoxSecrets()
+	if ChatFrame1EditBox then
+		sanitizeNativeBoxSecrets(ChatFrame1EditBox, self.addon and self.addon.IsSecret)
+	end
+end
+
 	if not self.nativeBoxHooked and ChatFrame1EditBox and ChatFrame1EditBox.HookScript then
 		self.nativeBoxHooked = true
 		local function activateNativeBox(nativeBox)
@@ -762,6 +850,19 @@ function InputBar:Create(parent, addon)
 				self:SetNativeBoxAlpha(nativeBox, 0)
 			end
 		end)
+		ChatFrame1EditBox:HookScript("OnHide", function(nativeBox)
+			self.allowNativeChatOnce = false
+			if self.nativeDockedFocused then
+				self:SetDockedNativeFocusVisual(false)
+			end
+			if self.nativeDocked then
+				if InCombatLockdown and InCombatLockdown() then
+					self.pendingNativeDockSync = true
+				elseif nativeBox.EnableMouse then
+					nativeBox:EnableMouse(false)
+				end
+			end
+		end)
 		ChatFrame1EditBox:HookScript("OnEditFocusGained", function(nativeBox)
 			if self.executingSilentSlash then
 				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
@@ -781,38 +882,12 @@ function InputBar:Create(parent, addon)
 				return
 			end
 			if self:IsChatMessagingLockdown() then
-				local rawText = ""
-				if nativeBox.GetText then
-					local t = nativeBox:GetText()
-					if not (addon and addon.IsSecret and addon.IsSecret(t)) and type(t) == "string" then
-						rawText = t
-					end
-				end
 				local nativeType = nil
-				local nativeChan = nil
 				if nativeBox.GetAttribute then
 					local attrType = nativeBox:GetAttribute("chatType")
-					local attrChan = nativeBox:GetAttribute("channelTarget")
 					if not (addon and addon.IsSecret and addon.IsSecret(attrType)) and type(attrType) == "string" then
 						nativeType = attrType
 					end
-					if not (addon and addon.IsSecret and addon.IsSecret(attrChan)) and type(attrChan) == "number" then
-						nativeChan = attrChan
-					end
-				end
-				local curTarget = self.target
-				local isWhisperTarget = type(curTarget) == "table" and (curTarget.chatType == "WHISPER" or curTarget.chatType == "REPLY")
-				local hasValidTarget = type(curTarget) == "table" and type(curTarget.chatType) == "string"
-					and (not isWhisperTarget)
-					and getNativeSlashPrefix(curTarget) ~= ""
-				local needsSync = hasValidTarget and (
-					nativeType ~= curTarget.chatType
-					or (curTarget.chatType == "CHANNEL" and nativeChan ~= curTarget.target)
-				)
-				if rawText == "" and nativeType ~= "WHISPER" and nativeType ~= "BN_WHISPER" and needsSync then
-					self:OpenNativeChatForTarget(curTarget, "")
-					activateNativeBox(nativeBox)
-					return
 				end
 				self.allowNativeChatOnce = true
 				activateNativeBox(nativeBox)
@@ -904,17 +979,16 @@ function InputBar:Create(parent, addon)
 					end
 				end
 
-				if ChatEdit_DeactivateChat then
-					pcall(ChatEdit_DeactivateChat, nativeBox)
-				elseif nativeBox.Deactivate then
-					pcall(nativeBox.Deactivate, nativeBox)
-				else
-					nativeBox:SetText("")
-					nativeBox:ClearFocus()
-					nativeBox:Hide()
+				sanitizeNativeBoxSecrets(nativeBox, addon and addon.IsSecret)
+
+				if nativeBox.SetText then
+					pcall(nativeBox.SetText, nativeBox, "")
 				end
 				if nativeBox.ClearFocus then
 					pcall(nativeBox.ClearFocus, nativeBox)
+				end
+				if nativeBox.Hide then
+					pcall(nativeBox.Hide, nativeBox)
 				end
 
 				local shouldSuppress = addon and addon.IsSuppressDefaultChat and addon:IsSuppressDefaultChat()
@@ -1005,7 +1079,7 @@ function InputBar:InsertLink(link)
 end
 
 function InputBar:IsNativeChatAllowed()
-	if self.allowNativeChatOnce then
+	if self.allowNativeChatOnce or self.nativeDockedFocused then
 		return true
 	end
 	local mainVisible = self.addon and self.addon.mainFrame and self.addon.mainFrame.IsShown and self.addon.mainFrame:IsShown()
@@ -1464,6 +1538,93 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 	return false
 end
 
+local LOCKDOWN_SYNC_CHAT_TYPES = {
+	GUILD = true,
+	OFFICER = true,
+	PARTY = true,
+	RAID = true,
+	RAID_WARNING = true,
+	INSTANCE_CHAT = true,
+	SAY = true,
+	YELL = true,
+}
+
+function InputBar:SyncNativeBoxTargetForLockdown(target)
+	if type(target) ~= "table" then
+		return false
+	end
+	if self.syncingFromNative or self.openingNativeChat or self.executingSilentSlash then
+		return false
+	end
+	if not self:IsChatMessagingLockdown() then
+		return false
+	end
+	local nativeBox = ChatFrame1EditBox
+	if not nativeBox or not nativeBox.SetAttribute then
+		return false
+	end
+	local function isSecret(val)
+		if self.addon and self.addon.IsSecret and self.addon.IsSecret(val) then
+			return true
+		end
+		if _G and type(_G.issecretvalue) == "function" then
+			local ok, res = pcall(_G.issecretvalue, val)
+			if ok and res then
+				return true
+			end
+		end
+		return false
+	end
+	if self.nativeDockedFocused then
+		return false
+	end
+	if nativeBox.HasFocus then
+		local okFocus, focused = pcall(nativeBox.HasFocus, nativeBox)
+		if okFocus and not isSecret(focused) and focused == true then
+			return false
+		end
+	end
+	local ct = target.chatType
+	if isSecret(ct) or type(ct) ~= "string" then
+		return false
+	end
+	local targetVal = target.target
+	if isSecret(targetVal) then
+		return false
+	end
+
+	if LOCKDOWN_SYNC_CHAT_TYPES[ct] then
+		if self.SanitizeNativeBoxSecrets then
+			self:SanitizeNativeBoxSecrets()
+		end
+		pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", nil)
+		pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", nil)
+		pcall(nativeBox.SetAttribute, nativeBox, "chatType", ct)
+		pcall(nativeBox.SetAttribute, nativeBox, "stickyType", ct)
+		return true
+	elseif ct == "CHANNEL" and type(targetVal) == "number" and targetVal > 0 then
+		if self.SanitizeNativeBoxSecrets then
+			self:SanitizeNativeBoxSecrets()
+		end
+		pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", nil)
+		pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", targetVal)
+		pcall(nativeBox.SetAttribute, nativeBox, "chatType", "CHANNEL")
+		pcall(nativeBox.SetAttribute, nativeBox, "stickyType", "CHANNEL")
+		return true
+	elseif ct == "WHISPER" and type(targetVal) == "string" and targetVal ~= "" then
+		if self.SanitizeNativeBoxSecrets then
+			self:SanitizeNativeBoxSecrets()
+		end
+		pcall(nativeBox.SetAttribute, nativeBox, "channelTarget", nil)
+		pcall(nativeBox.SetAttribute, nativeBox, "tellTarget", targetVal)
+		pcall(nativeBox.SetAttribute, nativeBox, "chatType", "WHISPER")
+		pcall(nativeBox.SetAttribute, nativeBox, "stickyType", "WHISPER")
+		return true
+	end
+
+	return false
+end
+
 function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
 	if not chatType then
 		return
@@ -1494,6 +1655,7 @@ function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
 	end
 	self:HideAutoComplete()
 	self:UpdatePill()
+	self:SyncNativeBoxTargetForLockdown(self.target)
 	if focusNow ~= false then
 		self:Focus()
 	end
@@ -1638,6 +1800,7 @@ function InputBar:SetTargetFromView(channelId, dmInfo)
 		}
 	end
 	self:UpdatePill()
+	self:SyncNativeBoxTargetForLockdown(self.target)
 end
 
 function InputBar:UpdatePill()
@@ -2286,7 +2449,9 @@ end
 
 function InputBar:OnCombatStart()
 	self.inCombat = true
-	self.allowNativeChatOnce = false
+	if not self.nativeDockedFocused then
+		self.allowNativeChatOnce = false
+	end
 	self:HideAutoComplete()
 	if self.editBox then
 		self.editBox:ClearFocus()

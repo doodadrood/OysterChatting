@@ -71,6 +71,7 @@ local function copyRecord(record)
 		channelName = record.channelName,
 		channelIndex = record.channelIndex,
 		sourceChannel = record.sourceChannel,
+		classFile = record.classFile,
 		lineID = record.lineID,
 		isCensored = record.isCensored,
 	}
@@ -137,6 +138,7 @@ function History:Add(channelId, entry)
 	local channelName = entry.channelName
 	local channelIndex = entry.channelIndex
 	local sourceChannel = entry.sourceChannel
+	local classFile = entry.classFile
 	local rawColor = entry.color
 	local lineID = entry.lineID
 	local isCensored = entry.isCensored
@@ -149,6 +151,7 @@ function History:Add(channelId, entry)
 		or checkSecret(self.isSecretFn, channelName)
 		or checkSecret(self.isSecretFn, channelIndex)
 		or checkSecret(self.isSecretFn, sourceChannel)
+		or checkSecret(self.isSecretFn, classFile)
 		or checkSecret(self.isSecretFn, rawColor)
 		or checkSecret(self.isSecretFn, lineID)
 		or checkSecret(self.isSecretFn, isCensored)
@@ -175,6 +178,9 @@ function History:Add(channelId, entry)
 		return false
 	end
 	if sourceChannel ~= nil and type(sourceChannel) ~= "string" then
+		return false
+	end
+	if classFile ~= nil and type(classFile) ~= "string" then
 		return false
 	end
 	if lineID ~= nil and type(lineID) ~= "number" then
@@ -212,6 +218,7 @@ function History:Add(channelId, entry)
 		channelName = channelName,
 		channelIndex = channelIndex,
 		sourceChannel = sourceChannel,
+		classFile = classFile,
 		lineID = lineID,
 		isCensored = isCensored or nil,
 	})
