@@ -2022,7 +2022,7 @@ function InputBar:CreateAutoCompleteFrame()
 	if self.autoCompleteFrame or not self.bar then
 		return
 	end
-	local ac = CreateFrame("Frame", "OysterChatAutoCompleteFrame", self.bar, "BackdropTemplate")
+	local ac = CreateFrame("Frame", "OysterChatAutoCompleteFrame", UIParent or self.bar, "BackdropTemplate")
 	ac:SetSize(290, 40)
 	ac:SetPoint("BOTTOMLEFT", self.bar, "TOPLEFT", 0, 4)
 	if ac.SetFrameStrata then
@@ -2158,6 +2158,12 @@ function InputBar:ShowAutoComplete(matches)
 	end
 
 	self.autoCompleteFrame:SetHeight(12 + count * AUTOCOMPLETE_ROW_HEIGHT + 18)
+	if self.autoCompleteFrame.SetFrameStrata then
+		self.autoCompleteFrame:SetFrameStrata("DIALOG")
+	end
+	if self.autoCompleteFrame.Raise then
+		self.autoCompleteFrame:Raise()
+	end
 	self.autoCompleteFrame:Show()
 	self:RefreshAutoCompleteHighlight()
 end
