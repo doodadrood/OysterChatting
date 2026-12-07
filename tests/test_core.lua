@@ -7817,6 +7817,24 @@ runTest("UI/UtilityFrame + Init: Combat tab hooks ChatFrame2, records PLAYER_DEA
 	_G.date = function() return "12:34:56" end
 	_G.OysterChatDB = nil
 	_G.SlashCmdList = {}
+	_G.UnitIsUnit = function(u1, u2)
+		if u1 == "target" and u2 == "player" then
+			return targetIsSelf
+		end
+		return false
+	end
+	_G.UnitName = function(unit)
+		if unit == "target" then
+			return targetNameMock
+		end
+		return nil
+	end
+	_G.UnitIsFriend = function(u1, u2)
+		if u1 == "player" and u2 == "target" then
+			return targetIsFriendMock
+		end
+		return false
+	end
 
 	local ok, err = pcall(function()
 		local testNs = {
@@ -8321,12 +8339,22 @@ runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT
 	local savedHookSecure = _G.hooksecurefunc
 	local savedChatFrame2 = _G.ChatFrame2
 	local savedSlashList = _G.SlashCmdList
+	local savedUnitIsUnit = _G.UnitIsUnit
+	local savedUnitName = _G.UnitName
+	local savedUnitIsFriend = _G.UnitIsFriend
 
 	local combatScroll
 	local eventFrames = {}
 	local curTime = 10.0
 	local secretText = { __secret = "combat_msg" }
 	local secretAmt = { __secret = "combat_amt" }
+	local secretPrimAmt = 412
+	local secretPrimName = "Lava Elemental"
+	local secretFormattedTarget = "You hit Lava Elemental for 412 damage (Critical)."
+	local secretFormattedPlayer = "You take 412 damage."
+	local targetIsSelf = false
+	local targetNameMock = nil
+	local targetIsFriendMock = false
 
 	local function makeCombatWidget(wType, name)
 		local scripts = {}
@@ -8449,13 +8477,38 @@ runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT
 	_G.UIParent = { GetEffectiveScale = function() return 1 end }
 	_G.InCombatLockdown = function() return false end
 	_G.IsInGuild = function() return true end
-	_G.issecretvalue = function(v) return v == secretText or v == secretAmt end
+	_G.issecretvalue = function(v)
+		return v == secretText
+			or v == secretAmt
+			or v == secretPrimAmt
+			or v == secretPrimName
+			or v == secretFormattedTarget
+			or v == secretFormattedPlayer
+	end
 	_G.ChatFontNormal = {}
 	_G.time = function() return 1500 end
 	_G.date = function() return "13:07:07" end
 	_G.GetTime = function() return curTime end
 	_G.OysterChatDB = nil
 	_G.SlashCmdList = {}
+	_G.UnitIsUnit = function(u1, u2)
+		if u1 == "target" and u2 == "player" then
+			return targetIsSelf
+		end
+		return false
+	end
+	_G.UnitName = function(unit)
+		if unit == "target" then
+			return targetNameMock
+		end
+		return nil
+	end
+	_G.UnitIsFriend = function(u1, u2)
+		if u1 == "player" and u2 == "target" then
+			return targetIsFriendMock
+		end
+		return false
+	end
 
 	local ok, err = pcall(function()
 		local testNs = {
@@ -8491,20 +8544,26 @@ runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT
 			end
 		end
 		assertNotNil(initEventFrame, "eventFrame registers COMBAT_LOG_MESSAGE when supported")
+		assertTrue(initEventFrame._events["UNIT_COMBAT"], "eventFrame always registers UNIT_COMBAT alongside COMBAT_LOG_MESSAGE")
 
-		-- 1. UNIT_COMBAT fallback works when combatLogEventActive is false
+		-- 1. UNIT_COMBAT fallback works for player & target when combatLogEventActive is false
 		testNs:HandleUnitCombatEvent("player", "WOUND", "CRITICAL", 842, 1)
 		testNs:HandleUnitCombatEvent("target", "WOUND", "HIT", 100, 1)
+		testNs:HandleUnitCombatEvent("party1", "WOUND", "HIT", 100, 1)
+		targetIsSelf = true
+		testNs:HandleUnitCombatEvent("target", "WOUND", "HIT", 50, 1)
+		targetIsSelf = false
 		testNs:HandleUnitCombatEvent("player", "WOUND", nil, secretAmt, 1)
 		testNs:HandleUnitCombatEvent("player", "HEAL", nil, 500, 2)
 		testNs:HandleUnitCombatEvent("player", "DODGE")
-		assertEqual(#testNs.combatLogEntries, 4, "UNIT_COMBAT records player events and skips non-player target")
+		assertEqual(#testNs.combatLogEntries, 5, "UNIT_COMBAT records player & target events and skips party1 and self-target")
 		assertEqual(testNs.combatLogEntries[1].text, "You take 842 damage (Critical).")
 		assertEqual(testNs.combatLogEntries[1].color.r, 1.0)
 		assertEqual(testNs.combatLogEntries[1].color.g, 0.35)
-		assertEqual(testNs.combatLogEntries[2].text, "You take damage.")
-		assertEqual(testNs.combatLogEntries[3].text, "You are healed for 500.")
-		assertEqual(testNs.combatLogEntries[4].text, "You dodge an attack.")
+		assertEqual(testNs.combatLogEntries[2].text, "You hit Target for 100 damage.")
+		assertEqual(testNs.combatLogEntries[3].text, "You take damage.")
+		assertEqual(testNs.combatLogEntries[4].text, "You are healed for 500.")
+		assertEqual(testNs.combatLogEntries[5].text, "You dodge an attack.")
 
 		-- 2. COMBAT_LOG_MESSAGE adds (text, r, g, b), table color, and secret text without ChatFrame2
 		local onEvent = initEventFrame:GetScript("OnEvent")
@@ -8513,31 +8572,94 @@ runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT
 		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Mage casts Pyroblast.", { r = 0.8, g = 0.4, b = 1.0 })
 		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", secretText, 1, 0.5, 0.5)
 		assertTrue(testNs.combatLogEventActive, "COMBAT_LOG_MESSAGE sets combatLogEventActive")
-		assertEqual(#testNs.combatLogEntries, 7, "all 3 COMBAT_LOG_MESSAGE lines recorded")
-		assertEqual(testNs.combatLogEntries[5].text, "Warrior hits you for 1200 Physical.")
-		assertEqual(testNs.combatLogEntries[6].color.r, 0.8)
-		assertEqual(testNs.combatLogEntries[6].color.g, 0.4)
-		assertEqual(testNs.combatLogEntries[7].text, secretText)
-		assertEqual(#combatScroll.messages, 7, "OysterChatCombatMessageFrame receives all lines")
+		assertEqual(#testNs.combatLogEntries, 8, "all 3 COMBAT_LOG_MESSAGE lines recorded")
+		assertEqual(testNs.combatLogEntries[6].text, "Warrior hits you for 1200 Physical.")
+		assertEqual(testNs.combatLogEntries[7].color.r, 0.8)
+		assertEqual(testNs.combatLogEntries[7].color.g, 0.4)
+		assertEqual(testNs.combatLogEntries[8].text, secretText)
+		assertEqual(#combatScroll.messages, 8, "OysterChatCombatMessageFrame receives all lines")
 
-		-- UNIT_COMBAT is ignored once COMBAT_LOG_MESSAGE has fired
+		-- UNIT_COMBAT is suppressed within 2s of COMBAT_LOG_MESSAGE
+		curTime = 21.0
 		onEvent(initEventFrame, "UNIT_COMBAT", "player", "WOUND", "CRITICAL", 999, 1)
-		assertEqual(#testNs.combatLogEntries, 7, "UNIT_COMBAT ignored after COMBAT_LOG_MESSAGE is active")
+		assertEqual(#testNs.combatLogEntries, 8, "UNIT_COMBAT ignored within 2s of COMBAT_LOG_MESSAGE")
 
 		-- 3. Deduplication: same-tick normal & secret lines from ChatFrame2 are skipped; distinct Honor line passes
 		curTime = 42.5
 		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Rogue crits you for 900.", 1, 0.2, 0.2)
 		chatFrame2:AddMessage("Rogue crits you for 900.", 1, 0.2, 0.2)
-		assertEqual(#testNs.combatLogEntries, 8, "duplicate normal line from ChatFrame2 skipped on same tick")
+		assertEqual(#testNs.combatLogEntries, 9, "duplicate normal line from ChatFrame2 skipped on same tick")
 
 		curTime = 43.0
 		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", secretText, 1, 0.5, 0.5)
 		chatFrame2:AddMessage(secretText, 1, 0.5, 0.5)
-		assertEqual(#testNs.combatLogEntries, 9, "duplicate secret line from ChatFrame2 skipped on same tick")
+		assertEqual(#testNs.combatLogEntries, 10, "duplicate secret line from ChatFrame2 skipped on same tick")
 
 		chatFrame2:AddMessage("You have been awarded 2 Honor.", 1, 1, 0)
-		assertEqual(#testNs.combatLogEntries, 10, "distinct Honor line from ChatFrame2 still recorded")
-		assertEqual(testNs.combatLogEntries[10].text, "You have been awarded 2 Honor.")
+		assertEqual(#testNs.combatLogEntries, 11, "distinct Honor line from ChatFrame2 still recorded")
+		assertEqual(testNs.combatLogEntries[11].text, "You have been awarded 2 Honor.")
+
+		-- 4. UNIT_COMBAT resumes after >2s without COMBAT_LOG_MESSAGE and after ZONE_CHANGED_NEW_AREA
+		curTime = 50.0
+		targetNameMock = "Kobold Miner"
+		onEvent(initEventFrame, "UNIT_COMBAT", "target", "WOUND", "CRITICAL", 320, 1)
+		assertEqual(#testNs.combatLogEntries, 12, "UNIT_COMBAT resumes after 2s recency window expires")
+		assertEqual(testNs.combatLogEntries[12].text, "You hit Kobold Miner for 320 damage (Critical).")
+
+		onEvent(initEventFrame, "ZONE_CHANGED_NEW_AREA")
+		assertFalse(testNs.combatLogEventActive, "ZONE_CHANGED_NEW_AREA resets combatLogEventActive")
+		curTime = 50.5
+		onEvent(initEventFrame, "UNIT_COMBAT", "player", "WOUND", nil, 75, 1)
+		assertEqual(#testNs.combatLogEntries, 13, "UNIT_COMBAT works immediately after zone change")
+		assertEqual(testNs.combatLogEntries[13].text, "You take 75 damage.")
+
+		-- 5. TO_ME and MY_ACTIONS filter UNIT_COMBAT player and target entries accurately
+		testNs:SelectCombatLogFilter("TO_ME")
+		local sawTargetInToMe = false
+		local sawPlayerInToMe = false
+		for _, m in ipairs(combatScroll.messages) do
+			if string.find(m.msg, "Kobold Miner", 1, true) then
+				sawTargetInToMe = true
+			end
+			if m.msg == "You take 75 damage." then
+				sawPlayerInToMe = true
+			end
+		end
+		assertFalse(sawTargetInToMe, "TO_ME excludes outgoing UNIT_COMBAT target hits")
+		assertTrue(sawPlayerInToMe, "TO_ME includes incoming UNIT_COMBAT player damage")
+
+		testNs:SelectCombatLogFilter("MY_ACTIONS")
+		local sawTargetInMyActions = false
+		local sawPlayerWoundInMyActions = false
+		for _, m in ipairs(combatScroll.messages) do
+			if m.msg == "You hit Kobold Miner for 320 damage (Critical)." then
+				sawTargetInMyActions = true
+			end
+			if m.msg == "You take 75 damage." then
+				sawPlayerWoundInMyActions = true
+			end
+		end
+		assertTrue(sawTargetInMyActions, "MY_ACTIONS includes outgoing UNIT_COMBAT target hits")
+		assertFalse(sawPlayerWoundInMyActions, "MY_ACTIONS excludes incoming UNIT_COMBAT player damage")
+
+		-- 6. Secret primitive UnitName/amount (WoW 12.x) formats real name & number and filters via filterTag
+		testNs:ClearCombatLog()
+		targetNameMock = secretPrimName
+		testNs:HandleUnitCombatEvent("target", "WOUND", "CRITICAL", secretPrimAmt, 1)
+		testNs:HandleUnitCombatEvent("player", "WOUND", nil, secretPrimAmt, 1)
+		assertEqual(#testNs.combatLogEntries, 2, "secret primitive target and player UNIT_COMBAT lines recorded")
+		assertEqual(testNs.combatLogEntries[1].text, secretFormattedTarget)
+		assertEqual(testNs.combatLogEntries[1].filterTag, "MY_ACTIONS")
+		assertEqual(testNs.combatLogEntries[2].text, secretFormattedPlayer)
+		assertEqual(testNs.combatLogEntries[2].filterTag, "TO_ME")
+
+		testNs:SelectCombatLogFilter("MY_ACTIONS")
+		assertEqual(#combatScroll.messages, 1, "MY_ACTIONS shows secret-formatted target hit via filterTag")
+		assertEqual(combatScroll.messages[1].msg, secretFormattedTarget)
+
+		testNs:SelectCombatLogFilter("TO_ME")
+		assertEqual(#combatScroll.messages, 1, "TO_ME shows secret-formatted player wound via filterTag")
+		assertEqual(combatScroll.messages[1].msg, secretFormattedPlayer)
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -8553,6 +8675,243 @@ runTest("Init + UI/UtilityFrame: COMBAT_LOG_MESSAGE, ChatFrame2 dedupe, and UNIT
 	_G.hooksecurefunc = savedHookSecure
 	_G.ChatFrame2 = savedChatFrame2
 	_G.SlashCmdList = savedSlashList
+	_G.UnitIsUnit = savedUnitIsUnit
+	_G.UnitName = savedUnitName
+	_G.UnitIsFriend = savedUnitIsFriend
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Init + UI/UtilityFrame: Combat tab TO_ME and MY_ACTIONS handle escapes, timestamps, and player names", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDate = _G.date
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChatDB
+	local savedHookSecure = _G.hooksecurefunc
+	local savedChatFrame2 = _G.ChatFrame2
+	local savedSlashList = _G.SlashCmdList
+	local savedUnitName = _G.UnitName
+
+	local combatScroll
+	local secretText = { __secret = "combat_secret" }
+	local mockPlayerName = "Hero-Forever"
+
+	local function makeFilterWidget(wType, name)
+		local scripts = {}
+		local obj = {
+			_name = name,
+			_type = wType,
+			shown = true,
+			focused = false,
+			text = "",
+			messages = {},
+		}
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetNonSpaceWrap", "SetJustifyV", "SetMaxLines",
+			"SetFading", "SetInsertMode", "SetIndentedWordWrap", "SetHyperlinksEnabled",
+			"SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode", "SetVertexColor",
+			"SetDesaturated", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetScrollChild", "SetVerticalScroll", "SetAutoFocus", "SetHistoryLines",
+			"SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode", "SetCursorPosition",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "UnregisterEvent",
+		}) do
+			obj[m] = noop
+		end
+		obj.IsMouseOver = function() return false end
+		obj.GetVerticalScrollRange = function() return 0 end
+		obj.SetShown = function(_, v) obj.shown = v and true or false end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.HookScript = function() end
+		obj.RegisterEvent = function() end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t end
+		obj.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		obj.GetWidth = function() return 500 end
+		obj.GetHeight = function() return 300 end
+		obj.GetLeft = function() return 100 end
+		obj.GetTop = function() return 300 end
+		obj.GetBottom = function() return 80 end
+		obj.GetRight = function() return 460 end
+		obj.GetScale = function() return 1 end
+		obj.GetEffectiveScale = function() return 1 end
+		obj.AddMessage = function(_, msg, r, g, b)
+			table.insert(obj.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		obj.Clear = function()
+			for i = #obj.messages, 1, -1 do
+				obj.messages[i] = nil
+			end
+		end
+		obj.CreateAnimationGroup = function()
+			return {
+				SetLooping = function() end,
+				IsPlaying = function() return false end,
+				Play = function() end,
+				Stop = function() end,
+				Finish = function() end,
+				SetScript = function() end,
+				CreateAnimation = function()
+					return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+				end,
+			}
+		end
+		obj.CreateTexture = function() return makeFilterWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeFilterWidget("FontString")
+			fs.GetStringWidth = function() return 60 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.hooksecurefunc = function() end
+	_G.ChatFrame2 = { AddMessage = function() end }
+	_G.CreateFrame = function(wType, name)
+		local f = makeFilterWidget(wType, name)
+		if name == "OysterChatCombatMessageFrame" then
+			combatScroll = f
+		end
+		return f
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == secretText end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 1500 end
+	_G.date = function() return "13:07:07" end
+	_G.GetTime = function() return 100.0 end
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.UnitIsUnit = function(u1, u2)
+		if u1 == "target" and u2 == "player" then
+			return targetIsSelf
+		end
+		return false
+	end
+	_G.UnitName = function(unit)
+		if unit == "target" then
+			return targetNameMock
+		end
+		return nil
+	end
+	_G.UnitIsFriend = function(u1, u2)
+		if u1 == "player" and u2 == "target" then
+			return targetIsFriendMock
+		end
+		return false
+	end
+	_G.UnitName = function(unit)
+		if unit == "player" then
+			return mockPlayerName
+		end
+		return nil
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		local outFireball = "|cff00ff0012:34:56.789|r  |Hunit:Player-1:Your|h|cffffffffYour|r|h |Hspell:133:0|h|cff71d5ff[Fireball]|r|h hit |Hunit:Creature-1:Wolf|h|cffff0000Wolf|r|h for 1245 Fire."
+		local outMelee = "|Hunit:Player-1:You|hYou|h critically hit |Hunit:Creature-1:Wolf|hWolf|h for 620 Physical."
+		local outNamedColor = "|cnNORMAL_FONT_COLOR:Your Frostbolt hit Wolf for 500.|r"
+		local inBite = "12:34:56.789  |Hunit:Creature-1:Wolf|hWolf|h's |Hspell:123|hBite|h hit |Hunit:Player-1:You|hYou|h for 210 Physical."
+		local inMiss = "|Hunit:Creature-1:Wolf|hWolf|h missed |Hunit:Player-1:You|hYou|h."
+		local outName = "|Hunit:Player-1:Talia Storm|hTalia Storm|h's |Hspell:133|hFireball|h hit Wolf for 900 Fire."
+		local inName = "|Hunit:Creature-1:Wolf|hWolf|h hit |Hunit:Player-1:Talia Storm|hTalia Storm|h for 150 Physical."
+
+		testNs:HandleCombatLogMessageEvent(outFireball, 1, 1, 0)
+		testNs:HandleCombatLogMessageEvent(outMelee, 1, 1, 0)
+		testNs:HandleCombatLogMessageEvent(outNamedColor, 1, 1, 0)
+		testNs:HandleCombatLogMessageEvent(inBite, 1, 0.2, 0.2)
+		testNs:HandleCombatLogMessageEvent(inMiss, 1, 0.2, 0.2)
+		testNs:HandleCombatLogMessageEvent(secretText, 1, 0.5, 0.5)
+
+		testNs:SelectCombatLogFilter("MY_ACTIONS")
+		assertEqual(#combatScroll.messages, 3, "MY_ACTIONS matches escaped/timestamped/named-color outgoing lines and skips incoming + secret")
+		assertEqual(combatScroll.messages[1].msg, outFireball)
+		assertEqual(combatScroll.messages[2].msg, outMelee)
+		assertEqual(combatScroll.messages[3].msg, outNamedColor)
+
+		testNs:SelectCombatLogFilter("TO_ME")
+		assertEqual(#combatScroll.messages, 2, "TO_ME matches escaped/timestamped incoming lines and skips outgoing + secret")
+		assertEqual(combatScroll.messages[1].msg, inBite)
+		assertEqual(combatScroll.messages[2].msg, inMiss)
+
+		-- WoW: Forever First Last character name matching
+		mockPlayerName = "Talia Storm-Forever"
+		testNs:ClearCombatLog()
+		testNs:HandleCombatLogMessageEvent(outName, 1, 1, 0)
+		testNs:HandleCombatLogMessageEvent(inName, 1, 0.2, 0.2)
+		testNs:HandleCombatLogMessageEvent(secretText, 1, 0.5, 0.5)
+
+		testNs:SelectCombatLogFilter("MY_ACTIONS")
+		assertEqual(#combatScroll.messages, 1, "MY_ACTIONS matches Forever First Last player name")
+		assertEqual(combatScroll.messages[1].msg, outName)
+
+		testNs:SelectCombatLogFilter("TO_ME")
+		assertEqual(#combatScroll.messages, 1, "TO_ME matches Forever First Last player name")
+		assertEqual(combatScroll.messages[1].msg, inName)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.date = savedDate
+	_G.GetTime = savedGetTime
+	_G.OysterChatDB = savedDB
+	_G.hooksecurefunc = savedHookSecure
+	_G.ChatFrame2 = savedChatFrame2
+	_G.SlashCmdList = savedSlashList
+	_G.UnitName = savedUnitName
 
 	if not ok then
 		error(err, 2)

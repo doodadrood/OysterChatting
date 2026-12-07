@@ -397,6 +397,11 @@ function UtilityFrame:SetActiveTab(tabId)
 		if self.combatScrollFrame and self.combatScrollFrame.Show then
 			self.combatScrollFrame:Show()
 		end
+		if self.addon and self.addon.SelectCombatLogFilter then
+			self.addon:SelectCombatLogFilter(self.combatFilterMode or "ALL")
+		elseif self.combatScrollFrame and self.combatScrollFrame.ScrollToBottom then
+			self.combatScrollFrame:ScrollToBottom()
+		end
 	else
 		if self.combatFilterBar and self.combatFilterBar.Hide then
 			self.combatFilterBar:Hide()
@@ -477,7 +482,11 @@ function UtilityFrame:AddCombatMessage(text, r, g, b)
 	if not self.combatScrollFrame then
 		return
 	end
+	local atBottom = (not self.combatScrollFrame.AtBottom) or (self.combatScrollFrame:AtBottom() ~= false)
 	self.combatScrollFrame:AddMessage(text, r or 1, g or 1, b or 1)
+	if atBottom and self.combatScrollFrame.ScrollToBottom then
+		self.combatScrollFrame:ScrollToBottom()
+	end
 end
 
 function UtilityFrame:Clear()

@@ -4113,6 +4113,101 @@ function ns:HookDefaultChatOutput()
 	end
 end
 
+local function escapeLuaPattern(str)
+	return (string.gsub(str, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+end
+
+local function normalizeCombatLine(txt)
+	local s = txt
+	s = string.gsub(s, "|H[^|]*|h(.-)|h", "%1")
+	s = string.gsub(s, "|c%x%x%x%x%x%x%x%x", "")
+	s = string.gsub(s, "|cn[^:]+:", "")
+	s = string.gsub(s, "|r", "")
+	s = string.gsub(s, "|T[^|]*|t", "")
+	s = string.gsub(s, "|A[^|]*|a", "")
+	s = string.gsub(s, "^%s+", "")
+	s = string.gsub(s, "^%[?%d%d?:%d%d:?%d?%d?%.?%d*%]?%s*", "")
+	s = string.gsub(s, "%s+", " ")
+	s = string.gsub(s, "^%s*(.-)%s*$", "%1")
+	return string.lower(s)
+end
+
+local function getNormalizedPlayerName()
+	if type(UnitName) ~= "function" then
+		return nil
+	end
+	local ok, raw = pcall(UnitName, "player")
+	if not ok or ns.IsSecret(raw) or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local short = string.match(raw, "^([^%-]+)") or raw
+	short = string.gsub(short, "^%s*(.-)%s*$", "%1")
+	if #short < 2 then
+		return nil
+	end
+	return escapeLuaPattern(string.lower(short))
+end
+
+local TO_ME_SELF_PATTERNS = {
+	"you die",
+	"you suffer",
+	"you are afflicted",
+	"you take",
+	"you took",
+	"you are healed",
+	"you gain",
+	"you fade",
+	"you lose",
+	"you lost",
+	"you fall",
+	"you fell",
+	"you drown",
+	"you dodge",
+	"you parry",
+	"you block",
+	"you absorb",
+	"you resist",
+}
+
+local TO_ME_NAME_VERBS = {
+	"dies", "died",
+	"suffers", "suffered",
+	"takes", "took",
+	"is afflicted",
+	"is healed",
+	"gains", "gained",
+	"loses", "lost",
+	"fades",
+	"dodges", "dodged",
+	"parries", "parried",
+	"blocks", "blocked",
+}
+
+local MY_ACTIONS_EXCLUDE_YOU = {
+	"^you suffer",
+	"^you take",
+	"^you took",
+	"^you die",
+	"^you are afflicted",
+	"^you are healed",
+	"^you fade",
+	"^you lose",
+	"^you lost",
+	"^you fall",
+	"^you fell",
+	"^you drown",
+}
+
+local MY_ACTIONS_EXCLUDE_NAME_VERBS = {
+	"suffers", "suffered",
+	"takes", "took",
+	"dies", "died",
+	"is afflicted",
+	"is healed",
+	"fades",
+	"loses", "lost",
+}
+
 local function matchesCombatFilter(entry, mode)
 	if mode == "ALL" or mode == nil then
 		return true
@@ -4123,40 +4218,58 @@ local function matchesCombatFilter(entry, mode)
 	if entry.isDeathMarker then
 		return true
 	end
+	if entry.filterTag ~= nil then
+		return entry.filterTag == mode
+	end
 	local txt = entry.text
 	if entry.isSecretLine or ns.IsSecret(txt) or type(txt) ~= "string" then
 		return false
 	end
-	local lower = string.lower(txt)
+	local lower = normalizeCombatLine(txt)
+	local pname = getNormalizedPlayerName()
 	if mode == "TO_ME" then
-		if string.find(lower, "you die", 1, true)
-			or string.find(lower, "you suffer", 1, true)
-			or string.find(lower, "you are afflicted", 1, true)
-			or string.find(lower, "you take", 1, true)
-			or string.find(lower, "you gain", 1, true)
-			or string.find(lower, "you lose", 1, true)
-			or string.find(lower, "heals you", 1, true)
-			or string.find(lower, "hits you", 1, true)
-			or string.find(lower, "crits you", 1, true)
-			or string.find(lower, "misses you", 1, true)
-			or string.find(lower, "kills you", 1, true)
-			or string.find(lower, "afflicts you", 1, true)
-			or string.find(lower, " you[%p%s]")
+		for _, pat in ipairs(TO_ME_SELF_PATTERNS) do
+			if string.find(lower, pat, 1, true) then
+				return true
+			end
+		end
+		if string.find(lower, " you[%p%s]")
 			or string.find(lower, " you$")
 			or string.find(lower, " your ", 1, true)
+			or string.find(lower, " your[%p]")
 		then
 			return true
 		end
+		if pname then
+			if string.find(lower, " " .. pname .. "[%p%s]")
+				or string.find(lower, " " .. pname .. "$")
+				or string.find(lower, " " .. pname .. "'s ", 1, true)
+			then
+				return true
+			end
+			for _, verb in ipairs(TO_ME_NAME_VERBS) do
+				if string.find(lower, "^" .. pname .. " " .. verb) then
+					return true
+				end
+			end
+		end
 		return false
 	elseif mode == "MY_ACTIONS" then
-		if string.find(lower, "you suffer", 1, true)
-			or string.find(lower, "you die", 1, true)
-			or string.find(lower, "you are afflicted", 1, true)
-		then
-			return false
+		for _, pat in ipairs(MY_ACTIONS_EXCLUDE_YOU) do
+			if string.find(lower, pat) then
+				return false
+			end
 		end
-		if string.find(lower, "^%[?[%d:]*%]?%s*your ")
-			or string.find(lower, "^%[?[%d:]*%]?%s*you ")
+		if pname then
+			for _, verb in ipairs(MY_ACTIONS_EXCLUDE_NAME_VERBS) do
+				if string.find(lower, "^" .. pname .. " " .. verb) then
+					return false
+				end
+			end
+		end
+		if string.find(lower, "^your ")
+			or string.find(lower, "^you ")
+			or (pname and (string.find(lower, "^" .. pname .. "'s ") or string.find(lower, "^" .. pname .. " ")))
 		then
 			return true
 		end
@@ -4200,7 +4313,7 @@ function ns:GetFilteredCombatLogEntries(mode)
 	return out
 end
 
-function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source)
+function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source, filterTag)
 	if self.forwardingCombatLog or text == nil then
 		return
 	end
@@ -4237,6 +4350,7 @@ function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source)
 		ts = time and time() or 0,
 		gt = now,
 		source = source,
+		filterTag = filterTag,
 		text = text,
 		color = color,
 		isSecretLine = isSecret and true or nil,
@@ -4283,11 +4397,34 @@ local UNIT_COMBAT_DESCRIPTORS = {
 	CRUSHING = " (Crushing)",
 }
 
-function ns:HandleUnitCombatEvent(unit, action, descriptor, amount, schoolMask)
-	if self.combatLogEventActive then
-		return
+local TARGET_DEFENSIVE_PHRASES = {
+	MISS = "Your attack missed ",
+	DODGE = "Your attack was dodged by ",
+	PARRY = "Your attack was parried by ",
+	BLOCK = "Your attack was blocked by ",
+	RESIST = "Your attack was resisted by ",
+	ABSORB = "Your attack was absorbed by ",
+	IMMUNE = "Your attack was immune on ",
+}
+
+local function safeFormat(fallback, fmt, ...)
+	local ok, res = pcall(string.format, fmt, ...)
+	if ok and res ~= nil then
+		return res
 	end
-	if ns.IsSecret(unit) or unit ~= "player" then
+	return fallback
+end
+
+function ns:HandleUnitCombatEvent(unit, action, descriptor, amount, schoolMask)
+	local rawNow = (type(GetTime) == "function" and GetTime()) or 0
+	local now = (not ns.IsSecret(rawNow) and type(rawNow) == "number") and rawNow or 0
+	if self.combatLogEventActive then
+		local lastEv = self.lastCombatLogEventTime or 0
+		if now == 0 or lastEv == 0 or (now - lastEv) < 2.0 then
+			return
+		end
+	end
+	if ns.IsSecret(unit) or (unit ~= "player" and unit ~= "target") then
 		return
 	end
 	if ns.IsSecret(action) or type(action) ~= "string" then
@@ -4302,30 +4439,93 @@ function ns:HandleUnitCombatEvent(unit, action, descriptor, amount, schoolMask)
 	if not amountSecret and type(amount) == "number" and amount > 0 then
 		amtStr = tostring(amount)
 	end
-	local msg, r, g, b
-	if action == "WOUND" then
-		if amountSecret then
-			msg = "You take damage."
-		elseif amtStr then
-			msg = "You take " .. amtStr .. " damage" .. suffix .. "."
-		else
-			msg = "You take damage" .. suffix .. "."
+	local secretAmtVal = (amountSecret and (type(amount) == "number" or type(amount) == "string")) and amount or nil
+	local amtVal = secretAmtVal or amtStr
+	local msg, r, g, b, filterTag
+	if unit == "target" then
+		if type(UnitIsUnit) == "function" then
+			local okSelf, isSelf = pcall(UnitIsUnit, "target", "player")
+			if okSelf and not ns.IsSecret(isSelf) and isSelf == true then
+				return
+			end
 		end
-		r, g, b = 1.0, 0.35, 0.35
-	elseif action == "HEAL" then
-		if amountSecret then
-			msg = "You are healed."
-		else
-			msg = "You are healed" .. (amtStr and (" for " .. amtStr) or "") .. suffix .. "."
+		local targetLabel = "Target"
+		if type(UnitName) == "function" then
+			local okName, rawName = pcall(UnitName, "target")
+			if okName and type(rawName) == "string" then
+				if ns.IsSecret(rawName) or rawName ~= "" then
+					targetLabel = rawName
+				end
+			end
 		end
-		r, g, b = 0.35, 1.0, 0.45
-	elseif UNIT_COMBAT_DEFENSIVE[action] then
-		msg = "You " .. string.lower(action) .. " an attack."
-		r, g, b = 0.85, 0.85, 0.65
+		if action == "WOUND" then
+			filterTag = "MY_ACTIONS"
+			if amtVal then
+				msg = safeFormat("You hit Target.", "You hit %s for %s damage%s.", targetLabel, amtVal, suffix)
+			else
+				msg = safeFormat("You hit Target.", "You hit %s%s.", targetLabel, suffix)
+			end
+			r, g, b = 1.0, 0.90, 0.35
+		elseif action == "HEAL" then
+			local isFriend = false
+			if type(UnitIsFriend) == "function" then
+				local okFriend, friendFlag = pcall(UnitIsFriend, "player", "target")
+				if okFriend and not ns.IsSecret(friendFlag) and friendFlag == true then
+					isFriend = true
+				end
+			end
+			if isFriend then
+				filterTag = "MY_ACTIONS"
+				if amtVal then
+					msg = safeFormat("You heal Target.", "You heal %s for %s%s.", targetLabel, amtVal, suffix)
+				else
+					msg = safeFormat("You heal Target.", "You heal %s%s.", targetLabel, suffix)
+				end
+			else
+				filterTag = "OTHER"
+				if amtVal then
+					msg = safeFormat("Target is healed.", "%s is healed for %s%s.", targetLabel, amtVal, suffix)
+				else
+					msg = safeFormat("Target is healed.", "%s is healed%s.", targetLabel, suffix)
+				end
+			end
+			r, g, b = 0.35, 1.0, 0.45
+		elseif UNIT_COMBAT_DEFENSIVE[action] then
+			filterTag = "MY_ACTIONS"
+			local phrase = TARGET_DEFENSIVE_PHRASES[action] or "Your attack failed on "
+			msg = safeFormat("Your attack missed Target.", "%s%s.", phrase, targetLabel)
+			r, g, b = 0.85, 0.85, 0.65
+		else
+			return
+		end
 	else
-		return
+		filterTag = "TO_ME"
+		if action == "WOUND" then
+			if secretAmtVal then
+				msg = safeFormat("You take damage.", "You take %s damage%s.", secretAmtVal, suffix)
+			elseif amtStr then
+				msg = "You take " .. amtStr .. " damage" .. suffix .. "."
+			else
+				msg = "You take damage" .. suffix .. "."
+			end
+			r, g, b = 1.0, 0.35, 0.35
+		elseif action == "HEAL" then
+			if secretAmtVal then
+				msg = safeFormat("You are healed.", "You are healed for %s%s.", secretAmtVal, suffix)
+			elseif amtStr then
+				msg = "You are healed" .. (amtStr and (" for " .. amtStr) or "") .. suffix .. "."
+			else
+				msg = "You are healed" .. suffix .. "."
+			end
+			r, g, b = 0.35, 1.0, 0.45
+		elseif UNIT_COMBAT_DEFENSIVE[action] then
+			msg = "You " .. string.lower(action) .. " an attack."
+			r, g, b = 0.85, 0.85, 0.65
+		else
+			return
+		end
 	end
-	self:HandleCombatLogAddMessage(msg, r, g, b, false, "UNIT_COMBAT")
+	self:HandleCombatLogAddMessage(msg, r, g, b, false, "UNIT_COMBAT", filterTag)
 end
 
 function ns:HookCombatLogOutput()
@@ -4876,10 +5076,8 @@ pcall(eventFrame.RegisterEvent, eventFrame, "ADDON_RESTRICTION_STATE_CHANGED")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_DEAD")
 pcall(eventFrame.RegisterEvent, eventFrame, "WHO_LIST_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "TIME_PLAYED_MSG")
-local okCombatLogMsg = pcall(eventFrame.RegisterEvent, eventFrame, "COMBAT_LOG_MESSAGE")
-if not okCombatLogMsg then
-	pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_COMBAT")
-end
+pcall(eventFrame.RegisterEvent, eventFrame, "COMBAT_LOG_MESSAGE")
+pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_COMBAT")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -4893,6 +5091,8 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_LOGIN" then
 		ns:InitializeUI()
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		ns.combatLogEventActive = false
+		ns.lastCombatLogEventTime = 0
 		ns:ApplyDefaultChatSuppression()
 		ns:RefreshChatLockdownState()
 		if ns.uiInitialized then
@@ -4925,6 +5125,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			end)
 		end
 	elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
+		if event == "ZONE_CHANGED_NEW_AREA" then
+			ns.combatLogEventActive = false
+			ns.lastCombatLogEventTime = 0
+		end
 		ns:RefreshChatLockdownState()
 	elseif event == "PLAYER_DEAD" then
 		ns:RecordCombatDeathMarker()
