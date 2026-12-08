@@ -83,6 +83,20 @@ local function printMsg(msg)
 	end
 end
 
+local function printOrganizeResult(count, status)
+	if status == "combat" then
+		printMsg("Cannot reorganize channels during combat or chat restriction; queued for when combat ends.")
+	elseif status == "reorganized" then
+		printMsg("Reorganized default channels (" .. tostring(count) .. " swap" .. (count == 1 and "" or "s") .. ").")
+	elseif status == "ordered" then
+		printMsg("Default channels are already in canonical order.")
+	elseif status == "unsupported" then
+		printMsg("Channel reordering API is unavailable in this client.")
+	else
+		printMsg("Channel organization skipped.")
+	end
+end
+
 --- Parse a comma-separated list into trimmed, case-insensitively deduplicated strings.
 function Config.ParseCommaList(str, isSecretFn)
 	local result = {}
@@ -408,6 +422,11 @@ function Config:HandleSlashCommand(msg)
 		if addon.OpenBlizzardChannelsFrame then
 			addon:OpenBlizzardChannelsFrame()
 		end
+	elseif action == "fixchannels" or action == "sortchannels" then
+		if addon.OrganizeDefaultChannels then
+			local count, status = addon:OrganizeDefaultChannels(true)
+			printOrganizeResult(count, status)
+		end
 	elseif action == "sidebar" then
 		local modeArg = string_lower(rest or "")
 		if (modeArg == "compact" or modeArg == "icon" or modeArg == "mini") and addon.SetSidebarMode then
@@ -452,7 +471,7 @@ function Config:HandleSlashCommand(msg)
 			Settings.OpenToCategory(self.categoryID)
 		end
 	else
-		printMsg("Commands: /oyster show | hide | reset | minimap | keywords [...] | mentions [...] | channels | sidebar | group | utilityalpha <0-100> | defaultchat | toast [unlock] | config")
+		printMsg("Commands: /oyster show | hide | reset | minimap | keywords [...] | mentions [...] | channels | fixchannels | sidebar | group | utilityalpha <0-100> | defaultchat | toast [unlock] | config")
 	end
 end
 
@@ -510,6 +529,9 @@ function Config:RefreshPanel()
 	end
 	if c.bgNativeCheck and addon.IsUseNativeChatInBG then
 		c.bgNativeCheck:SetChecked(addon:IsUseNativeChatInBG())
+	end
+	if c.autoOrganizeChannelsCheck and addon.IsAutoOrganizeDefaultChannels then
+		c.autoOrganizeChannelsCheck:SetChecked(addon:IsAutoOrganizeDefaultChannels())
 	end
 	if c.dmDismissBox then
 		c.dmDismissBox:SetText(tostring(addon:GetDMAutoDismissSeconds()))
@@ -669,9 +691,17 @@ function Config:RegisterSettingsPanel(addon)
 	bgNativeCheck:SetPoint("TOPLEFT", splitUtilityCheck, "BOTTOMLEFT", 0, 2)
 	controls.bgNativeCheck = bgNativeCheck
 
+	local autoOrganizeChannelsCheck = createCheckbox(panel, "Auto-organize default channels (/1 General, /2 Trade, /3 LocalDefense)", function(checked)
+		if addon.SetAutoOrganizeDefaultChannels then
+			addon:SetAutoOrganizeDefaultChannels(checked)
+		end
+	end)
+	autoOrganizeChannelsCheck:SetPoint("TOPLEFT", bgNativeCheck, "BOTTOMLEFT", 0, 2)
+	controls.autoOrganizeChannelsCheck = autoOrganizeChannelsCheck
+
 	-- Numeric Settings
 	local timingHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	timingHeader:SetPoint("TOPLEFT", bgNativeCheck, "BOTTOMLEFT", 2, -10)
+	timingHeader:SetPoint("TOPLEFT", autoOrganizeChannelsCheck, "BOTTOMLEFT", 2, -10)
 	timingHeader:SetText("Timers, Opacity & History")
 
 	local dmLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -930,6 +960,14 @@ function Config:RegisterSettingsPanel(addon)
 		end
 	end)
 	unhideBtn:SetPoint("LEFT", newGroupBtn, "RIGHT", 8, 0)
+
+	local fixChannelsBtn = createClassicButton(panel, "Fix Channels", 96, 22, function()
+		if addon.OrganizeDefaultChannels then
+			local count, status = addon:OrganizeDefaultChannels(true)
+			printOrganizeResult(count, status)
+		end
+	end)
+	fixChannelsBtn:SetPoint("LEFT", unhideBtn, "RIGHT", 8, 0)
 
 	panel:SetScript("OnShow", function()
 		self:RefreshPanel()

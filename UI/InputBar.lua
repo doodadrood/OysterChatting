@@ -136,7 +136,7 @@ local function resolveSlashCommand(text)
 	end
 	if hash_EmoteTokenList and type(hash_EmoteTokenList[cmdUpper]) == "string" and type(DoEmote) == "function" then
 		local emoteToken = hash_EmoteTokenList[cmdUpper]
-		return "SAFE", function(emoteArgs)
+		return "EMOTE", function(emoteArgs)
 			DoEmote(emoteToken, (emoteArgs ~= "" and emoteArgs) or nil)
 		end, cmdRaw, args
 	end
@@ -494,8 +494,8 @@ function InputBar:Create(parent, addon)
 			end
 			if self.inCombat or (InCombatLockdown and InCombatLockdown()) then
 				local kind, handler, cmdRaw, args = resolveSlashCommand(text)
-				if kind == "SAFE" and type(handler) == "function" then
-					if self.pendingCombatSlash ~= text then
+				if (kind == "EMOTE" or kind == "SAFE") and type(handler) == "function" then
+					if kind == "SAFE" and self.pendingCombatSlash ~= text then
 						self.pendingCombatSlash = text
 						if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
 							DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r You're in combat - are you sure you want to run \"" .. text .. "\"? Press Enter again to proceed (Esc to cancel).")
@@ -540,7 +540,7 @@ function InputBar:Create(parent, addon)
 				-- Post-BG: Blizzard's box still holds secret values, so don't drive it from addon code.
 				-- Run addon/safe slash handlers directly; otherwise ask for native chat.
 				local kind, handler, cmdRaw, args = resolveSlashCommand(text)
-				if kind == "SAFE" and type(handler) == "function" then
+				if (kind == "SAFE" or kind == "EMOTE") and type(handler) == "function" then
 					self.executingSilentSlash = true
 					pcall(handler, args or "", ChatFrame1EditBox)
 					self.executingSilentSlash = false

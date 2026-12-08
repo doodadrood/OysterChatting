@@ -58,6 +58,7 @@ local function loadCoreModules()
 	local files = {
 		"Core/History.lua",
 		"Core/Router.lua",
+		"Core/ChannelOrganizer.lua",
 		"Core/SlashParser.lua",
 		"Core/KeywordMatcher.lua",
 		"Core/AutoComplete.lua",
@@ -104,6 +105,7 @@ end
 local ns, leakedGlobals = loadCoreModules()
 local History = ns.History
 local Router = ns.Router
+local ChannelOrganizer = ns.ChannelOrganizer
 local SlashParser = ns.SlashParser
 local KeywordMatcher = ns.KeywordMatcher
 local AutoComplete = ns.AutoComplete
@@ -115,6 +117,7 @@ runTest("Core modules load cleanly with zero global pollution", function()
 	assertEqual(#leakedGlobals, 0, "unexpected globals leaked: " .. table.concat(leakedGlobals, ", "))
 	assertNotNil(History, "ns.History missing")
 	assertNotNil(Router, "ns.Router missing")
+	assertNotNil(ChannelOrganizer, "ns.ChannelOrganizer missing")
 	assertNotNil(SlashParser, "ns.SlashParser missing")
 	assertNotNil(KeywordMatcher, "ns.KeywordMatcher missing")
 	assertNotNil(AutoComplete, "ns.AutoComplete missing")
@@ -5479,14 +5482,12 @@ runTest("Router + SlashParser + Config + Init + InputBar: full player, NPC, and 
 		testNs:SelectChannel("HOME")
 		assertEqual(testNs.inputBar.target.chatType, "GUILD", "HOME restores GUILD target")
 
-		-- Combat: /bow uses OysterChat 2-step SAFE confirmation and calls DoEmote("BOW", target)
+		-- Combat: /bow executes DoEmote("BOW", target) immediately without 2-step confirmation
 		inCombat = true
 		testNs.inputBar:OnCombatStart()
 		testNs.inputBar:Focus("/bow Thrall")
 		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
-		assertEqual(#doEmotes, 0, "1st Enter prompts confirmation in combat")
-		testNs.inputBar.editBox:GetScript("OnEnterPressed")(testNs.inputBar.editBox)
-		assertEqual(#doEmotes, 1, "2nd Enter executes DoEmote in combat")
+		assertEqual(#doEmotes, 1, "1st Enter executes DoEmote immediately in combat")
 		assertEqual(doEmotes[1].token, "BOW")
 		assertEqual(doEmotes[1].target, "Thrall")
 	end)
@@ -11412,6 +11413,493 @@ runTest("Init + MainFrame + Config: BG Native Chat Mode collapses to banner, doc
 	_G.ChatFrame1 = savedChatFrame1
 	_G.ChatFrame1EditBox = savedChatFrame1EditBox
 	_G.SetOverrideBindingClick, _G.ClearOverrideBindings, _G.GetBindingKey = savedSOBC, savedCOB, savedGBK
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- 8. Default Channel Auto-Organizer Tests
+--------------------------------------------------------------------------------
+runTest("ChannelOrganizer: classifies default channels vs custom channels without substring false positives", function()
+	assertEqual(ChannelOrganizer.GetChannelPriority("General - Elwynn Forest"), 1)
+	assertEqual(ChannelOrganizer.GetChannelPriority("2. Trade - Stormwind City"), 2)
+	assertEqual(ChannelOrganizer.GetChannelPriority("LocalDefense - Westfall"), 3)
+	assertEqual(ChannelOrganizer.GetChannelPriority("LookingForGroup"), 4)
+	assertEqual(ChannelOrganizer.GetChannelPriority("4. Trade (Services) - City"), 5)
+	assertEqual(ChannelOrganizer.GetChannelPriority("Services"), 5)
+	assertEqual(ChannelOrganizer.GetChannelPriority("WorldDefense"), 6)
+	assertEqual(ChannelOrganizer.GetChannelPriority("GuildRecruitment - City"), 7)
+	assertEqual(ChannelOrganizer.GetChannelPriority("Newcomer Chat"), 8)
+
+	-- Localized globals fallback
+	local deGlobals = { GENERAL = "Allgemein", TRADE = "Handel", LOCAL_DEFENSE = "LokaleVerteidigung" }
+	assertEqual(ChannelOrganizer.GetChannelPriority("Allgemein - Sturmwind", nil, deGlobals), 1)
+	assertEqual(ChannelOrganizer.GetChannelPriority("Handel - Sturmwind", nil, deGlobals), 2)
+	assertEqual(ChannelOrganizer.GetChannelPriority("LokaleVerteidigung - Wald von Elwynn", nil, deGlobals), 3)
+
+	-- Custom / addon channels must NOT match default priorities
+	assertNil(ChannelOrganizer.GetChannelPriority("ThiccFishing"), "ThiccFishing is custom")
+	assertNil(ChannelOrganizer.GetChannelPriority("TradeGuild"), "TradeGuild is custom")
+	assertNil(ChannelOrganizer.GetChannelPriority("GeneralChat"), "GeneralChat is custom")
+	assertNil(ChannelOrganizer.GetChannelPriority("MyServices"), "MyServices is custom")
+	assertNil(ChannelOrganizer.GetChannelPriority("GeneralDiscussion"), "GeneralDiscussion is custom")
+end)
+
+runTest("ChannelOrganizer: PlanSwaps restores hijacked slots, keeps custom order, skips gaps, and handles disabled", function()
+	local function applySwaps(slotMap, swaps)
+		for _, pair in ipairs(swaps) do
+			local a, b = pair[1], pair[2]
+			slotMap[a], slotMap[b] = slotMap[b], slotMap[a]
+		end
+		return slotMap
+	end
+
+	-- 1. Hijacked /1 by ThiccFishing
+	local hijacked = ChannelOrganizer.ParseChannelList({
+		1, "ThiccFishing", false,
+		2, "General - Stormwind City", false,
+		3, "Trade - City", false,
+		4, "LocalDefense - Stormwind City", false,
+	})
+	local swaps, desired = ChannelOrganizer.PlanSwaps(hijacked)
+	assertEqual(#swaps, 3)
+	local result = applySwaps({
+		[1] = "ThiccFishing",
+		[2] = "General - Stormwind City",
+		[3] = "Trade - City",
+		[4] = "LocalDefense - Stormwind City",
+	}, swaps)
+	assertEqual(result[1], "General - Stormwind City")
+	assertEqual(result[2], "Trade - City")
+	assertEqual(result[3], "LocalDefense - Stormwind City")
+	assertEqual(result[4], "ThiccFishing")
+	assertEqual(desired[1].index, 1)
+	assertEqual(desired[4].name, "ThiccFishing")
+
+	-- 2. Multiple custom channels preserve relative order
+	local multiCustom = {
+		{ index = 1, name = "CustomA", disabled = false },
+		{ index = 2, name = "CustomB", disabled = false },
+		{ index = 3, name = "Trade - City", disabled = false },
+		{ index = 4, name = "General - Orgrimmar", disabled = false },
+	}
+	local swaps2 = ChannelOrganizer.PlanSwaps(multiCustom)
+	local result2 = applySwaps({
+		[1] = "CustomA",
+		[2] = "CustomB",
+		[3] = "Trade - City",
+		[4] = "General - Orgrimmar",
+	}, swaps2)
+	assertEqual(result2[1], "General - Orgrimmar")
+	assertEqual(result2[2], "Trade - City")
+	assertEqual(result2[3], "CustomA")
+	assertEqual(result2[4], "CustomB")
+
+	-- 3. Occupied slot gaps (slot 2 empty): never swap with empty slot 2
+	local gapped = {
+		{ index = 1, name = "ThiccFishing", disabled = false },
+		{ index = 3, name = "General - Elwynn Forest", disabled = false },
+		{ index = 4, name = "LocalDefense - Elwynn Forest", disabled = false },
+	}
+	local swaps3 = ChannelOrganizer.PlanSwaps(gapped)
+	for _, pair in ipairs(swaps3) do
+		assertTrue(pair[1] ~= 2 and pair[2] ~= 2, "must never swap with unoccupied slot 2")
+	end
+	local result3 = applySwaps({
+		[1] = "ThiccFishing",
+		[3] = "General - Elwynn Forest",
+		[4] = "LocalDefense - Elwynn Forest",
+	}, swaps3)
+	assertEqual(result3[1], "General - Elwynn Forest")
+	assertEqual(result3[3], "LocalDefense - Elwynn Forest")
+	assertEqual(result3[4], "ThiccFishing")
+
+	-- 4. Disabled Trade channel still moves into /2
+	local withDisabled = ChannelOrganizer.ParseChannelList({
+		1, "ThiccFishing", false,
+		2, "LocalDefense - Elwynn Forest", false,
+		3, "Trade - City", true,
+		4, "General - Elwynn Forest", false,
+	})
+	assertTrue(withDisabled[3].disabled, "ParseChannelList preserves disabled flag")
+	local swaps4 = ChannelOrganizer.PlanSwaps(withDisabled)
+	local result4 = applySwaps({
+		[1] = "ThiccFishing",
+		[2] = "LocalDefense - Elwynn Forest",
+		[3] = "Trade - City",
+		[4] = "General - Elwynn Forest",
+	}, swaps4)
+	assertEqual(result4[1], "General - Elwynn Forest")
+	assertEqual(result4[2], "Trade - City")
+	assertEqual(result4[3], "LocalDefense - Elwynn Forest")
+	assertEqual(result4[4], "ThiccFishing")
+
+	-- 5. Already ordered returns 0 swaps
+	local orderedSwaps = ChannelOrganizer.PlanSwaps({
+		{ index = 1, name = "General - Stormwind City", disabled = false },
+		{ index = 2, name = "Trade - City", disabled = false },
+		{ index = 3, name = "LocalDefense - Stormwind City", disabled = false },
+		{ index = 4, name = "ThiccFishing", disabled = false },
+	})
+	assertEqual(#orderedSwaps, 0)
+end)
+
+runTest("ChannelOrganizer: guards secret values with zero string calls", function()
+	local secretProxy = makeSecretProxy("channel")
+	local secretStr = "__SECRET_CHAN__"
+
+	local origLower = string.lower
+	local origMatch = string.match
+	local origGsub = string.gsub
+	local stringCalls = 0
+
+	string.lower = function(...) stringCalls = stringCalls + 1; return origLower(...) end
+	string.match = function(...) stringCalls = stringCalls + 1; return origMatch(...) end
+	string.gsub = function(...) stringCalls = stringCalls + 1; return origGsub(...) end
+
+	local ok, err = pcall(function()
+		local spyNs = {}
+		local chunk, loadErr = loadfile("Core/ChannelOrganizer.lua")
+		assertNotNil(chunk, loadErr)
+		chunk("OysterChat", spyNs)
+		local SpiedCO = spyNs.ChannelOrganizer
+		assertNotNil(SpiedCO)
+		local isSecret = function(v) return v == secretProxy or v == secretStr end
+
+		stringCalls = 0
+		assertNil(SpiedCO.GetChannelPriority(secretProxy, isSecret))
+		assertNil(SpiedCO.GetChannelPriority(secretStr, isSecret))
+
+		local parsed = SpiedCO.ParseChannelList({
+			secretProxy, "General", false,
+			1, secretStr, false,
+			2, "General - Elwynn", secretProxy,
+		}, isSecret)
+		assertEqual(#parsed, 1, "only non-secret entry parsed")
+		assertEqual(parsed[1].index, 2)
+		assertFalse(parsed[1].disabled)
+
+		local swaps = SpiedCO.PlanSwaps({
+			{ index = 1, name = secretStr },
+			{ index = secretProxy, name = "Trade" },
+		}, isSecret)
+		assertEqual(#swaps, 0)
+		assertEqual(SpiedCO.BuildSignature({
+			{ index = 1, name = secretStr },
+			{ index = secretProxy, name = "Trade" },
+		}, isSecret), "")
+		assertEqual(stringCalls, 0, "zero string calls on secret inputs")
+	end)
+
+	string.lower = origLower
+	string.match = origMatch
+	string.gsub = origGsub
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("Init + Config: autoOrganizeDefaultChannels default-on, combat deferral, throttle, fallback, and /oyster fixchannels", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedSwapLocal = _G.SwapChatChannelByLocalID
+	local savedGetChannelList = _G.GetChannelList
+	local savedGetTime = _G.GetTime
+	local savedCTimer = _G.C_Timer
+	local savedSettings = _G.Settings
+	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
+	local savedAddOns = _G.C_AddOns
+
+	local inCombat = false
+	local nowTime = 100
+	local noopSwaps = false
+	local swapCalls = {}
+	local legacySwapCalls = {}
+	local printedMsgs = {}
+	local eventFrame = nil
+	local pendingTimers = {}
+
+	local channelsState = {
+		{ index = 1, name = "ThiccFishing", disabled = false },
+		{ index = 2, name = "General - Stormwind City", disabled = false },
+		{ index = 3, name = "Trade - City", disabled = false },
+		{ index = 4, name = "LocalDefense - Stormwind City", disabled = false },
+	}
+
+	local function resetHijackedState()
+		channelsState = {
+			{ index = 1, name = "ThiccFishing", disabled = false },
+			{ index = 2, name = "General - Stormwind City", disabled = false },
+			{ index = 3, name = "Trade - City", disabled = false },
+			{ index = 4, name = "LocalDefense - Stormwind City", disabled = false },
+		}
+	end
+
+	local function swapInState(a, b)
+		if noopSwaps then
+			return
+		end
+		local idxA, idxB
+		for i, ch in ipairs(channelsState) do
+			if ch.index == a then idxA = i end
+			if ch.index == b then idxB = i end
+		end
+		if idxA and idxB then
+			channelsState[idxA].index, channelsState[idxB].index = channelsState[idxB].index, channelsState[idxA].index
+			table.sort(channelsState, function(x, y) return x.index < y.index end)
+		end
+	end
+
+	local function noop() end
+	local function makeMockWidget()
+		local scripts = {}
+		local w = { shown = true, text = "", checked = false, points = {} }
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetChecked = function(self, v) self.checked = v and true or false end
+		w.GetChecked = function(self) return self.checked end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.HasFocus = function() return false end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, IsShown = function() return false end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 80 end,
+				Show = noop, Hide = noop, IsShown = function() return true end,
+			}
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" then
+					return noop
+				end
+			end,
+		})
+		return w
+	end
+
+	_G.CreateFrame = function()
+		local f = makeMockWidget()
+		local origSetScript = f.SetScript
+		f.SetScript = function(self, ev, fn)
+			origSetScript(self, ev, fn)
+			if ev == "OnEvent" then
+				eventFrame = self
+			end
+		end
+		return f
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.GetTime = function() return nowTime end
+	_G.C_Timer = {
+		After = function(delay, fn)
+			table.insert(pendingTimers, { delay = delay, fn = fn })
+		end,
+	}
+	_G.C_AddOns = { GetAddOnMetadata = function() return "0.4.15" end }
+	_G.Settings = {
+		RegisterCanvasLayoutCategory = function(panel) return { GetID = function() return 99 end, panel = panel } end,
+		RegisterAddOnCategory = noop,
+		OpenToCategory = noop,
+	}
+	_G.DEFAULT_CHAT_FRAME = {
+		AddMessage = function(_, msg) table.insert(printedMsgs, msg) end,
+	}
+	_G.GetChannelList = function()
+		local flat = {}
+		for _, ch in ipairs(channelsState) do
+			table.insert(flat, ch.index)
+			table.insert(flat, ch.name)
+			table.insert(flat, ch.disabled)
+		end
+		return unpack(flat)
+	end
+	_G.C_ChatInfo = {
+		InChatMessagingLockdown = function() return false end,
+		SwapChatChannelsByChannelIndex = function(a, b)
+			table.insert(swapCalls, { a, b })
+			swapInState(a, b)
+		end,
+	}
+	_G.SwapChatChannelByLocalID = function(a, b)
+		table.insert(legacySwapCalls, { a, b })
+		swapInState(a, b)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			ChannelOrganizer = ChannelOrganizer,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 1. Default-on option and settings checkbox
+		assertTrue(testNs.DEFAULT_DB.profile.autoOrganizeDefaultChannels, "DEFAULT_DB enables autoOrganizeDefaultChannels by default")
+		assertTrue(testNs:IsAutoOrganizeDefaultChannels(), "autoOrganizeDefaultChannels defaults to true")
+		testNs.Config:RefreshPanel()
+		assertTrue(testNs.Config.panelControls.autoOrganizeChannelsCheck:GetChecked(), "Settings checkbox starts checked")
+
+		-- 2. Reorganize hijacked /1 ThiccFishing via C_ChatInfo.SwapChatChannelsByChannelIndex
+		local count, status = testNs:OrganizeDefaultChannels(false)
+		assertEqual(status, "reorganized")
+		assertEqual(count, 3)
+		assertEqual(#swapCalls, 3)
+		assertEqual(testNs.joinedChannelsByIndex[1].name, "General - Stormwind City")
+		assertEqual(testNs.joinedChannelsByIndex[2].name, "Trade - City")
+		assertEqual(testNs.joinedChannelsByIndex[3].name, "LocalDefense - Stormwind City")
+		assertEqual(testNs.joinedChannelsByIndex[4].name, "ThiccFishing")
+
+		-- 3. Disabled setting skips automatic organize, while force / slash still works
+		resetHijackedState()
+		swapCalls = {}
+		testNs:SetAutoOrganizeDefaultChannels(false)
+		local dCount, dStatus = testNs:OrganizeDefaultChannels(false)
+		assertEqual(dStatus, "disabled")
+		assertEqual(dCount, 0)
+		assertEqual(#swapCalls, 0)
+
+		testNs.Config:HandleSlashCommand("fixchannels")
+		assertEqual(#swapCalls, 3, "/oyster fixchannels works even when auto-organize is disabled")
+		assertEqual(testNs.joinedChannelsByIndex[1].name, "General - Stormwind City")
+
+		-- 4. Fallback to SwapChatChannelByLocalID when C_ChatInfo.SwapChatChannelsByChannelIndex is absent
+		resetHijackedState()
+		_G.C_ChatInfo.SwapChatChannelsByChannelIndex = nil
+		legacySwapCalls = {}
+		local fCount, fStatus = testNs:OrganizeDefaultChannels(true)
+		assertEqual(fStatus, "reorganized")
+		assertEqual(fCount, 3)
+		assertEqual(#legacySwapCalls, 3)
+		assertEqual(testNs.joinedChannelsByIndex[1].name, "General - Stormwind City")
+
+		-- Restore modern swap API
+		_G.C_ChatInfo.SwapChatChannelsByChannelIndex = function(a, b)
+			table.insert(swapCalls, { a, b })
+			swapInState(a, b)
+		end
+
+		-- 5. Combat deferral + PLAYER_REGEN_ENABLED resume
+		resetHijackedState()
+		swapCalls = {}
+		pendingTimers = {}
+		testNs:SetAutoOrganizeDefaultChannels(true)
+		assertTrue(testNs.joinedChannelsByIndex[1].name == "General - Stormwind City")
+
+		resetHijackedState()
+		swapCalls = {}
+		inCombat = true
+		local cCount, cStatus = testNs:OrganizeDefaultChannels(false)
+		assertEqual(cStatus, "combat")
+		assertEqual(cCount, 0)
+		assertTrue(testNs.pendingChannelOrganize, "pendingChannelOrganize set during combat")
+
+		inCombat = false
+		nowTime = 106
+		local onEvent = eventFrame:GetScript("OnEvent")
+		onEvent(eventFrame, "PLAYER_REGEN_ENABLED")
+		assertFalse(testNs.pendingChannelOrganize, "pendingChannelOrganize cleared on combat end")
+		assertTrue(#pendingTimers >= 1, "combat end schedules channel organize")
+		pendingTimers[#pendingTimers].fn()
+		assertEqual(#swapCalls, 3, "deferred channel organize runs after combat")
+		assertEqual(testNs.joinedChannelsByIndex[1].name, "General - Stormwind City")
+
+		-- 6. Loop-prevention throttle when swaps do not change channel order
+		resetHijackedState()
+		noopSwaps = true
+		swapCalls = {}
+		nowTime = 112
+		local t1Count, t1Status = testNs:OrganizeDefaultChannels(false)
+		assertEqual(t1Status, "reorganized")
+		assertEqual(t1Count, 3)
+		assertEqual(#swapCalls, 3)
+
+		nowTime = 113 -- within 5s window
+		local t2Count, t2Status = testNs:OrganizeDefaultChannels(false)
+		assertEqual(t2Status, "throttled", "identical signature within 5s is throttled")
+		assertEqual(t2Count, 0)
+		assertEqual(#swapCalls, 3, "no duplicate swaps while throttled")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.SwapChatChannelByLocalID = savedSwapLocal
+	_G.GetChannelList = savedGetChannelList
+	_G.GetTime = savedGetTime
+	_G.C_Timer = savedCTimer
+	_G.Settings = savedSettings
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
+	_G.C_AddOns = savedAddOns
 
 	if not ok then
 		error(err, 2)

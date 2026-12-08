@@ -258,6 +258,7 @@ local DEFAULT_DB = {
 		customGroups = {},
 		nextGroupId = 1,
 		guildNotificationsInGuildChat = true,
+		autoOrganizeDefaultChannels = true,
 		utilityAlpha = 0.40,
 		sidebarCollapsed = false,
 		sidebarMode = nil,
@@ -3219,6 +3220,101 @@ function ns:SetGuildNotificationsInGuildChat(enabled)
 	end
 end
 
+function ns:IsAutoOrganizeDefaultChannels()
+	if self.db and self.db.profile and self.db.profile.autoOrganizeDefaultChannels ~= nil then
+		return self.db.profile.autoOrganizeDefaultChannels == true
+	end
+	return true
+end
+
+function ns:SetAutoOrganizeDefaultChannels(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.autoOrganizeDefaultChannels = flag
+	end
+	if flag then
+		self:OrganizeDefaultChannels(false)
+	end
+	return flag
+end
+
+function ns:OrganizeDefaultChannels(force)
+	if not force and not self:IsAutoOrganizeDefaultChannels() then
+		return 0, "disabled"
+	end
+	if (InCombatLockdown and InCombatLockdown()) or (self.IsChatMessagingLockdown and self:IsChatMessagingLockdown()) then
+		self.pendingChannelOrganize = true
+		return 0, "combat"
+	end
+	if self.isOrganizingChannels then
+		return 0, "busy"
+	end
+	if not ns.ChannelOrganizer then
+		return 0, "unsupported"
+	end
+
+	local raw = {}
+	if GetChannelList then
+		local ok, list = pcall(function()
+			return { GetChannelList() }
+		end)
+		if ok and type(list) == "table" then
+			raw = list
+		end
+	end
+
+	local channels = ns.ChannelOrganizer.ParseChannelList(raw, ns.IsSecret)
+	local swaps = ns.ChannelOrganizer.PlanSwaps(channels, ns.IsSecret)
+	if #swaps == 0 then
+		self.pendingChannelOrganize = false
+		self.lastOrganizeSig = nil
+		return 0, "ordered"
+	end
+
+	local sig = ns.ChannelOrganizer.BuildSignature(channels, ns.IsSecret)
+	local now = (type(GetTime) == "function" and GetTime()) or (time and time()) or 0
+	if not force and self.lastOrganizeSig == sig and (now - (self.lastOrganizeTime or 0)) < 5 then
+		return 0, "throttled"
+	end
+
+	local swapFn = (C_ChatInfo and C_ChatInfo.SwapChatChannelsByChannelIndex) or SwapChatChannelByLocalID
+	if type(swapFn) ~= "function" then
+		return 0, "unsupported"
+	end
+
+	self.isOrganizingChannels = true
+	self.lastOrganizeSig = sig
+	self.lastOrganizeTime = now
+	self.pendingChannelOrganize = false
+
+	pcall(function()
+		for _, pair in ipairs(swaps) do
+			pcall(swapFn, pair[1], pair[2])
+		end
+	end)
+
+	self.isOrganizingChannels = false
+	self:RefreshJoinedChannels()
+	return #swaps, "reorganized"
+end
+
+function ns:ScheduleChannelOrganize(delay)
+	if not self:IsAutoOrganizeDefaultChannels() or self.isOrganizingChannels then
+		return
+	end
+	self.channelOrganizeToken = (self.channelOrganizeToken or 0) + 1
+	local token = self.channelOrganizeToken
+	if C_Timer and C_Timer.After then
+		C_Timer.After(delay or 0.6, function()
+			if self.channelOrganizeToken == token and self:IsAutoOrganizeDefaultChannels() then
+				self:OrganizeDefaultChannels(false)
+			end
+		end)
+	else
+		self:OrganizeDefaultChannels(false)
+	end
+end
+
 function ns:GetUtilityAlpha()
 	if self.db and self.db.profile and type(self.db.profile.utilityAlpha) == "number" then
 		return self.db.profile.utilityAlpha
@@ -6122,6 +6218,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 		ns:RefreshGroupRosterCache()
 		ns:RefreshJoinedChannels()
+		ns:ScheduleChannelOrganize(1.5)
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0, function()
 				if ns.uiInitialized then
@@ -6159,6 +6256,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:RefreshDMOnlineStatuses()
 	elseif event == "CHANNEL_UI_UPDATE" or event == "CHAT_MSG_CHANNEL_NOTICE" then
 		ns:RefreshJoinedChannels()
+		ns:ScheduleChannelOrganize(0.6)
 	elseif event == "UPDATE_CHAT_WINDOWS" or event == "UPDATE_FLOATING_CHAT_WINDOWS" then
 		ns:ApplyDefaultChatSuppression()
 	elseif event == "UPDATE_BINDINGS" then
@@ -6186,6 +6284,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		end
 		if ns.pendingBGNativeLayoutSync then
 			ns:SyncBGNativeChatLayout()
+		end
+		if ns.pendingChannelOrganize then
+			ns.pendingChannelOrganize = false
+			ns:ScheduleChannelOrganize(0.2)
 		end
 	else
 		ns:HandleChatEvent(event, ...)
