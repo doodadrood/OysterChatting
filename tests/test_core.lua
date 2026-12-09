@@ -13049,6 +13049,181 @@ runTest("Init + Config: raid target icons ({skull}, {moon}, {rt1}-{rt8}) and tog
 		error(err, 2)
 	end
 end)
+
+runTest("Router + Init: CHAT_MSG_COMMUNITIES_CHANNEL routes to community channel & Home with friendly club name", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedSettings = _G.Settings
+	local savedAddOns = _G.C_AddOns
+	local savedGetTime = _G.GetTime
+	local savedCTimer = _G.C_Timer
+	local savedGetChannelList = _G.GetChannelList
+	local savedClub = _G.C_Club
+
+	local function noop() end
+
+	local function makeMockWidget()
+		local scripts = {}
+		local w = { shown = true, checked = false, text = "", focused = false, messages = {} }
+		w.SetScript = function(self, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(self, ev) return scripts[ev] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetText = function(self, t) self.text = t or "" end
+		w.GetText = function(self) return self.text end
+		w.AddMessage = function(self, msg) table.insert(self.messages, msg) end
+		w.Clear = function(self) self.messages = {} end
+		w.HasFocus = function(self) return self.focused end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, IsShown = function() return false end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 80 end,
+				Show = noop, Hide = noop, IsShown = function() return true end,
+			}
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" then
+					return noop
+				end
+			end,
+		})
+		return w
+	end
+
+	_G.CreateFrame = function() return makeMockWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.GetTime = function() return 100 end
+	_G.C_Timer = { After = function(_, fn) fn() end }
+	_G.C_AddOns = { GetAddOnMetadata = function() return "0.4.22" end }
+	_G.Settings = {
+		RegisterCanvasLayoutCategory = function(panel) return { GetID = function() return 99 end, panel = panel } end,
+		RegisterAddOnCategory = noop,
+		OpenToCategory = noop,
+	}
+	_G.GetChannelList = function()
+		return 7, "Community:505952661:1", false
+	end
+	_G.C_Club = {
+		GetClubInfo = function(clubId)
+			if clubId == 505952661 then
+				return { name = "Wzrd Rock", shortName = "Wzrd Rock" }
+			end
+		end,
+		GetStreamInfo = function(clubId, streamId)
+			if clubId == 505952661 and streamId == 1 then
+				return { name = "General" }
+			end
+		end,
+	}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			ChannelOrganizer = ChannelOrganizer,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:RefreshJoinedChannels()
+
+		-- 1. Friendly name resolved for Community:505952661:1
+		assertEqual(testNs.ResolveCommunityChannelName("Community:505952661:1"), "Wzrd Rock - General")
+		assertEqual(testNs.joinedChannelsByIndex[7].name, "Wzrd Rock - General", "joined channel uses friendly community name")
+		local commId = testNs.joinedChannelsByIndex[7].channelId
+		assertEqual(commId, "CUSTOM:community:505952661:1")
+
+		-- 2. CHAT_MSG_COMMUNITIES_CHANNEL routes to both community channel and Home (active view)
+		testNs:HandleChatEvent("CHAT_MSG_COMMUNITIES_CHANNEL", "Test community message", "Pulleda Hammy", "", "7. Community:505952661:1", "", "", 0, 7, "Community:505952661:1", 0, 1)
+		local commHist = testNs.history:Get(commId)
+		assertEqual(#commHist, 1, "community channel recorded message")
+		assertEqual(commHist[1].text, "Test community message")
+
+		-- 3. Active Home view renders the community message with friendly tag [Wzrd Rock - General]
+		local homeMsgs = testNs.messagePane.scrollFrame.messages
+		assertEqual(#homeMsgs, 1, "Home view rendered community message")
+		assertTrue(string.find(homeMsgs[1], "Test community message", 1, true) ~= nil, "Home view shows message text")
+		assertTrue(string.find(homeMsgs[1], "[Wzrd Rock - General]", 1, true) ~= nil, "formatted tag shows friendly community name")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.Settings = savedSettings
+	_G.C_AddOns = savedAddOns
+	_G.GetTime = savedGetTime
+	_G.C_Timer = savedCTimer
+	_G.GetChannelList = savedGetChannelList
+	_G.C_Club = savedClub
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

@@ -24,6 +24,7 @@ local CHAT_EVENTS = {
 	"CHAT_MSG_AFK",
 	"CHAT_MSG_DND",
 	"CHAT_MSG_CHANNEL",
+	"CHAT_MSG_COMMUNITIES_CHANNEL",
 	"CHAT_MSG_LOOT",
 	"CHAT_MSG_COMBAT_XP_GAIN",
 	"CHAT_MSG_MONEY",
@@ -55,6 +56,7 @@ local FALLBACK_COLORS = {
 	CHAT_MSG_AFK = { r = 0.90, g = 0.72, b = 0.40 },
 	CHAT_MSG_DND = { r = 0.90, g = 0.72, b = 0.40 },
 	CHAT_MSG_CHANNEL = { r = 1.00, g = 0.75, b = 0.75 },
+	CHAT_MSG_COMMUNITIES_CHANNEL = { r = 1.00, g = 0.75, b = 0.75 },
 	CHAT_MSG_LOOT = { r = 0.00, g = 0.67, b = 0.00 },
 	CHAT_MSG_COMBAT_XP_GAIN = { r = 0.44, g = 0.44, b = 1.00 },
 	CHAT_MSG_MONEY = { r = 1.00, g = 1.00, b = 0.00 },
@@ -616,7 +618,7 @@ function ns:IsInInstanceGroup()
 end
 
 function ns:GetChatColor(event, channelIndex, worldCategory)
-	if event == "CHAT_MSG_CHANNEL" then
+	if event == "CHAT_MSG_CHANNEL" or event == "CHAT_MSG_COMMUNITIES_CHANNEL" then
 		if ChatTypeInfo and not ns.IsSecret(channelIndex) and type(channelIndex) == "number" and channelIndex > 0 then
 			local info = ChatTypeInfo["CHANNEL" .. tostring(channelIndex)]
 			if info and type(info.r) == "number" and type(info.g) == "number" and type(info.b) == "number" then
@@ -1042,11 +1044,12 @@ function ns.FormatEntry(entry)
 		tag = "|Hoysterchan:" .. sendTarget.chatType .. "::" .. sendTarget.label .. "|h" .. tag .. "|h"
 	elseif entry.event == "CHAT_MSG_SYSTEM" and entry.sourceChannel == "GUILD_NOTICE" then
 		tag = "|Hoysterchan:GUILD::Guild|h[G]|h"
-	elseif entry.event == "CHAT_MSG_CHANNEL" then
+	elseif entry.event == "CHAT_MSG_CHANNEL" or entry.event == "CHAT_MSG_COMMUNITIES_CHANNEL" then
 		tag = WORLD_CATEGORY_TAGS[entry.sourceChannel]
 		if not tag then
 			if not ns.IsSecret(entry.channelName) and type(entry.channelName) == "string" and entry.channelName ~= "" then
-				tag = "[" .. entry.channelName .. "]"
+				local displayCh = ns.ResolveCommunityChannelName and ns.ResolveCommunityChannelName(entry.channelName) or entry.channelName
+				tag = "[" .. displayCh .. "]"
 			else
 				tag = "[World]"
 			end
@@ -3251,6 +3254,37 @@ function ns:IsGuildMemberName(name)
 	return self.guildMemberSet and self.guildMemberSet[string.lower(clean)] == true
 end
 
+function ns.ResolveCommunityChannelName(rawName)
+	if ns.IsSecret(rawName) or type(rawName) ~= "string" then
+		return rawName
+	end
+	local clubStr, streamStr = string.match(rawName, "^[Cc]ommunity:(%d+):(%d+)$")
+	if not clubStr or not streamStr or not C_Club then
+		return rawName
+	end
+	local clubId = tonumber(clubStr)
+	local streamId = tonumber(streamStr)
+	local clubName, streamName = nil, nil
+	if clubId and type(C_Club.GetClubInfo) == "function" then
+		local okC, info = pcall(C_Club.GetClubInfo, clubId)
+		if okC and type(info) == "table" and not ns.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
+			clubName = (not ns.IsSecret(info.shortName) and type(info.shortName) == "string" and info.shortName ~= "") and info.shortName or info.name
+		end
+	end
+	if clubId and streamId and type(C_Club.GetStreamInfo) == "function" then
+		local okS, sinfo = pcall(C_Club.GetStreamInfo, clubId, streamId)
+		if okS and type(sinfo) == "table" and not ns.IsSecret(sinfo.name) and type(sinfo.name) == "string" and sinfo.name ~= "" then
+			streamName = sinfo.name
+		end
+	end
+	if clubName and streamName then
+		return clubName .. " - " .. streamName
+	elseif clubName then
+		return clubName
+	end
+	return rawName
+end
+
 function ns:RefreshJoinedChannels()
 	local byIndex = {}
 	local customOrder = {}
@@ -3268,11 +3302,13 @@ function ns:RefreshJoinedChannels()
 					and not ns.IsSecret(name) and type(name) == "string" and name ~= ""
 				then
 					local cls = ns.Router.ClassifyChannel(name, ns.IsSecret)
+					local displayName = ns.ResolveCommunityChannelName(cls.cleanName or name)
+					local displayShort = ns.ResolveCommunityChannelName(cls.shortName or cls.cleanName or name)
 					byIndex[idx] = {
 						index = idx,
 						rawName = name,
-						name = cls.cleanName or name,
-						shortName = cls.shortName or cls.cleanName or name,
+						name = displayName,
+						shortName = displayShort,
 						isWorld = cls.isWorld == true,
 						channelId = cls.channelId,
 					}
@@ -3281,7 +3317,7 @@ function ns:RefreshJoinedChannels()
 						customMap[cls.channelId] = {
 							id = cls.channelId,
 							index = idx,
-							name = cls.cleanName,
+							name = displayName,
 							rawName = name,
 						}
 					end

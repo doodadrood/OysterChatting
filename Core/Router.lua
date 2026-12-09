@@ -750,7 +750,7 @@ function Router:Route(event, meta)
 		}
 	end
 
-	if event == "CHAT_MSG_CHANNEL" then
+	if event == "CHAT_MSG_CHANNEL" or event == "CHAT_MSG_COMMUNITIES_CHANNEL" then
 		local rawChannelName = meta.channelName
 		if checkSecret(self.isSecretFn, rawChannelName) or type(rawChannelName) ~= "string" or rawChannelName == "" then
 			return {
