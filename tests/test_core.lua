@@ -11272,6 +11272,7 @@ runTest("Init + MainFrame + Config: BG Native Chat Mode collapses to banner, doc
 	_G.GetBindingKey = function(binding)
 		if binding == "OPENCHAT" then return "ENTER" end
 		if binding == "OPENCHATSLASH" then return "/" end
+		if binding == "REPLY" then return "R" end
 	end
 
 	local origCF1Anchor = { "BOTTOMLEFT", _G.UIParent, "BOTTOMLEFT", 32, 95 }
@@ -11315,8 +11316,9 @@ runTest("Init + MainFrame + Config: BG Native Chat Mode collapses to banner, doc
 		assertFalse(testNs.mainFrame.bgModeBadge:IsShown(), "BG badge hidden outside BG")
 		assertEqual(testNs.mainFrame:GetFrameStrata(), "MEDIUM", "OysterChat strata MEDIUM outside BG")
 		assertEqual(overrides["ENTER"], "OysterChatOpenChatButton", "ENTER overridden outside BG")
+		assertEqual(overrides["R"], "OysterChatReplyButton", "REPLY overridden outside BG")
 
-		-- 2. Entering BG: collapses OysterChat to banner, drops strata to BACKGROUND, docks ChatFrame1 & un-suppresses it
+		-- 2. Entering BG: collapses OysterChat to banner, drops strata to BACKGROUND, un-suppresses ChatFrame1 without mutating anchors (zero layout taint)
 		inLockdown = true
 		testNs:RefreshChatLockdownState()
 		assertTrue(testNs:IsBGNativeChatModeActive(), "BG native chat mode active in BG")
@@ -11325,11 +11327,12 @@ runTest("Init + MainFrame + Config: BG Native Chat Mode collapses to banner, doc
 		assertEqual(testNs.mainFrame:GetFrameStrata(), "BACKGROUND", "OysterChat strata drops to BACKGROUND in BG")
 		assertEqual(_G.ChatFrame1:GetAlpha(), 1, "ChatFrame1 un-suppressed in BG")
 		assertTrue(_G.ChatFrame1:IsMouseEnabled(), "ChatFrame1 mouse enabled in BG")
-		assertEqual(_G.ChatFrame1.points[1][2], testNs.mainFrame.body, "ChatFrame1 anchored inside OysterChat body")
+		assertEqual(_G.ChatFrame1.points[1][2], _G.UIParent, "ChatFrame1 anchors never mutated (zero layout taint)")
 		assertEqual(_G.ChatFrame1EditBox.points[1][2], "ChatFrame1", "ChatFrame1EditBox anchors never mutated")
 		assertNil(overrides["ENTER"], "ENTER released to native chat in BG")
+		assertNil(overrides["R"], "REPLY released to native chat in BG")
 
-		-- 3. Leaving BG: restores OysterChat body, MEDIUM strata, original ChatFrame1 anchors/size, suppression, and ENTER override without /reload
+		-- 3. Leaving BG: restores OysterChat body, MEDIUM strata, suppression, and ENTER/REPLY overrides without /reload
 		inLockdown = false
 		testNs:RefreshChatLockdownState()
 		assertFalse(testNs:IsBGNativeChatModeActive(), "BG native chat mode deactivated on BG exit")
@@ -11337,11 +11340,18 @@ runTest("Init + MainFrame + Config: BG Native Chat Mode collapses to banner, doc
 		assertFalse(testNs.mainFrame.bgModeBadge:IsShown(), "BG badge hidden on BG exit")
 		assertEqual(testNs.mainFrame:GetFrameStrata(), "MEDIUM", "OysterChat strata restored to MEDIUM")
 		assertEqual(_G.ChatFrame1:GetAlpha(), 0, "ChatFrame1 re-suppressed on BG exit")
-		assertEqual(_G.ChatFrame1.points[1][4], 32, "ChatFrame1 original X anchor restored")
-		assertEqual(_G.ChatFrame1.points[1][5], 95, "ChatFrame1 original Y anchor restored")
-		assertEqual(_G.ChatFrame1:GetWidth(), 420, "ChatFrame1 original width restored")
-		assertEqual(_G.ChatFrame1:GetHeight(), 210, "ChatFrame1 original height restored")
+		assertEqual(_G.ChatFrame1.points[1][4], 32, "ChatFrame1 original X anchor untouched")
+		assertEqual(_G.ChatFrame1.points[1][5], 95, "ChatFrame1 original Y anchor untouched")
+		assertEqual(_G.ChatFrame1:GetWidth(), 420, "ChatFrame1 original width untouched")
+		assertEqual(_G.ChatFrame1:GetHeight(), 210, "ChatFrame1 original height untouched")
 		assertEqual(overrides["ENTER"], "OysterChatOpenChatButton", "ENTER override restored after BG without /reload")
+		assertEqual(overrides["R"], "OysterChatReplyButton", "REPLY override restored after BG without /reload")
+
+		-- 3b. OpenReplyFromKeybind routes R directly to OysterChat lastReply without touching ChatFrameUtil.ReplyTell
+		testNs.lastReply = { chatType = "WHISPER", target = "Thrall" }
+		assertTrue(testNs.inputBar:OpenReplyFromKeybind(), "OpenReplyFromKeybind opens whisper target")
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
+		assertEqual(testNs.inputBar.target.target, "Thrall")
 
 		-- 4. Disabling useNativeChatInBG while in BG keeps OysterChat UI visible & ChatFrame1 suppressed
 		inLockdown = true
@@ -12312,6 +12322,26 @@ runTest("UI/InputBar: InsertLink preserves typed message, cursor position, clear
 		-- 6. Typing badge shows visible character count (not raw link escape bytes)
 		local expectedVisible = #(prefix .. "[Quest Item]")
 		assertEqual(bar.typingBadge:GetText(), "[ " .. tostring(expectedVisible) .. " / 255 ]", "typing badge counts visible characters")
+
+		-- 7. Unfocused editBox with existing draft appends link to end and re-focuses instead of overwriting
+		nowTime = 206.0
+		bar:SetEditBoxText("WTS ", 1)
+		bar:ClearFocus()
+		assertFalse(box:HasFocus(), "editBox unfocused before Shift+click")
+		assertTrue(bar:InsertLink(itemLink), "InsertLink accepts link when unfocused with existing draft")
+		assertEqual(box:GetText(), "WTS " .. itemLink, "link appended at end of unfocused draft")
+		assertEqual(box:GetCursorPosition(), #("WTS " .. itemLink), "cursor placed at end after unfocused link append")
+		assertTrue(box:HasFocus(), "editBox re-focused after unfocused link append")
+
+		-- 8. Unfocused empty editBox still ignores default InsertLink (preserves bag stack split), while allowUnfocused=true inserts
+		nowTime = 207.0
+		bar:SetEditBoxText("", 0)
+		bar:ClearFocus()
+		assertFalse(bar:InsertLink(itemLink), "unfocused empty editBox ignores InsertLink")
+		assertEqual(box:GetText(), "", "empty editBox stays empty")
+		assertTrue(bar:InsertLink(itemLink, true), "allowUnfocused=true inserts link into empty editBox")
+		assertEqual(box:GetText(), itemLink, "chat hyperlink Shift+click inserts into empty editBox")
+		assertTrue(box:HasFocus(), "editBox focused after allowUnfocused insert")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -12947,15 +12977,16 @@ runTest("Init + Config: raid target icons ({skull}, {moon}, {rt1}-{rt8}) and tog
 		assertTrue(string.find(raidOut, "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_7:0|t", 1, true) ~= nil, "{x} converts to raid icon 7")
 
 		-- 3. Easter egg {brace} tags and bare-word triggers work when enabled
-		local braceOut = testNs.ReplaceChatIcons("LF {tank} {healer} {dps} {oyster} {murloc} {thunderfury} {blizzard} {blizz}", true)
+		local braceOut = testNs.ReplaceChatIcons("LF {tank} {healer} {dps} {oyster} {murloc} {thunderfury} {blizzard} {blizz} {wow} {unknown}", true)
 		assertTrue(string.find(braceOut, "INV_Shield_06:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{tank} renders shield icon")
 		assertTrue(string.find(braceOut, "Spell_Holy_FlashHeal:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{healer} renders heal icon")
 		assertTrue(string.find(braceOut, "Ability_DualWield:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{dps} renders dps icon")
 		assertTrue(string.find(braceOut, "INV_Misc_Shell_03:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{oyster} renders shell icon")
 		assertTrue(string.find(braceOut, "INV_Misc_MonsterHead_02:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{murloc} renders murloc icon")
 		assertTrue(string.find(braceOut, "INV_Sword_39:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{thunderfury} renders sword icon")
-		assertTrue(string.find(braceOut, "|TInterface\\ChatFrame\\UI-ChatIcon-Blizz:0|t", 1, true) ~= nil, "{blizzard} renders Blizzard chat badge")
-		assertTrue(string.find(braceOut, "Interface\\Icons\\Temp:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{blizz} renders Samwise Didier Temp icon")
+		assertTrue(string.find(braceOut, "|TInterface\\ChatFrame\\UI-ChatIcon-Blizz:12:22|t |TInterface\\ChatFrame\\UI-ChatIcon-Blizz:12:22|t", 1, true) ~= nil, "{blizzard} and {blizz} render wide Blizzard chat badge")
+		assertTrue(string.find(braceOut, "Interface\\Icons\\Temp:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{wow} renders WoW W icon")
+		assertTrue(string.find(braceOut, "INV_Misc_QuestionMark:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{unknown} renders question mark icon")
 
 		local wordOut = testNs.ReplaceChatIcons("mrglglgl! Love OysterChat and Leeroy + Thunderfury", true)
 		assertFalse(string.find(wordOut, "mrglglgl", 1, true) ~= nil, "mrglglgl replaced by murloc icon")

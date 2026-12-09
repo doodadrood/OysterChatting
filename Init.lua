@@ -904,7 +904,10 @@ local EASTER_EGG_BRACE_ICONS = {
 	dragon = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
 	onyxia = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
 	blizzard = "Interface\\ChatFrame\\UI-ChatIcon-Blizz",
-	blizz = "Interface\\Icons\\Temp",
+	blizz = "Interface\\ChatFrame\\UI-ChatIcon-Blizz",
+	wow = "Interface\\Icons\\Temp",
+	unknown = "Interface\\Icons\\INV_Misc_QuestionMark",
+	question = "Interface\\Icons\\INV_Misc_QuestionMark",
 }
 
 local EASTER_EGG_WORD_ICONS = {
@@ -916,10 +919,11 @@ local EASTER_EGG_WORD_ICONS = {
 }
 
 local function formatInlineChatIcon(texture)
-	if string.find(texture, "UI-RaidTargetingIcon", 1, true)
-		or string.find(texture, "UI-ChatIcon-Blizz", 1, true)
-	then
+	if string.find(texture, "UI-RaidTargetingIcon", 1, true) then
 		return "|T" .. texture .. ":0|t"
+	end
+	if string.find(texture, "UI-ChatIcon-Blizz", 1, true) then
+		return "|T" .. texture .. ":12:22|t"
 	end
 	return "|T" .. texture .. ":0:0:0:0:64:64:4:60:4:60|t"
 end
@@ -1847,55 +1851,9 @@ function ns:SyncBGNativeChatLayout()
 	if ns.UI and ns.UI.MainFrame and ns.UI.MainFrame.SetBGNativeMode then
 		ns.UI.MainFrame:SetBGNativeMode(bgNative)
 	end
-
-	local inEditMode = EditModeManagerFrame
-		and EditModeManagerFrame.IsEditModeActive
-		and EditModeManagerFrame:IsEditModeActive()
-	local mainShown = self.mainFrame and self.mainFrame.IsShown and self.mainFrame:IsShown()
-	local wantDocked = bgNative and not inEditMode and mainShown and self.mainFrame and self.mainFrame.body ~= nil
-
-	if wantDocked and ChatFrame1 then
-		if not self.savedBGNativeChatFrameLayout then
-			local points = {}
-			if ChatFrame1.GetNumPoints and ChatFrame1.GetPoint then
-				local numPts = ChatFrame1:GetNumPoints() or 0
-				for i = 1, numPts do
-					local okPt, pt, relTo, relPt, x, y = pcall(ChatFrame1.GetPoint, ChatFrame1, i)
-					if okPt and pt then
-						table.insert(points, { pt, relTo, relPt, x or 0, y or 0 })
-					end
-				end
-			end
-			local w = (ChatFrame1.GetWidth and ChatFrame1:GetWidth()) or nil
-			local h = (ChatFrame1.GetHeight and ChatFrame1:GetHeight()) or nil
-			self.savedBGNativeChatFrameLayout = {
-				points = points,
-				width = (not ns.IsSecret(w) and type(w) == "number" and w > 0) and w or nil,
-				height = (not ns.IsSecret(h) and type(h) == "number" and h > 0) and h or nil,
-			}
-		end
-		if ChatFrame1.ClearAllPoints and ChatFrame1.SetPoint then
-			pcall(ChatFrame1.ClearAllPoints, ChatFrame1)
-			pcall(ChatFrame1.SetPoint, ChatFrame1, "TOPLEFT", self.mainFrame.body, "TOPLEFT", 28, -28)
-			pcall(ChatFrame1.SetPoint, ChatFrame1, "BOTTOMRIGHT", self.mainFrame.body, "BOTTOMRIGHT", -8, 36)
-		end
-		self.bgNativeChatFrameDocked = true
-	elseif self.bgNativeChatFrameDocked and ChatFrame1 then
-		local saved = self.savedBGNativeChatFrameLayout
-		if saved then
-			if ChatFrame1.ClearAllPoints and ChatFrame1.SetPoint and type(saved.points) == "table" and #saved.points > 0 then
-				pcall(ChatFrame1.ClearAllPoints, ChatFrame1)
-				for _, p in ipairs(saved.points) do
-					pcall(ChatFrame1.SetPoint, ChatFrame1, p[1], p[2], p[3], p[4], p[5])
-				end
-			end
-			if ChatFrame1.SetSize and type(saved.width) == "number" and saved.width > 0 and type(saved.height) == "number" and saved.height > 0 then
-				pcall(ChatFrame1.SetSize, ChatFrame1, saved.width, saved.height)
-			end
-		end
-		self.bgNativeChatFrameDocked = false
-		self.savedBGNativeChatFrameLayout = nil
-	end
+	-- Zero-taint policy: never ClearAllPoints/SetPoint/SetSize on ChatFrame1, because
+	-- ChatFrame1EditBox is anchored to ChatFrame1 and layout taint cascades into
+	-- Blizzard's ChatFrameEditBox:UpdateHeader() secret-number arithmetic in BGs.
 end
 
 local function isInsideNativeEditBox(obj)
@@ -2354,7 +2312,7 @@ function ns:HandleHyperlinkClick(link, text, button)
 		or (button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown())
 	if isShiftLink and self.inputBar and self.inputBar.InsertLink then
 		local linkToInsert = (not ns.IsSecret(text) and type(text) == "string" and text ~= "") and text or link
-		if self.inputBar:InsertLink(linkToInsert) then
+		if self.inputBar:InsertLink(linkToInsert, true) then
 			return true
 		end
 	end

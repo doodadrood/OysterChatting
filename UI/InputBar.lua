@@ -1179,6 +1179,25 @@ end
 				local inEditMode = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
 				self:SetNativeBoxAlpha(nativeBox, (shouldSuppress and not inEditMode) and 0 or 1)
 				self.redirectPending = false
+				if prefill ~= "" then
+					local nowRedirect = GetTime and GetTime() or nil
+					if self.lastLinkInsertText == prefill and self.lastLinkInsertTime ~= nil
+						and (nowRedirect == nil or (nowRedirect - self.lastLinkInsertTime) <= 0.1)
+					then
+						prefill = ""
+					elseif string.find(prefill, "|H", 1, true) and self.editBox and self.editBox.GetText then
+						local existingRaw = self.editBox:GetText()
+						if not (addon and addon.IsSecret and addon.IsSecret(existingRaw))
+							and type(existingRaw) == "string" and existingRaw ~= ""
+						then
+							if string.find(existingRaw, prefill, 1, true) then
+								prefill = ""
+							else
+								prefill = existingRaw .. prefill
+							end
+						end
+					end
+				end
 				self:Focus(prefill)
 			end
 
@@ -1258,7 +1277,7 @@ function InputBar:SetEditBoxText(text, cursorPos)
 	self.lastUserCursor = pos
 end
 
-function InputBar:InsertLink(link)
+function InputBar:InsertLink(link, allowUnfocused)
 	if not self.editBox then
 		return false
 	end
@@ -1268,9 +1287,17 @@ function InputBar:InsertLink(link)
 	if type(link) ~= "string" or link == "" then
 		return false
 	end
+	local cur = ""
+	if self.editBox.GetText then
+		local rawCur = self.editBox:GetText()
+		if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(rawCur)) and type(rawCur) == "string" then
+			cur = rawCur
+		end
+	end
 	local focused = self.isFocused == true
 		or (self.editBox.HasFocus and self.editBox:HasFocus() == true)
-	if not focused then
+	local hasDraft = cur ~= ""
+	if not focused and not hasDraft and not allowUnfocused then
 		return false
 	end
 	local now = GetTime and GetTime() or nil
@@ -1280,25 +1307,23 @@ function InputBar:InsertLink(link)
 	self.lastLinkInsertTime = now
 	self.lastLinkInsertText = link
 
-	local cur = ""
-	if self.editBox.GetText then
-		local rawCur = self.editBox:GetText()
-		if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(rawCur)) and type(rawCur) == "string" then
-			cur = rawCur
-		end
-	end
 	local lastText = type(self.lastUserText) == "string" and self.lastUserText or ""
 
 	if lastText ~= "" and #cur == (#lastText + #link) and string.find(cur, link, 1, true) then
 		self.lastUserText = cur
 		self.lastUserCursor = (self.editBox.GetCursorPosition and self.editBox:GetCursorPosition()) or #cur
+		if not focused and self.editBox.SetFocus then
+			self.editBox:SetFocus()
+		end
 		self:UpdateTypingBadge()
 		return true
 	end
 
 	local plainName = string.match(link, "|h%[(.-)%]|h")
 	local baseText = cur
-	local insertPos = (self.editBox.GetCursorPosition and self.editBox:GetCursorPosition()) or #baseText
+	local insertPos = focused
+		and ((self.editBox.GetCursorPosition and self.editBox:GetCursorPosition()) or #baseText)
+		or #baseText
 	if lastText ~= "" and cur ~= lastText and (
 		cur == ""
 		or cur == link
@@ -1306,7 +1331,9 @@ function InputBar:InsertLink(link)
 		or (now ~= nil and self.lastExternalTextChangeTime == now)
 	) then
 		baseText = lastText
-		insertPos = (type(self.lastUserCursor) == "number") and self.lastUserCursor or #baseText
+		insertPos = focused
+			and ((type(self.lastUserCursor) == "number") and self.lastUserCursor or #baseText)
+			or #baseText
 	end
 
 	if type(insertPos) ~= "number" or insertPos < 0 then
@@ -1323,6 +1350,9 @@ function InputBar:InsertLink(link)
 	local after = string.sub(baseText, insertPos + 1)
 	local updated = before .. link .. after
 	self:SetEditBoxText(updated, #before + #link)
+	if not focused and self.editBox.SetFocus then
+		self.editBox:SetFocus()
+	end
 	self:UpdateTypingBadge()
 	return true
 end
@@ -1478,10 +1508,13 @@ function InputBar:UpdateOpenChatKeyOverrides(force)
 		local owner = CreateFrame("Frame", "OysterChatKeyOverrideOwner", UIParent)
 		local openBtn = CreateFrame("Button", "OysterChatOpenChatButton", UIParent)
 		local slashBtn = CreateFrame("Button", "OysterChatOpenSlashButton", UIParent)
+		local replyBtn = CreateFrame("Button", "OysterChatReplyButton", UIParent)
 		if openBtn.Hide then openBtn:Hide() end
 		if slashBtn.Hide then slashBtn:Hide() end
+		if replyBtn.Hide then replyBtn:Hide() end
 		if openBtn.RegisterForClicks then openBtn:RegisterForClicks("AnyDown") end
 		if slashBtn.RegisterForClicks then slashBtn:RegisterForClicks("AnyDown") end
+		if replyBtn.RegisterForClicks then replyBtn:RegisterForClicks("AnyDown") end
 		openBtn:SetScript("OnClick", function(_, _, down)
 			if down == false then return end
 			self:OpenFromKeybind(nil)
@@ -1490,13 +1523,24 @@ function InputBar:UpdateOpenChatKeyOverrides(force)
 			if down == false then return end
 			self:OpenFromKeybind("/")
 		end)
+		replyBtn:SetScript("OnClick", function(_, _, down)
+			if down == false then return end
+			self:OpenReplyFromKeybind()
+		end)
 		self.openChatKeyOwner = owner
 		self.openChatButton = openBtn
 		self.openSlashButton = slashBtn
+		self.openReplyButton = replyBtn
 	end
 	pcall(ClearOverrideBindings, self.openChatKeyOwner)
 	if want then
-		for binding, buttonName in pairs({ OPENCHAT = "OysterChatOpenChatButton", OPENCHATSLASH = "OysterChatOpenSlashButton" }) do
+		local bindingMap = {
+			OPENCHAT = "OysterChatOpenChatButton",
+			OPENCHATSLASH = "OysterChatOpenSlashButton",
+			REPLY = "OysterChatReplyButton",
+			REPLY2 = "OysterChatReplyButton",
+		}
+		for binding, buttonName in pairs(bindingMap) do
 			local okKeys, k1, k2 = pcall(GetBindingKey, binding)
 			if okKeys then
 				for _, key in ipairs({ k1, k2 }) do
@@ -1509,6 +1553,37 @@ function InputBar:UpdateOpenChatKeyOverrides(force)
 	end
 	self.openChatKeysOverridden = want
 	return want
+end
+
+function InputBar:OpenReplyFromKeybind()
+	local lastReply = self.addon and self.addon.GetLastReply and self.addon:GetLastReply() or nil
+	if type(lastReply) ~= "table" then
+		return false
+	end
+	if lastReply.chatType == "BN_WHISPER" and lastReply.bnetID ~= nil then
+		local name = (type(lastReply.target) == "string" and lastReply.target ~= "") and lastReply.target or tostring(lastReply.bnetID)
+		self:ApplyParsedTarget({
+			chatType = "BN_WHISPER",
+			channelId = "BN:" .. tostring(lastReply.bnetID),
+			target = name,
+			bnetID = lastReply.bnetID,
+			label = name .. " (BN)",
+			isReply = true,
+		})
+		self:Focus()
+		return true
+	elseif lastReply.chatType == "WHISPER" and type(lastReply.target) == "string" and lastReply.target ~= "" then
+		self:ApplyParsedTarget({
+			chatType = "WHISPER",
+			channelId = "WHISPER:" .. lastReply.target,
+			target = lastReply.target,
+			label = lastReply.target,
+			isReply = true,
+		})
+		self:Focus()
+		return true
+	end
+	return false
 end
 
 function InputBar:OpenFromKeybind(prefill)
