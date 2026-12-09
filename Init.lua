@@ -263,6 +263,7 @@ local DEFAULT_DB = {
 		sidebarCollapsed = false,
 		sidebarMode = nil,
 		allowCombatInteractions = false,
+		autoCloseInputOnCombat = false,
 		dmAutoDismissSeconds = 300,
 		unreadDMs = {},
 		pinnedDMs = {},
@@ -421,6 +422,21 @@ function ns:SetAllowCombatInteractions(enabled)
 	end
 	if self.toast and self.toast.SyncCombatMouse then
 		self.toast:SyncCombatMouse()
+	end
+	return flag
+end
+
+function ns:IsAutoCloseInputOnCombat()
+	if self.db and self.db.profile and self.db.profile.autoCloseInputOnCombat ~= nil then
+		return self.db.profile.autoCloseInputOnCombat == true
+	end
+	return false
+end
+
+function ns:SetAutoCloseInputOnCombat(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.autoCloseInputOnCombat = flag
 	end
 	return flag
 end

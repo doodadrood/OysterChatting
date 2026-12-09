@@ -1147,9 +1147,11 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		barChunk("OysterChat", barNs)
 		local InputBar = barNs.UI.InputBar
 
+		local autoCloseOnCombat = false
 		local mockAddon = {
 			IsSecret = function() return false end,
 			IsSuppressDefaultChat = function() return true end,
+			IsAutoCloseInputOnCombat = function() return autoCloseOnCombat end,
 			mainFrame = {
 				IsShown = function() return true end,
 			},
@@ -1175,16 +1177,27 @@ runTest("UI/InputBar: redirects Enter, retains draft on combat, allows combat ty
 		assertTrue(InputBar.typingBadge:IsShown(), "typing badge shown while focused")
 		assertEqual(InputBar.typingBadge:GetText(), "[ 1 / 255 ]")
 
-		-- 2. Entering combat mid-draft: stops typing immediately, retains "asdf", switches pill/text to red combat state
+		-- 2. Entering combat mid-draft: default OFF keeps typing focused and highlights bar red; opt-in ON clears focus
 		InputBar.editBox:SetText("asdf")
 		inCombat = true
 		InputBar:OnCombatStart()
-		assertFalse(InputBar.editBox:HasFocus(), "combat start stops typing immediately")
+		assertTrue(InputBar.editBox:HasFocus(), "default OFF keeps input focused when entering combat")
 		assertEqual(InputBar.editBox:GetText(), "asdf", "draft text retained on entering combat")
+		assertTrue(InputBar.focusOutline:IsShown(), "red focus outline stays visible when entering combat mid-draft")
+		assertTrue(InputBar.focusOutline.pulseAnim:IsPlaying(), "combat focus outline pulses when entering combat mid-draft")
+		assertTrue(InputBar.typingBadge:IsShown(), "typing badge stays shown while still focused in combat")
+		assertEqual(InputBar.pillText:GetText(), "[Combat -> Home -> Guild] >", "pill keeps real channel in combat")
+		assertEqual(InputBar.editBox.textColor[1], 1.0, "bright red editBox text while focused in combat")
+
+		autoCloseOnCombat = true
+		InputBar:OnCombatStart()
+		assertFalse(InputBar.editBox:HasFocus(), "opt-in auto-close clears focus on combat start")
+		assertEqual(InputBar.editBox:GetText(), "asdf", "draft text retained when opt-in auto-close blurs input")
 		assertFalse(InputBar.focusOutline:IsShown(), "focus outline hidden when unfocused")
 		assertFalse(InputBar.typingBadge:IsShown(), "typing badge hidden when unfocused")
 		assertEqual(InputBar.pillText:GetText(), "[Combat -> Home -> Guild] >", "pill keeps real channel in combat")
-		assertEqual(InputBar.editBox.textColor[1], 0.92, "editBox text turns red in combat")
+		assertEqual(InputBar.editBox.textColor[1], 0.92, "editBox text turns muted red when unfocused in combat")
+		autoCloseOnCombat = false
 
 		-- 3. Pressing Enter again in combat: redirects to OysterChatInputBox, preserves "asdf", shows red outline + [ 4 / 255 ]
 		nativeBox:Show()
@@ -12313,8 +12326,255 @@ runTest("UI/InputBar: InsertLink preserves typed message, cursor position, clear
 	end
 end)
 
---------------------------------------------------------------------------------
--- Summary
+runTest("Init + Config + InputBar: autoCloseInputOnCombat defaults off, persists, and toggles OnCombatStart focus", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedSettings = _G.Settings
+	local savedAddOns = _G.C_AddOns
+	local savedGetTime = _G.GetTime
+	local savedCTimer = _G.C_Timer
+
+	local inCombat = false
+	local eventFrame = nil
+	local function noop() end
+
+	local function makeMockWidget()
+		local scripts = {}
+		local hooks = {}
+		local w = {
+			shown = true,
+			checked = false,
+			text = "",
+			focused = false,
+			alpha = 1,
+			mouseEnabled = true,
+			cursorPos = 0,
+			textColor = { 1, 1, 1 },
+			verticalScroll = 0,
+			verticalScrollRange = 120,
+		}
+		w.SetScript = function(self, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(self, ev) return scripts[ev] end
+		w.HookScript = function(self, ev, fn)
+			hooks[ev] = hooks[ev] or {}
+			table.insert(hooks[ev], fn)
+		end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetChecked = function(self, v) self.checked = v and true or false end
+		w.GetChecked = function(self) return self.checked end
+		w.SetText = function(self, t) self.text = t or "" end
+		w.GetText = function(self) return self.text end
+		w.SetCursorPosition = function(self, p) self.cursorPos = p or 0 end
+		w.SetTextColor = function(self, r, g, b) self.textColor = { r, g, b } end
+		w.SetAlpha = function(self, a) self.alpha = a end
+		w.EnableMouse = function(self, flag) self.mouseEnabled = flag and true or false end
+		w.SetFocus = function(self)
+			self.focused = true
+			if scripts.OnEditFocusGained then
+				scripts.OnEditFocusGained(self)
+			end
+		end
+		w.ClearFocus = function(self)
+			self.focused = false
+			if scripts.OnEditFocusLost then
+				scripts.OnEditFocusLost(self)
+			end
+		end
+		w.HasFocus = function(self) return self.focused end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScroll = function(self) return self.verticalScroll end
+		w.SetVerticalScroll = function(self, v) self.verticalScroll = v end
+		w.GetVerticalScrollRange = function(self) return self.verticalScrollRange end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, IsShown = function() return false end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 80 end,
+				Show = noop, Hide = noop, IsShown = function() return true end,
+			}
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				playing = false,
+				SetLooping = noop,
+				IsPlaying = function(s) return s.playing end,
+				Play = function(s) s.playing = true end,
+				Stop = function(s) s.playing = false end,
+				Finish = noop,
+				SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" then
+					return noop
+				end
+			end,
+		})
+		return w
+	end
+
+	_G.CreateFrame = function()
+		local f = makeMockWidget()
+		local origSetScript = f.SetScript
+		f.SetScript = function(self, ev, fn)
+			origSetScript(self, ev, fn)
+			if ev == "OnEvent" then
+				eventFrame = self
+			end
+		end
+		return f
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = {
+		InChatMessagingLockdown = function() return false end,
+	}
+	_G.GetTime = function() return 100 end
+	_G.C_Timer = { After = function(_, fn) fn() end }
+	_G.C_AddOns = { GetAddOnMetadata = function() return "0.4.18" end }
+	_G.Settings = {
+		RegisterCanvasLayoutCategory = function(panel) return { GetID = function() return 99 end, panel = panel } end,
+		RegisterAddOnCategory = noop,
+		OpenToCategory = noop,
+	}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			ChannelOrganizer = ChannelOrganizer,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 1. Defaults to false in DEFAULT_DB and SavedVariables
+		assertFalse(testNs.DEFAULT_DB.profile.autoCloseInputOnCombat, "DEFAULT_DB disables autoCloseInputOnCombat by default")
+		assertFalse(testNs.db.profile.autoCloseInputOnCombat, "SavedVariables profile initializes autoCloseInputOnCombat to false")
+		assertFalse(testNs:IsAutoCloseInputOnCombat(), "IsAutoCloseInputOnCombat defaults to false")
+
+		-- 2. Settings panel checkbox reflects default OFF and toggles setting
+		local cb = testNs.Config.panelControls.autoCloseCombatCheck
+		assertNotNil(cb, "Settings panel creates autoCloseCombatCheck")
+		testNs.Config:RefreshPanel()
+		assertFalse(cb:GetChecked(), "Settings checkbox starts unchecked")
+
+		-- 3. Entering combat via PLAYER_REGEN_DISABLED keeps focus while OFF and highlights bar red
+		testNs.inputBar:Focus("mid sentence")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "input focused before combat")
+		inCombat = true
+		local onEvent = eventFrame:GetScript("OnEvent")
+		onEvent(eventFrame, "PLAYER_REGEN_DISABLED")
+		assertTrue(testNs.inputBar.editBox:HasFocus(), "PLAYER_REGEN_DISABLED keeps input focused when option is OFF")
+		assertEqual(testNs.inputBar.editBox:GetText(), "mid sentence", "typed draft preserved")
+		assertTrue(testNs.inputBar.focusOutline:IsShown(), "red focus outline shown on combat start")
+		assertTrue(testNs.inputBar.focusOutline.pulseAnim:IsPlaying(), "combat focus outline pulses")
+		assertEqual(testNs.inputBar.editBox.textColor[1], 1.0, "editBox text turns bright red")
+
+		inCombat = false
+		onEvent(eventFrame, "PLAYER_REGEN_ENABLED")
+
+		-- 4. Checking the Settings checkbox enables opt-in auto-close and persists in SavedVariables
+		cb:SetChecked(true)
+		cb:GetScript("OnClick")(cb)
+		assertTrue(testNs:IsAutoCloseInputOnCombat(), "clicking checkbox enables autoCloseInputOnCombat")
+		assertTrue(_G.OysterChatDB.profile.autoCloseInputOnCombat, "autoCloseInputOnCombat persisted to SavedVariables")
+
+		testNs.Config:RefreshPanel()
+		assertTrue(cb:GetChecked(), "RefreshPanel keeps checkbox checked")
+
+		inCombat = true
+		onEvent(eventFrame, "PLAYER_REGEN_DISABLED")
+		assertFalse(testNs.inputBar.editBox:HasFocus(), "PLAYER_REGEN_DISABLED blurs input when opt-in option is ON")
+		assertEqual(testNs.inputBar.editBox:GetText(), "mid sentence", "draft still retained after opt-in blur")
+
+		cb:SetChecked(false)
+		cb:GetScript("OnClick")(cb)
+		assertFalse(testNs:IsAutoCloseInputOnCombat(), "unchecking checkbox disables autoCloseInputOnCombat")
+		assertFalse(_G.OysterChatDB.profile.autoCloseInputOnCombat, "disabled state persisted to SavedVariables")
+
+		-- 5. Settings panel wraps options in a scrollable ScrollFrame and clamps mouse-wheel scroll
+		local sf = testNs.Config.panelControls.scrollFrame
+		local sc = testNs.Config.panelControls.scrollContent
+		assertNotNil(sf, "Settings panel creates scrollFrame")
+		assertNotNil(sc, "Settings panel creates scrollContent")
+		local wheelFn = sf:GetScript("OnMouseWheel")
+		assertNotNil(wheelFn, "Settings scrollFrame wires OnMouseWheel")
+		wheelFn(sf, -1)
+		assertEqual(sf:GetVerticalScroll(), 28, "scrolling down advances vertical scroll")
+		wheelFn(sf, -10)
+		assertEqual(sf:GetVerticalScroll(), 120, "scrolling down clamps to GetVerticalScrollRange")
+		wheelFn(sf, 10)
+		assertEqual(sf:GetVerticalScroll(), 0, "scrolling up clamps to 0")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.Settings = savedSettings
+	_G.C_AddOns = savedAddOns
+	_G.GetTime = savedGetTime
+	_G.C_Timer = savedCTimer
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

@@ -2854,12 +2854,18 @@ function InputBar:OnCombatStart()
 	if not self.nativeDockedFocused and not self.nativeBoxActive then
 		self.allowNativeChatOnce = false
 	end
-	self:HideAutoComplete()
-	if self.editBox then
-		self.editBox:ClearFocus()
+	local shouldClose = self.addon and self.addon.IsAutoCloseInputOnCombat
+		and self.addon:IsAutoCloseInputOnCombat() == true
+	if shouldClose then
+		self:HideAutoComplete()
+		if self.editBox then
+			self.editBox:ClearFocus()
+			self.editBox:EnableMouse(true)
+		end
+		self.isFocused = false
+	elseif self.editBox and self.editBox.EnableMouse then
 		self.editBox:EnableMouse(true)
 	end
-	self.isFocused = false
 	self:UpdatePill()
 end
 

@@ -521,6 +521,9 @@ function Config:RefreshPanel()
 	if c.combatClickCheck and addon.IsAllowCombatInteractions then
 		c.combatClickCheck:SetChecked(addon:IsAllowCombatInteractions())
 	end
+	if c.autoCloseCombatCheck and addon.IsAutoCloseInputOnCombat then
+		c.autoCloseCombatCheck:SetChecked(addon:IsAutoCloseInputOnCombat())
+	end
 	if c.classColorCheck and addon.IsClassColorNamesEnabled then
 		c.classColorCheck:SetChecked(addon:IsClassColorNamesEnabled())
 	end
@@ -599,14 +602,24 @@ function Config:RegisterSettingsPanel(addon)
 	sub:SetText("Calm social chat, World/Trade drawer, floating toasts, and Midnight secret-value safety.")
 	sub:SetTextColor(0.78, 0.78, 0.84)
 
+	local scrollFrame = CreateFrame("ScrollFrame", "OysterChatSettingsScrollFrame", panel, "UIPanelScrollFrameTemplate")
+	scrollFrame:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -8)
+	scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -28, 12)
+	controls.scrollFrame = scrollFrame
+
+	local content = CreateFrame("Frame", "OysterChatSettingsScrollContent", scrollFrame)
+	content:SetSize(560, 640)
+	scrollFrame:SetScrollChild(content)
+	controls.scrollContent = content
+
 	-- Home Feed Channels
-	local homeHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	homeHeader:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -10)
+	local homeHeader = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	homeHeader:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -2)
 	homeHeader:SetText("Home Feed Channels")
 
 	local prevCb = nil
 	for _, opt in ipairs(HOME_CHANNEL_OPTIONS) do
-		local cb = createCheckbox(panel, opt.label, function(checked)
+		local cb = createCheckbox(content, opt.label, function(checked)
 			addon:SetHomeChannelEnabled(opt.key, checked)
 		end)
 		if prevCb then
@@ -619,23 +632,23 @@ function Config:RegisterSettingsPanel(addon)
 	end
 
 	-- General Options
-	local genHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	local genHeader = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	genHeader:SetPoint("TOPLEFT", controls.homeChecks.GUILD, "BOTTOMLEFT", 2, -10)
 	genHeader:SetText("General & Suppression")
 
-	local suppressCheck = createCheckbox(panel, "Suppress Blizzard default ChatFrame1 (Edit Mode-safe)", function(checked)
+	local suppressCheck = createCheckbox(content, "Suppress Blizzard default ChatFrame1 (Edit Mode-safe)", function(checked)
 		addon:SetSuppressDefaultChat(checked)
 	end)
 	suppressCheck:SetPoint("TOPLEFT", genHeader, "BOTTOMLEFT", -2, -4)
 	controls.suppressCheck = suppressCheck
 
-	local watchCheck = createCheckbox(panel, "Enable World / Trade keyword watcher", function(checked)
+	local watchCheck = createCheckbox(content, "Enable World / Trade keyword watcher", function(checked)
 		addon:SetKeywordWatchEnabled(checked)
 	end)
 	watchCheck:SetPoint("TOPLEFT", suppressCheck, "BOTTOMLEFT", 0, 2)
 	controls.watchCheck = watchCheck
 
-	local guildNoticesCheck = createCheckbox(panel, "Show guild login/logout notices in Guild chat", function(checked)
+	local guildNoticesCheck = createCheckbox(content, "Show guild login/logout notices in Guild chat", function(checked)
 		if addon.SetGuildNotificationsInGuildChat then
 			addon:SetGuildNotificationsInGuildChat(checked)
 		end
@@ -643,7 +656,7 @@ function Config:RegisterSettingsPanel(addon)
 	guildNoticesCheck:SetPoint("TOPLEFT", watchCheck, "BOTTOMLEFT", 0, 2)
 	controls.guildNoticesCheck = guildNoticesCheck
 
-	local autoCustomHomeCheck = createCheckbox(panel, "Auto-include joined custom channels in Home", function(checked)
+	local autoCustomHomeCheck = createCheckbox(content, "Auto-include joined custom channels in Home", function(checked)
 		if addon.SetAutoIncludeCustomChannelsInHome then
 			addon:SetAutoIncludeCustomChannelsInHome(checked)
 		end
@@ -651,7 +664,7 @@ function Config:RegisterSettingsPanel(addon)
 	autoCustomHomeCheck:SetPoint("TOPLEFT", guildNoticesCheck, "BOTTOMLEFT", 0, 2)
 	controls.autoCustomHomeCheck = autoCustomHomeCheck
 
-	local minimapCheck = createCheckbox(panel, "Show minimap button", function(checked)
+	local minimapCheck = createCheckbox(content, "Show minimap button", function(checked)
 		if addon.SetMinimapButtonShown then
 			addon:SetMinimapButtonShown(checked)
 		end
@@ -659,7 +672,7 @@ function Config:RegisterSettingsPanel(addon)
 	minimapCheck:SetPoint("TOPLEFT", autoCustomHomeCheck, "BOTTOMLEFT", 0, 2)
 	controls.minimapCheck = minimapCheck
 
-	local combatClickCheck = createCheckbox(panel, "Allow clicking toasts & chat links to focus chat in combat", function(checked)
+	local combatClickCheck = createCheckbox(content, "Allow clicking toasts & chat links to focus chat in combat", function(checked)
 		if addon.SetAllowCombatInteractions then
 			addon:SetAllowCombatInteractions(checked)
 		end
@@ -667,15 +680,23 @@ function Config:RegisterSettingsPanel(addon)
 	combatClickCheck:SetPoint("TOPLEFT", minimapCheck, "BOTTOMLEFT", 0, 2)
 	controls.combatClickCheck = combatClickCheck
 
-	local classColorCheck = createCheckbox(panel, "Color character names by class", function(checked)
+	local autoCloseCombatCheck = createCheckbox(content, "Auto-close chat input when entering combat", function(checked)
+		if addon.SetAutoCloseInputOnCombat then
+			addon:SetAutoCloseInputOnCombat(checked)
+		end
+	end)
+	autoCloseCombatCheck:SetPoint("TOPLEFT", combatClickCheck, "BOTTOMLEFT", 0, 2)
+	controls.autoCloseCombatCheck = autoCloseCombatCheck
+
+	local classColorCheck = createCheckbox(content, "Color character names by class", function(checked)
 		if addon.SetClassColorNamesEnabled then
 			addon:SetClassColorNamesEnabled(checked)
 		end
 	end)
-	classColorCheck:SetPoint("TOPLEFT", combatClickCheck, "BOTTOMLEFT", 0, 2)
+	classColorCheck:SetPoint("TOPLEFT", autoCloseCombatCheck, "BOTTOMLEFT", 0, 2)
 	controls.classColorCheck = classColorCheck
 
-	local splitUtilityCheck = createCheckbox(panel, "Split Loot & System / Combat into separate window", function(checked)
+	local splitUtilityCheck = createCheckbox(content, "Split Loot & System / Combat into separate window", function(checked)
 		if addon.SetSplitUtilityWindow then
 			addon:SetSplitUtilityWindow(checked)
 		end
@@ -683,7 +704,7 @@ function Config:RegisterSettingsPanel(addon)
 	splitUtilityCheck:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 0, 2)
 	controls.splitUtilityCheck = splitUtilityCheck
 
-	local bgNativeCheck = createCheckbox(panel, "Use Blizzard native chat during chat restrictions (BGs / Bosses)", function(checked)
+	local bgNativeCheck = createCheckbox(content, "Use Blizzard native chat during chat restrictions (BGs / Bosses)", function(checked)
 		if addon.SetUseNativeChatInBG then
 			addon:SetUseNativeChatInBG(checked)
 		end
@@ -691,7 +712,7 @@ function Config:RegisterSettingsPanel(addon)
 	bgNativeCheck:SetPoint("TOPLEFT", splitUtilityCheck, "BOTTOMLEFT", 0, 2)
 	controls.bgNativeCheck = bgNativeCheck
 
-	local autoOrganizeChannelsCheck = createCheckbox(panel, "Auto-organize default channels (/1 General, /2 Trade, /3 LocalDefense)", function(checked)
+	local autoOrganizeChannelsCheck = createCheckbox(content, "Auto-organize default channels (/1 General, /2 Trade, /3 LocalDefense)", function(checked)
 		if addon.SetAutoOrganizeDefaultChannels then
 			addon:SetAutoOrganizeDefaultChannels(checked)
 		end
@@ -700,15 +721,15 @@ function Config:RegisterSettingsPanel(addon)
 	controls.autoOrganizeChannelsCheck = autoOrganizeChannelsCheck
 
 	-- Numeric Settings
-	local timingHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	local timingHeader = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	timingHeader:SetPoint("TOPLEFT", autoOrganizeChannelsCheck, "BOTTOMLEFT", 2, -10)
 	timingHeader:SetText("Timers, Opacity & History")
 
-	local dmLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local dmLabel = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	dmLabel:SetPoint("TOPLEFT", timingHeader, "BOTTOMLEFT", 0, -8)
 	dmLabel:SetText("DM Auto-Dismiss (sec, 0=off):")
 
-	local dmBox = createEditBox(panel, 64, 22, true)
+	local dmBox = createEditBox(content, 64, 22, true)
 	dmBox:SetPoint("LEFT", dmLabel, "RIGHT", 8, 0)
 	dmBox:SetScript("OnEnterPressed", function(b)
 		addon:SetDMAutoDismissSeconds(tonumber(b:GetText()))
@@ -717,11 +738,11 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.dmDismissBox = dmBox
 
-	local toastLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local toastLabel = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	toastLabel:SetPoint("LEFT", dmBox, "RIGHT", 18, 0)
 	toastLabel:SetText("Toast Duration (sec):")
 
-	local toastBox = createEditBox(panel, 54, 22, true)
+	local toastBox = createEditBox(content, 54, 22, true)
 	toastBox:SetPoint("LEFT", toastLabel, "RIGHT", 8, 0)
 	toastBox:SetScript("OnEnterPressed", function(b)
 		addon:SetToastDuration(tonumber(b:GetText()))
@@ -730,11 +751,11 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.toastDurationBox = toastBox
 
-	local histLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local histLabel = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	histLabel:SetPoint("TOPLEFT", dmLabel, "BOTTOMLEFT", 0, -10)
 	histLabel:SetText("Max History / Channel (10-200):")
 
-	local histBox = createEditBox(panel, 64, 22, true)
+	local histBox = createEditBox(content, 64, 22, true)
 	histBox:SetPoint("LEFT", histLabel, "RIGHT", 8, 0)
 	histBox:SetScript("OnEnterPressed", function(b)
 		addon:SetMaxHistoryPerChannel(tonumber(b:GetText()))
@@ -743,11 +764,11 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.maxHistoryBox = histBox
 
-	local utilAlphaLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local utilAlphaLabel = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	utilAlphaLabel:SetPoint("LEFT", histBox, "RIGHT", 18, 0)
 	utilAlphaLabel:SetText("Loot & System Opacity (%):")
 
-	local utilAlphaBox = createEditBox(panel, 54, 22, true)
+	local utilAlphaBox = createEditBox(content, 54, 22, true)
 	utilAlphaBox:SetPoint("LEFT", utilAlphaLabel, "RIGHT", 8, 0)
 	utilAlphaBox:SetScript("OnEnterPressed", function(b)
 		local pct = tonumber(b:GetText())
@@ -759,7 +780,7 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.utilityAlphaBox = utilAlphaBox
 
-	local applyNumsBtn = createClassicButton(panel, "Apply Numbers", 104, 22, function()
+	local applyNumsBtn = createClassicButton(content, "Apply Numbers", 104, 22, function()
 		addon:SetDMAutoDismissSeconds(tonumber(dmBox:GetText()))
 		addon:SetToastDuration(tonumber(toastBox:GetText()))
 		addon:SetMaxHistoryPerChannel(tonumber(histBox:GetText()))
@@ -772,15 +793,15 @@ function Config:RegisterSettingsPanel(addon)
 	applyNumsBtn:SetPoint("LEFT", utilAlphaBox, "RIGHT", 14, 0)
 
 	-- Keywords & Mentions
-	local kwHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	local kwHeader = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	kwHeader:SetPoint("TOPLEFT", histLabel, "BOTTOMLEFT", 0, -12)
 	kwHeader:SetText("Keywords & Mention Triggers (comma-separated)")
 
-	local kwLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local kwLabel = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	kwLabel:SetPoint("TOPLEFT", kwHeader, "BOTTOMLEFT", 0, -8)
 	kwLabel:SetText("World Keywords:")
 
-	local kwBox = createEditBox(panel, 282, 22, false)
+	local kwBox = createEditBox(content, 282, 22, false)
 	kwBox:SetPoint("LEFT", kwLabel, "RIGHT", 28, 0)
 	kwBox:SetScript("OnEnterPressed", function(b)
 		addon:SetKeywords(Config.ParseCommaList(b:GetText(), addon.IsSecret))
@@ -789,11 +810,11 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.keywordsBox = kwBox
 
-	local menLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local menLabel = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	menLabel:SetPoint("TOPLEFT", kwLabel, "BOTTOMLEFT", 0, -10)
 	menLabel:SetText("Mention Nicknames:")
 
-	local menBox = createEditBox(panel, 282, 22, false)
+	local menBox = createEditBox(content, 282, 22, false)
 	menBox:SetPoint("LEFT", kwBox, "LEFT", 0, 0)
 	menBox:SetPoint("TOP", menLabel, "TOP", 0, 4)
 	menBox:SetScript("OnEnterPressed", function(b)
@@ -803,14 +824,14 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.mentionsBox = menBox
 
-	local saveListsBtn = createClassicButton(panel, "Save Lists", 96, 22, function()
+	local saveListsBtn = createClassicButton(content, "Save Lists", 96, 22, function()
 		addon:SetKeywords(Config.ParseCommaList(kwBox:GetText(), addon.IsSecret))
 		addon:SetMentions(Config.ParseCommaList(menBox:GetText(), addon.IsSecret))
 		self:RefreshPanel()
 	end)
 	saveListsBtn:SetPoint("LEFT", menBox, "RIGHT", 10, 0)
 
-	local mentionSoundCheck = createCheckbox(panel, "Play Sound on Mention", function(checked)
+	local mentionSoundCheck = createCheckbox(content, "Play Sound on Mention", function(checked)
 		if addon.SetMentionSoundEnabled then
 			addon:SetMentionSoundEnabled(checked)
 		end
@@ -835,7 +856,7 @@ function Config:RegisterSettingsPanel(addon)
 	end
 	soundMenu:Hide()
 
-	local mentionSoundBtn = CreateFrame("Button", nil, panel, "BackdropTemplate")
+	local mentionSoundBtn = CreateFrame("Button", nil, content, "BackdropTemplate")
 	mentionSoundBtn:SetSize(166, 22)
 	mentionSoundBtn:SetPoint("LEFT", mentionSoundCheck.labelText, "RIGHT", 12, 0)
 	if mentionSoundBtn.SetBackdrop then
@@ -892,7 +913,7 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	controls.mentionSoundBtn = mentionSoundBtn
 
-	local testSoundBtn = createClassicButton(panel, "Test", 52, 22, function()
+	local testSoundBtn = createClassicButton(content, "Test", 52, 22, function()
 		if addon.PlayMentionSound then
 			local curSound = addon.GetMentionSound and addon:GetMentionSound() or "SUBTLE"
 			addon:PlayMentionSound(curSound)
@@ -901,18 +922,18 @@ function Config:RegisterSettingsPanel(addon)
 	testSoundBtn:SetPoint("LEFT", mentionSoundBtn, "RIGHT", 8, 0)
 
 	-- Actions
-	local actHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	local actHeader = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	actHeader:SetPoint("TOPLEFT", mentionSoundCheck, "BOTTOMLEFT", 2, -12)
 	actHeader:SetText("Window & Toast Controls")
 
-	local anchorBtn = createClassicButton(panel, "Toggle Toast Anchor", 136, 22, function()
+	local anchorBtn = createClassicButton(content, "Toggle Toast Anchor", 136, 22, function()
 		if addon.toast and not addon.toast:ToggleAnchor() then
 			printMsg("Cannot unlock toast anchor during combat.")
 		end
 	end)
 	anchorBtn:SetPoint("TOPLEFT", actHeader, "BOTTOMLEFT", 0, -6)
 
-	local testToastBtn = createClassicButton(panel, "Test Toast", 96, 22, function()
+	local testToastBtn = createClassicButton(content, "Test Toast", 96, 22, function()
 		if addon.toast then
 			addon.toast:ShowToast({
 				channelId = "HOME",
@@ -924,12 +945,12 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	testToastBtn:SetPoint("LEFT", anchorBtn, "RIGHT", 8, 0)
 
-	local showBtn = createClassicButton(panel, "Show Windows", 106, 22, function()
+	local showBtn = createClassicButton(content, "Show Windows", 106, 22, function()
 		addon:ShowWindows()
 	end)
 	showBtn:SetPoint("LEFT", testToastBtn, "RIGHT", 8, 0)
 
-	local resetBtn = createClassicButton(panel, "Reset Positions", 112, 22, function()
+	local resetBtn = createClassicButton(content, "Reset Positions", 112, 22, function()
 		if InCombatLockdown and InCombatLockdown() then
 			printMsg("Cannot reset positions during combat.")
 			return
@@ -939,21 +960,21 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	resetBtn:SetPoint("LEFT", showBtn, "RIGHT", 8, 0)
 
-	local blizzChBtn = createClassicButton(panel, "Blizzard Channels", 136, 22, function()
+	local blizzChBtn = createClassicButton(content, "Blizzard Channels", 136, 22, function()
 		if addon.OpenBlizzardChannelsFrame then
 			addon:OpenBlizzardChannelsFrame()
 		end
 	end)
 	blizzChBtn:SetPoint("TOPLEFT", anchorBtn, "BOTTOMLEFT", 0, -6)
 
-	local newGroupBtn = createClassicButton(panel, "New Channel Grouping", 144, 22, function()
+	local newGroupBtn = createClassicButton(content, "New Channel Grouping", 144, 22, function()
 		if addon.OpenGroupPopup then
 			addon:OpenGroupPopup(nil)
 		end
 	end)
 	newGroupBtn:SetPoint("LEFT", blizzChBtn, "RIGHT", 8, 0)
 
-	local unhideBtn = createClassicButton(panel, "Show Hidden Channels", 148, 22, function()
+	local unhideBtn = createClassicButton(content, "Show Hidden Channels", 148, 22, function()
 		if addon.UnhideAllChannels then
 			addon:UnhideAllChannels()
 			printMsg("All hidden channels restored to sidebar.")
@@ -961,7 +982,7 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	unhideBtn:SetPoint("LEFT", newGroupBtn, "RIGHT", 8, 0)
 
-	local fixChannelsBtn = createClassicButton(panel, "Fix Channels", 96, 22, function()
+	local fixChannelsBtn = createClassicButton(content, "Fix Channels", 96, 22, function()
 		if addon.OrganizeDefaultChannels then
 			local count, status = addon:OrganizeDefaultChannels(true)
 			printOrganizeResult(count, status)
@@ -969,8 +990,60 @@ function Config:RegisterSettingsPanel(addon)
 	end)
 	fixChannelsBtn:SetPoint("LEFT", unhideBtn, "RIGHT", 8, 0)
 
+	local function updateScrollContentHeight()
+		if scrollFrame.GetWidth and content.SetWidth then
+			local sw = scrollFrame:GetWidth()
+			if type(sw) == "number" and sw > 40 then
+				content:SetWidth(math.max(460, sw - 6))
+			end
+		end
+		local needed = 640
+		local topY = content.GetTop and content:GetTop() or nil
+		local botY = blizzChBtn.GetBottom and blizzChBtn:GetBottom() or nil
+		if type(topY) == "number" and type(botY) == "number" then
+			needed = math.ceil((topY - botY) + 24)
+		end
+		if content.SetHeight then
+			content:SetHeight(math.max(400, needed))
+		end
+		if scrollFrame.UpdateScrollChildRect then
+			scrollFrame:UpdateScrollChildRect()
+		end
+	end
+
+	if scrollFrame.EnableMouseWheel then
+		scrollFrame:EnableMouseWheel(true)
+	end
+	scrollFrame:SetScript("OnMouseWheel", function(sf, delta)
+		if soundMenu and soundMenu.Hide then
+			soundMenu:Hide()
+		end
+		local cur = sf.GetVerticalScroll and sf:GetVerticalScroll() or 0
+		local maxScroll = sf.GetVerticalScrollRange and sf:GetVerticalScrollRange() or 0
+		if type(cur) ~= "number" then
+			cur = 0
+		end
+		if type(maxScroll) ~= "number" or maxScroll < 0 then
+			maxScroll = 0
+		end
+		local step = 28
+		local nextScroll = math.max(0, math.min(maxScroll, cur - (delta or 0) * step))
+		if sf.SetVerticalScroll then
+			sf:SetVerticalScroll(nextScroll)
+		end
+	end)
+	scrollFrame:SetScript("OnSizeChanged", function()
+		updateScrollContentHeight()
+	end)
+
 	panel:SetScript("OnShow", function()
+		updateScrollContentHeight()
 		self:RefreshPanel()
+	end)
+	panel:SetScript("OnHide", function()
+		if soundMenu and soundMenu.Hide then
+			soundMenu:Hide()
+		end
 	end)
 
 	local category = Settings.RegisterCanvasLayoutCategory(panel, "OysterChat")
