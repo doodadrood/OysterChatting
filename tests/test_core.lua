@@ -11906,6 +11906,245 @@ runTest("Init + Config: autoOrganizeDefaultChannels default-on, combat deferral,
 	end
 end)
 
+runTest("UI/InputBar: protected slash commands (/tar, /cast) arm SecureActionButtonTemplate without calling SendText or OpenChat", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedChatFrame1EditBox = _G.ChatFrame1EditBox
+	local savedOpenChat = _G.ChatFrame_OpenChat
+	local savedSendText = _G.ChatEdit_SendText
+	local savedHashSecure = _G.hash_SecureCmdList
+	local savedSecureList = _G.SecureCmdList
+	local savedSlashCustom = _G.SLASH_CUSTOMSEC1
+	local savedSetOverride = _G.SetOverrideBindingClick
+	local savedClearOverride = _G.ClearOverrideBindings
+	local savedGetBindingKey = _G.GetBindingKey
+
+	local inCombat = false
+	local openedPrefills = {}
+	local sentTexts = {}
+	local createdByName = {}
+	local overrides = {}
+	local clearOverrideCount = 0
+	local function noop() end
+
+	local function makeMockWidget(frameType, name, parent, template)
+		local scripts = {}
+		local attrs = {}
+		local w = {
+			frameType = frameType,
+			name = name,
+			template = template,
+			shown = true,
+			alpha = 1,
+			text = "",
+			focused = false,
+			history = {},
+			points = {},
+			width = 400,
+			height = 24,
+		}
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.SetAttribute = function(_, k, v) attrs[k] = v end
+		w.GetAttribute = function(_, k) return attrs[k] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetAlpha = function(self, a) self.alpha = a end
+		w.GetAlpha = function(self) return self.alpha end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.AddHistoryLine = function(self, line) table.insert(self.history, line) end
+		w.ClearAllPoints = function(self) self.points = {} end
+		w.SetPoint = function(self, pt, relTo, relPt, x, y)
+			table.insert(self.points, { pt, relTo, relPt, x or 0, y or 0 })
+		end
+		w.SetSize = function(self, nw, nh) self.width = nw; self.height = nh end
+		w.SetWidth = function(self, nw) self.width = nw end
+		w.SetHeight = function(self, nh) self.height = nh end
+		w.GetWidth = function(self) return self.width end
+		w.GetHeight = function(self) return self.height end
+		w.GetLeft = function() return 100 end
+		w.GetTop = function() return 200 end
+		w.GetEffectiveScale = function() return 1 end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop,
+				SetSize = noop, SetWidth = noop, SetHeight = noop, SetColorTexture = noop, SetTexture = noop,
+				SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 60 end,
+				Show = noop, Hide = noop,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" and (
+					string.sub(k, 1, 3) == "Set"
+					or string.sub(k, 1, 8) == "Register"
+					or string.sub(k, 1, 6) == "Enable"
+					or string.sub(k, 1, 5) == "Clear"
+					or string.sub(k, 1, 4) == "Hook"
+				) then
+					return noop
+				end
+			end,
+		})
+		if name then
+			createdByName[name] = w
+		end
+		return w
+	end
+
+	_G.CreateFrame = function(frameType, name, parent, template)
+		return makeMockWidget(frameType, name, parent, template)
+	end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return inCombat end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.ChatFrame1EditBox = makeMockWidget("EditBox", "ChatFrame1EditBox")
+	_G.ChatFrame_OpenChat = function(prefill) table.insert(openedPrefills, prefill) end
+	_G.ChatEdit_SendText = function(box) table.insert(sentTexts, box:GetText()) end
+	_G.SetOverrideBindingClick = function(owner, isPriority, key, buttonName, mouseBtn)
+		overrides[key] = { owner = owner, isPriority = isPriority, buttonName = buttonName, mouseBtn = mouseBtn }
+	end
+	_G.ClearOverrideBindings = function()
+		clearOverrideCount = clearOverrideCount + 1
+		overrides = {}
+	end
+	_G.GetBindingKey = function(binding)
+		if binding == "OPENCHAT" then return "ENTER" end
+	end
+	_G.hash_SecureCmdList = nil
+	_G.SecureCmdList = nil
+
+	local ok, err = pcall(function()
+		local testNs = {
+			SlashParser = SlashParser,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+			IsSuppressDefaultChat = function() return true end,
+		}
+		local chunk, loadErr = loadfile("UI/InputBar.lua")
+		assertNotNil(chunk, loadErr)
+		chunk("OysterChat", testNs)
+
+		local bar = testNs.UI.InputBar
+		bar:Create(makeMockWidget("Frame"), testNs)
+		local box = bar.editBox
+		local onEnter = box:GetScript("OnEnterPressed")
+
+		-- 1. /tar Jed arms SecureActionButtonTemplate without touching ChatFrame1EditBox
+		box:SetText("/tar Jed")
+		onEnter(box)
+		assertEqual(#openedPrefills, 0, "/tar must NOT call ChatFrame_OpenChat")
+		assertEqual(#sentTexts, 0, "/tar must NOT call ChatEdit_SendText")
+
+		local secBtn = createdByName["OysterChatSecureSlashButton"]
+		local cancelBtn = createdByName["OysterChatSecureSlashCancelButton"]
+		assertNotNil(secBtn, "OysterChatSecureSlashButton created")
+		assertTrue(string.find(secBtn.template or "", "SecureActionButtonTemplate", 1, true) ~= nil, "uses SecureActionButtonTemplate")
+		assertTrue(secBtn:IsShown(), "secure prompt button shown")
+		assertEqual(#secBtn.points, 1, "single UIParent anchor")
+		assertEqual(secBtn.points[1][2], _G.UIParent, "protected button anchored only to UIParent, never self.bar")
+		assertEqual(secBtn.points[1][1], "BOTTOMLEFT")
+		assertEqual(secBtn.points[1][4], 100)
+		assertEqual(secBtn.points[1][5], 204)
+		assertEqual(secBtn:GetWidth(), 400)
+		assertEqual(secBtn:GetAttribute("type"), "macro")
+		assertEqual(secBtn:GetAttribute("macrotext"), "/tar Jed")
+		assertEqual(secBtn:GetAttribute("useOnKeyDown"), true)
+		assertNotNil(overrides["ENTER"], "ENTER override bound")
+		assertTrue(overrides["ENTER"].isPriority, "ENTER override is priority")
+		assertEqual(overrides["ENTER"].buttonName, "OysterChatSecureSlashButton")
+		assertEqual(overrides["ESCAPE"].buttonName, "OysterChatSecureSlashCancelButton")
+
+		-- 2. PostClick dismisses prompt, clears macrotext, hides button, and clears overrides
+		secBtn:GetScript("PostClick")(secBtn, "LeftButton", true)
+		assertFalse(secBtn:IsShown(), "button hidden after PostClick")
+		assertEqual(secBtn:GetAttribute("macrotext"), "", "macrotext cleared after PostClick")
+		assertNil(overrides["ENTER"], "ENTER override cleared after PostClick")
+
+		-- 3. Custom secure command via SecureCmdList fallback arms prompt; Escape button cancels it
+		_G.SecureCmdList = { CUSTOMSEC = function() end }
+		_G.SLASH_CUSTOMSEC1 = "/customsec"
+		box:SetText("/customsec foo")
+		onEnter(box)
+		assertTrue(secBtn:IsShown(), "/customsec arms secure prompt")
+		assertEqual(secBtn:GetAttribute("macrotext"), "/customsec foo")
+		cancelBtn:GetScript("OnClick")(cancelBtn, "LeftButton", true)
+		assertFalse(secBtn:IsShown(), "Escape cancel button hides prompt")
+		assertNil(overrides["ENTER"], "Escape cancel clears overrides")
+		_G.SLASH_CUSTOMSEC1 = nil
+
+		-- 4. Combat during PostClick defers protected cleanup until OnCombatEnd
+		box:SetText("/tar Hogger")
+		onEnter(box)
+		local clearsBeforeCombat = clearOverrideCount
+		inCombat = true
+		secBtn:GetScript("PostClick")(secBtn, "LeftButton", true)
+		assertTrue(bar.pendingSecureSlashCleanup, "cleanup deferred during combat")
+		assertEqual(clearOverrideCount, clearsBeforeCombat, "ClearOverrideBindings not called in combat")
+		assertEqual(secBtn:GetAlpha(), 0, "button hidden visually via alpha=0 in combat")
+
+		inCombat = false
+		bar:OnCombatEnd()
+		assertFalse(bar.pendingSecureSlashCleanup, "pending cleanup completed on OnCombatEnd")
+		assertFalse(secBtn:IsShown(), "button hidden after combat ends")
+		assertEqual(secBtn:GetAlpha(), 1, "alpha restored after combat cleanup")
+		assertNil(overrides["ENTER"], "overrides cleared after combat ends")
+
+		-- 5. Non-protected /who still forwards silently via ChatEdit_SendText
+		box:SetText("/who Thrall")
+		onEnter(box)
+		assertEqual(#openedPrefills, 0, "/who does not open native chat")
+		assertEqual(#sentTexts, 1, "/who executes via ChatEdit_SendText")
+		assertEqual(sentTexts[1], "/who Thrall")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.ChatFrame1EditBox = savedChatFrame1EditBox
+	_G.ChatFrame_OpenChat = savedOpenChat
+	_G.ChatEdit_SendText = savedSendText
+	_G.hash_SecureCmdList = savedHashSecure
+	_G.SecureCmdList = savedSecureList
+	_G.SLASH_CUSTOMSEC1 = savedSlashCustom
+	_G.SetOverrideBindingClick = savedSetOverride
+	_G.ClearOverrideBindings = savedClearOverride
+	_G.GetBindingKey = savedGetBindingKey
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------

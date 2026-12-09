@@ -98,6 +98,59 @@ local function isTrimmedEmpty(text)
 	return string.match(text, "^%s*$") ~= nil
 end
 
+local KNOWN_SECURE_CMDS = {
+	["/TAR"] = true,
+	["/TARGET"] = true,
+	["/TARGETEXACT"] = true,
+	["/TARGETENEMY"] = true,
+	["/TARGETENEMYPLAYER"] = true,
+	["/TARGETFRIEND"] = true,
+	["/TARGETFRIENDPLAYER"] = true,
+	["/TARGETLASTTARGET"] = true,
+	["/TARGETLASTENEMY"] = true,
+	["/TARGETLASTFRIEND"] = true,
+	["/CLEARTARGET"] = true,
+	["/ASSIST"] = true,
+	["/FOCUS"] = true,
+	["/CLEARFOCUS"] = true,
+	["/CAST"] = true,
+	["/CASTRANDOM"] = true,
+	["/CASTSEQUENCE"] = true,
+	["/USE"] = true,
+	["/USERANDOM"] = true,
+	["/STOPCASTING"] = true,
+	["/STOPSPELLTARGET"] = true,
+	["/STOPMACRO"] = true,
+	["/STARTATTACK"] = true,
+	["/STOPATTACK"] = true,
+	["/EQUIP"] = true,
+	["/EQUIPSLOT"] = true,
+	["/EQUIPSET"] = true,
+	["/CANCELAURA"] = true,
+	["/CANCELFORM"] = true,
+	["/CANCELQUEUEDSPELL"] = true,
+	["/CLICK"] = true,
+	["/SWAPACTIONBAR"] = true,
+	["/CHANGEACTIONBAR"] = true,
+	["/PETATTACK"] = true,
+	["/PETFOLLOW"] = true,
+	["/PETSTAY"] = true,
+	["/PETMOVETO"] = true,
+	["/PETPASSIVE"] = true,
+	["/PETDEFENSIVE"] = true,
+	["/PETASSIST"] = true,
+	["/PETAGGRESSIVE"] = true,
+	["/PETAUTOCASTON"] = true,
+	["/PETAUTOCASTOFF"] = true,
+	["/PETAUTOCASTTOGGLE"] = true,
+	["/DISMOUNT"] = true,
+	["/PING"] = true,
+	["/WORLDMARKER"] = true,
+	["/WM"] = true,
+	["/CLEARWORLDMARKER"] = true,
+	["/CWM"] = true,
+}
+
 local function resolveSlashCommand(text)
 	if type(text) ~= "string" then
 		return "BLIZZARD_NATIVE", nil, nil, ""
@@ -108,8 +161,34 @@ local function resolveSlashCommand(text)
 	end
 	local cmdUpper = string.upper(cmdRaw)
 
+	if KNOWN_SECURE_CMDS[cmdUpper] then
+		return "PROTECTED", nil, cmdRaw, args
+	end
+	if type(IsSecureCmd) == "function" then
+		local okSec, isSec = pcall(IsSecureCmd, cmdUpper)
+		if okSec and isSec then
+			return "PROTECTED", nil, cmdRaw, args
+		end
+	end
 	if hash_SecureCmdList and hash_SecureCmdList[cmdUpper] then
 		return "PROTECTED", nil, cmdRaw, args
+	end
+	if SecureCmdList and _G then
+		for key, handler in pairs(SecureCmdList) do
+			if type(key) == "string" and type(handler) == "function" then
+				local idx = 1
+				while true do
+					local alias = _G["SLASH_" .. key .. idx]
+					if type(alias) ~= "string" then
+						break
+					end
+					if string.upper(alias) == cmdUpper then
+						return "PROTECTED", nil, cmdRaw, args
+					end
+					idx = idx + 1
+				end
+			end
+		end
 	end
 	if (cmdUpper == "/RELOAD" or cmdUpper == "/RL") and type(ReloadUI) == "function" then
 		return "SAFE", ReloadUI, cmdRaw, args
@@ -536,6 +615,11 @@ function InputBar:Create(parent, addon)
 			box:AddHistoryLine(text)
 			box:SetText("")
 			box:ClearFocus()
+			local slashKind = resolveSlashCommand(text)
+			if slashKind == "PROTECTED" then
+				self:ArmSecureSlashPrompt(text)
+				return
+			end
 			if ChatFrame1EditBox and self:HasNativeBoxSecrets(ChatFrame1EditBox) then
 				-- Post-BG: Blizzard's box still holds secret values, so don't drive it from addon code.
 				-- Run addon/safe slash handlers directly; otherwise ask for native chat.
@@ -635,6 +719,9 @@ function InputBar:Create(parent, addon)
 
 	editBox:SetScript("OnEditFocusGained", function(box)
 		self.cachedWhisperCandidates = nil
+		if self.secureSlashActive then
+			self:DismissSecureSlashPrompt()
+		end
 		if self:IsChatMessagingLockdown() and self.target and self.target.chatType ~= "BN_WHISPER" and ChatFrame1EditBox then
 			if self:HasNativeBoxSecrets(ChatFrame1EditBox) then
 				if box and box.ClearFocus then
@@ -2464,8 +2551,220 @@ function InputBar:UpdateAutoComplete(text)
 	end
 end
 
+function InputBar:EnsureSecureSlashPrompt()
+	if self.secureSlashButton then
+		return self.secureSlashButton
+	end
+	if InCombatLockdown and InCombatLockdown() then
+		return nil
+	end
+	local owner = CreateFrame("Frame", "OysterChatSecureSlashOwner", UIParent)
+	local btn = CreateFrame("Button", "OysterChatSecureSlashButton", UIParent, "SecureActionButtonTemplate,BackdropTemplate")
+	btn:SetFrameStrata("DIALOG")
+	btn:SetSize(320, 24)
+	btn:SetPoint("CENTER", UIParent, "CENTER", 0, -120)
+	if btn.SetBackdrop then
+		btn:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 12,
+			edgeSize = 10,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		btn:SetBackdropColor(0.08, 0.08, 0.12, 0.96)
+		btn:SetBackdropBorderColor(0.88, 0.72, 0.24, 0.95)
+	end
+	if btn.RegisterForClicks then
+		btn:RegisterForClicks("AnyDown")
+	end
+	if btn.SetAttribute then
+		btn:SetAttribute("type", "macro")
+		btn:SetAttribute("macrotext", "")
+		btn:SetAttribute("useOnKeyDown", true)
+	end
+
+	local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	label:SetPoint("LEFT", btn, "LEFT", 8, 0)
+	label:SetPoint("RIGHT", btn, "RIGHT", -84, 0)
+	if label.SetJustifyH then
+		label:SetJustifyH("LEFT")
+	end
+	if label.SetWordWrap then
+		label:SetWordWrap(false)
+	end
+	btn.label = label
+
+	local hint = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	hint:SetPoint("RIGHT", btn, "RIGHT", -8, 0)
+	hint:SetText("|cff999999Esc to cancel|r")
+	btn.hint = hint
+
+	btn:SetScript("PostClick", function(_, _, down)
+		if down == false then
+			return
+		end
+		self:DismissSecureSlashPrompt()
+	end)
+	if btn.Hide then
+		btn:Hide()
+	end
+
+	local cancelBtn = CreateFrame("Button", "OysterChatSecureSlashCancelButton", UIParent)
+	if cancelBtn.Hide then
+		cancelBtn:Hide()
+	end
+	if cancelBtn.RegisterForClicks then
+		cancelBtn:RegisterForClicks("AnyDown")
+	end
+	cancelBtn:SetScript("OnClick", function(_, _, down)
+		if down == false then
+			return
+		end
+		self:DismissSecureSlashPrompt()
+	end)
+
+	self.secureSlashOwner = owner
+	self.secureSlashButton = btn
+	self.secureSlashCancelButton = cancelBtn
+	return btn
+end
+
+function InputBar:DismissSecureSlashPrompt()
+	self.secureSlashToken = (self.secureSlashToken or 0) + 1
+	self.secureSlashActive = false
+	if InCombatLockdown and InCombatLockdown() then
+		self.pendingSecureSlashCleanup = true
+		if self.secureSlashButton and self.secureSlashButton.SetAlpha then
+			self.secureSlashButton:SetAlpha(0)
+		end
+		return false
+	end
+	self.pendingSecureSlashCleanup = false
+	if self.secureSlashOwner and type(ClearOverrideBindings) == "function" then
+		pcall(ClearOverrideBindings, self.secureSlashOwner)
+	end
+	if self.secureSlashButton then
+		if self.secureSlashButton.SetAttribute then
+			pcall(self.secureSlashButton.SetAttribute, self.secureSlashButton, "macrotext", "")
+		end
+		if self.secureSlashButton.SetAlpha then
+			self.secureSlashButton:SetAlpha(1)
+		end
+		if self.secureSlashButton.Hide then
+			self.secureSlashButton:Hide()
+		end
+	end
+	return true
+end
+
+function InputBar:PositionSecureSlashPrompt()
+	local btn = self.secureSlashButton
+	if not btn or (InCombatLockdown and InCombatLockdown()) then
+		return
+	end
+	local bar = self.bar
+	local isSecret = self.addon and self.addon.IsSecret
+	local left = bar and bar.GetLeft and bar:GetLeft() or nil
+	local top = bar and bar.GetTop and bar:GetTop() or nil
+	local width = bar and bar.GetWidth and bar:GetWidth() or nil
+	if (isSecret and (isSecret(left) or isSecret(top) or isSecret(width)))
+		or type(left) ~= "number" or type(top) ~= "number" or type(width) ~= "number" or width <= 0
+	then
+		btn:ClearAllPoints()
+		btn:SetSize(320, 24)
+		btn:SetPoint("CENTER", UIParent, "CENTER", 0, -120)
+		return
+	end
+	local barScale = (bar.GetEffectiveScale and bar:GetEffectiveScale()) or 1
+	local uiScale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+	if (isSecret and (isSecret(barScale) or isSecret(uiScale)))
+		or type(barScale) ~= "number" or type(uiScale) ~= "number" or uiScale <= 0
+	then
+		barScale = 1
+		uiScale = 1
+	end
+	local ratio = barScale / uiScale
+	btn:ClearAllPoints()
+	btn:SetWidth(width * ratio)
+	btn:SetHeight(24)
+	btn:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left * ratio, (top * ratio) + 4)
+end
+
+function InputBar:ArmSecureSlashPrompt(text)
+	if InCombatLockdown and InCombatLockdown() then
+		if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+			DEFAULT_CHAT_FRAME:AddMessage("|cffffcc00[OysterChat]|r Cannot run protected command " .. tostring(text) .. " during combat.")
+		end
+		return false
+	end
+	local btn = self:EnsureSecureSlashPrompt()
+	if not btn then
+		return false
+	end
+	self:PositionSecureSlashPrompt()
+	self.secureSlashToken = (self.secureSlashToken or 0) + 1
+	local token = self.secureSlashToken
+	self.secureSlashActive = true
+	self.pendingSecureSlashCleanup = false
+
+	if btn.SetAttribute then
+		btn:SetAttribute("type", "macro")
+		btn:SetAttribute("macrotext", text)
+		btn:SetAttribute("useOnKeyDown", true)
+	end
+	if btn.label and btn.label.SetText then
+		local display = text
+		if #display > 56 then
+			display = string.sub(display, 1, 53) .. "..."
+		end
+		btn.label:SetText("|cffffd100[Enter / Click]|r " .. display)
+	end
+	if btn.SetAlpha then
+		btn:SetAlpha(1)
+	end
+	if btn.Show then
+		btn:Show()
+	end
+
+	if self.secureSlashOwner and type(SetOverrideBindingClick) == "function" then
+		if type(ClearOverrideBindings) == "function" then
+			pcall(ClearOverrideBindings, self.secureSlashOwner)
+		end
+		local bound = {}
+		local function bindEnterKey(k)
+			if type(k) == "string" and k ~= "" and not bound[k] then
+				bound[k] = true
+				pcall(SetOverrideBindingClick, self.secureSlashOwner, true, k, "OysterChatSecureSlashButton", "LeftButton")
+			end
+		end
+		bindEnterKey("ENTER")
+		bindEnterKey("NUMPADENTER")
+		if type(GetBindingKey) == "function" then
+			local okKeys, k1, k2 = pcall(GetBindingKey, "OPENCHAT")
+			if okKeys then
+				bindEnterKey(k1)
+				bindEnterKey(k2)
+			end
+		end
+		pcall(SetOverrideBindingClick, self.secureSlashOwner, true, "ESCAPE", "OysterChatSecureSlashCancelButton", "LeftButton")
+	end
+
+	if C_Timer and C_Timer.After then
+		C_Timer.After(10, function()
+			if self.secureSlashToken == token and self.secureSlashActive then
+				self:DismissSecureSlashPrompt()
+			end
+		end)
+	end
+	return true
+end
+
 function InputBar:OnCombatStart()
 	self.inCombat = true
+	if self.secureSlashActive then
+		self:DismissSecureSlashPrompt()
+	end
 	if not self.nativeDockedFocused and not self.nativeBoxActive then
 		self.allowNativeChatOnce = false
 	end
@@ -2481,6 +2780,9 @@ end
 function InputBar:OnCombatEnd()
 	self.inCombat = false
 	self.pendingCombatSlash = nil
+	if self.pendingSecureSlashCleanup then
+		self:DismissSecureSlashPrompt()
+	end
 	if self.editBox then
 		self.editBox:EnableMouse(true)
 	end
@@ -2503,6 +2805,9 @@ function InputBar:ClearFocus()
 end
 
 function InputBar:Focus(prefillText)
+	if self.secureSlashActive then
+		self:DismissSecureSlashPrompt()
+	end
 	if self.editBox then
 		if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(prefillText))
 			and type(prefillText) == "string" and prefillText ~= ""
