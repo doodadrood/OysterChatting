@@ -4875,6 +4875,7 @@ function ns:BuildDMContextMenuItems(channelId)
 		end,
 	})
 	if not dm.isBNet and string.sub(channelId, 1, 8) == "WHISPER:" and channelId ~= "WHISPER:SECRET" then
+		table.insert(items, { isSeparator = true })
 		table.insert(items, {
 			text = "Ignore " .. displayName,
 			onClick = function()

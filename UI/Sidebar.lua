@@ -97,7 +97,7 @@ local function createRowButton(parent, onClick)
 	local row = CreateFrame("Button", nil, parent)
 	row:SetHeight(20)
 	if row.RegisterForClicks then
-		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		row:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
 	end
 
 	local bg = row:CreateTexture(nil, "BACKGROUND")
@@ -462,6 +462,14 @@ function Sidebar:AcquireChannelRow(index)
 	row = createRowButton(self.scrollChild, function(btn, button)
 		if button == "RightButton" then
 			self:ShowChannelContextMenu(btn, btn.channelDef)
+		elseif button == "MiddleButton" then
+			local def = btn.channelDef
+			if def and (def.kind == "HOME" or def.kind == "GROUP")
+				and self.addon and self.addon.ToggleGroupCollapsed
+			then
+				self:HideContextMenu()
+				self.addon:ToggleGroupCollapsed(def.id)
+			end
 		elseif btn.channelId and self.addon and self.addon.SelectChannel then
 			self:HideContextMenu()
 			self.addon:SelectChannel(btn.channelId)
@@ -493,6 +501,7 @@ function Sidebar:AcquireChannelRow(index)
 			if def.kind == "HOME" or def.kind == "GROUP" then
 				GameTooltip:AddLine(def.isCollapsed and "Grouping: Collapsed" or "Grouping: Expanded", 0.95, 0.84, 0.40)
 				GameTooltip:AddLine("Left-click: View channel", 0.75, 0.85, 0.95)
+				GameTooltip:AddLine("Middle-click: Collapse / expand grouping", 0.75, 0.85, 0.95)
 				GameTooltip:AddLine("Right-click: Collapse/expand & options", 0.65, 0.65, 0.72)
 			else
 				GameTooltip:AddLine("Left-click: View channel", 0.75, 0.85, 0.95)
@@ -519,6 +528,15 @@ function Sidebar:AcquireDMRow(index)
 	row = createRowButton(self.dmListHolder, function(btn, button)
 		if button == "RightButton" then
 			self:ShowDMContextMenu(btn, btn.channelId)
+		elseif button == "MiddleButton" then
+			if btn.channelId then
+				self:HideContextMenu()
+				if self.addon and self.addon.DismissDM then
+					self.addon:DismissDM(btn.channelId)
+				else
+					self:RemoveDM(btn.channelId)
+				end
+			end
 		elseif btn.channelId and self.addon and self.addon.SelectChannel then
 			self:HideContextMenu()
 			self.addon:SelectChannel(btn.channelId)
@@ -588,6 +606,7 @@ function Sidebar:AcquireDMRow(index)
 					GameTooltip:AddLine("Pinned", 0.96, 0.88, 0.55)
 				end
 				GameTooltip:AddLine("Left-click: Reply", 0.75, 0.85, 0.95)
+				GameTooltip:AddLine("Middle-click: Dismiss conversation", 0.75, 0.85, 0.95)
 				GameTooltip:AddLine("Right-click: Mark Read / Pin / Dismiss", 0.65, 0.65, 0.72)
 				GameTooltip:Show()
 			end
@@ -621,7 +640,7 @@ function Sidebar:EnsureContextMenu()
 	end
 	catcher:EnableMouse(true)
 	if catcher.RegisterForClicks then
-		catcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		catcher:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
 	end
 	catcher:Hide()
 	catcher:SetScript("OnClick", function()

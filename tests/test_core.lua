@@ -12575,6 +12575,235 @@ runTest("Init + Config + InputBar: autoCloseInputOnCombat defaults off, persists
 		error(err, 2)
 	end
 end)
+
+runTest("Sidebar + Init: middle-click toggles grouping collapse, dismisses DMs, and separates Ignore in DM menu", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedSettings = _G.Settings
+	local savedAddOns = _G.C_AddOns
+	local savedGetTime = _G.GetTime
+	local savedCTimer = _G.C_Timer
+
+	local function noop() end
+
+	local function makeMockWidget()
+		local scripts = {}
+		local w = {
+			shown = true,
+			checked = false,
+			text = "",
+			focused = false,
+			registeredClicks = {},
+		}
+		w.SetScript = function(self, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(self, ev) return scripts[ev] end
+		w.RegisterForClicks = function(self, ...) self.registeredClicks = { ... } end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetText = function(self, t) self.text = t or "" end
+		w.GetText = function(self) return self.text end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, IsShown = function() return false end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 80 end,
+				Show = noop, Hide = noop, IsShown = function() return true end,
+			}
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" then
+					return noop
+				end
+			end,
+		})
+		return w
+	end
+
+	_G.CreateFrame = function() return makeMockWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.GetTime = function() return 100 end
+	_G.C_Timer = { After = function(_, fn) fn() end }
+	_G.C_AddOns = { GetAddOnMetadata = function() return "0.4.19" end }
+	_G.Settings = {
+		RegisterCanvasLayoutCategory = function(panel) return { GetID = function() return 99 end, panel = panel } end,
+		RegisterAddOnCategory = noop,
+		OpenToCategory = noop,
+	}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			ChannelOrganizer = ChannelOrganizer,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		local grp = testNs:SaveCustomGroup(nil, "Raids", { GUILD = true, PARTY_RAID = true })
+
+		local function hasClick(clicks, target)
+			for _, c in ipairs(clicks or {}) do
+				if c == target then
+					return true
+				end
+			end
+			return false
+		end
+
+		local function findChannelRow(channelId)
+			for _, row in ipairs(testNs.sidebar.channelRows or {}) do
+				if row:IsShown() and row.channelId == channelId then
+					return row
+				end
+			end
+			return nil
+		end
+
+		-- 1. Grouping rows register MiddleButtonUp and toggle collapse/expand on MiddleButton
+		local homeRow = findChannelRow("HOME")
+		local groupRow = findChannelRow(grp.id)
+		local guildRow = findChannelRow("GUILD")
+		assertNotNil(homeRow, "HOME row exists")
+		assertNotNil(groupRow, "custom GROUP row exists")
+		assertNotNil(guildRow, "GUILD static row exists")
+		assertTrue(hasClick(homeRow.registeredClicks, "MiddleButtonUp"), "channel rows register MiddleButtonUp")
+
+		assertFalse(testNs:IsGroupCollapsed("HOME"), "HOME starts expanded")
+		homeRow:GetScript("OnClick")(homeRow, "MiddleButton")
+		assertTrue(testNs:IsGroupCollapsed("HOME"), "middle-clicking HOME collapses it")
+		homeRow:GetScript("OnClick")(homeRow, "MiddleButton")
+		assertFalse(testNs:IsGroupCollapsed("HOME"), "middle-clicking HOME again expands it")
+
+		assertFalse(testNs:IsGroupCollapsed(grp.id), "custom group starts expanded")
+		groupRow:GetScript("OnClick")(groupRow, "MiddleButton")
+		assertTrue(testNs:IsGroupCollapsed(grp.id), "middle-clicking custom group collapses it")
+		groupRow:GetScript("OnClick")(groupRow, "MiddleButton")
+		assertFalse(testNs:IsGroupCollapsed(grp.id), "middle-clicking custom group again expands it")
+
+		-- Middle-clicking a non-grouping channel row is a no-op (does not switch selectedView)
+		testNs:SelectChannel("HOME")
+		guildRow:GetScript("OnClick")(guildRow, "MiddleButton")
+		assertEqual(testNs.selectedView, "HOME", "middle-clicking static channel does not switch view")
+
+		-- 2. DM rows register MiddleButtonUp and dismiss conversations on MiddleButton
+		testNs.sidebar:EnsureDM("WHISPER:Alice", "Alice", false, nil, 100)
+		testNs.sidebar:EnsureDM("BN:42", "Bob", true, 42, 101)
+
+		-- 3. Whisper DM context menu places a separator between Dismiss Conversation and Ignore
+		local whisperMenu = testNs:BuildDMContextMenuItems("WHISPER:Alice")
+		local dismissIdx, ignoreIdx
+		for i, item in ipairs(whisperMenu) do
+			if item.text == "Dismiss Conversation" then dismissIdx = i end
+			if item.text == "Ignore Alice" then ignoreIdx = i end
+		end
+		assertNotNil(dismissIdx, "whisper menu includes Dismiss Conversation")
+		assertNotNil(ignoreIdx, "whisper menu includes Ignore Alice")
+		assertEqual(ignoreIdx, dismissIdx + 2, "one separator sits between Dismiss Conversation and Ignore")
+		assertTrue(whisperMenu[dismissIdx + 1].isSeparator == true, "item between Dismiss and Ignore is a separator")
+
+		local bnetMenu = testNs:BuildDMContextMenuItems("BN:42")
+		assertFalse(bnetMenu[#bnetMenu].isSeparator == true, "BNet DM menu does not end with a trailing separator")
+
+		local function findDMRow(channelId)
+			for _, row in ipairs(testNs.sidebar.dmRows or {}) do
+				if row:IsShown() and row.channelId == channelId then
+					return row
+				end
+			end
+			return nil
+		end
+
+		local aliceRow = findDMRow("WHISPER:Alice")
+		assertNotNil(aliceRow, "whisper DM row exists")
+		assertTrue(hasClick(aliceRow.registeredClicks, "MiddleButtonUp"), "DM rows register MiddleButtonUp")
+		aliceRow:GetScript("OnClick")(aliceRow, "MiddleButton")
+		assertNil(testNs.sidebar:GetDMInfo("WHISPER:Alice"), "middle-clicking whisper DM dismisses it")
+
+		local bobRow = findDMRow("BN:42")
+		assertNotNil(bobRow, "BNet DM row exists")
+		bobRow:GetScript("OnClick")(bobRow, "MiddleButton")
+		assertNil(testNs.sidebar:GetDMInfo("BN:42"), "middle-clicking BNet DM dismisses it")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.Settings = savedSettings
+	_G.C_AddOns = savedAddOns
+	_G.GetTime = savedGetTime
+	_G.C_Timer = savedCTimer
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
