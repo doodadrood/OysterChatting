@@ -283,6 +283,7 @@ local DEFAULT_DB = {
 		splitUtilityWindow = false,
 		includeUtilityInHome = true,
 		classColorNames = true,
+		chatIconEasterEggs = true,
 		positions = { main = {}, utility = {}, toast = {} },
 	},
 	history = {},
@@ -452,6 +453,27 @@ function ns:SetClassColorNamesEnabled(enabled)
 	local flag = enabled and true or false
 	if self.db and self.db.profile then
 		self.db.profile.classColorNames = flag
+	end
+	if self.RenderActiveView then
+		self:RenderActiveView()
+	end
+	if self.worldDrawerOpen and self.RenderWorldView then
+		self:RenderWorldView()
+	end
+	return flag
+end
+
+function ns:IsChatIconEasterEggsEnabled()
+	if self.db and self.db.profile and self.db.profile.chatIconEasterEggs == false then
+		return false
+	end
+	return true
+end
+
+function ns:SetChatIconEasterEggsEnabled(enabled)
+	local flag = enabled and true or false
+	if self.db and self.db.profile then
+		self.db.profile.chatIconEasterEggs = flag
 	end
 	if self.RenderActiveView then
 		self:RenderActiveView()
@@ -838,6 +860,162 @@ function ns.GetClassColorHex(classFile)
 	return FALLBACK_CLASS_COLOR_HEX[string.upper(classFile)]
 end
 
+local RAID_ICON_TAGS = {
+	rt1 = 1, star = 1,
+	rt2 = 2, circle = 2, coin = 2,
+	rt3 = 3, diamond = 3,
+	rt4 = 4, triangle = 4,
+	rt5 = 5, moon = 5,
+	rt6 = 6, square = 6,
+	rt7 = 7, cross = 7, x = 7,
+	rt8 = 8, skull = 8,
+}
+
+local EASTER_EGG_BRACE_ICONS = {
+	oyster = "Interface\\Icons\\INV_Misc_Shell_03",
+	clam = "Interface\\Icons\\INV_Misc_Shell_03",
+	pearl = "Interface\\Icons\\INV_Misc_Gem_Pearl_02",
+	murloc = "Interface\\Icons\\INV_Misc_MonsterHead_02",
+	tank = "Interface\\Icons\\INV_Shield_06",
+	healer = "Interface\\Icons\\Spell_Holy_FlashHeal",
+	heal = "Interface\\Icons\\Spell_Holy_FlashHeal",
+	dps = "Interface\\Icons\\Ability_DualWield",
+	hearth = "Interface\\Icons\\INV_Misc_Rune_01",
+	hs = "Interface\\Icons\\INV_Misc_Rune_01",
+	loot = "Interface\\Icons\\INV_Misc_Coin_02",
+	gold = "Interface\\Icons\\INV_Misc_Coin_02",
+	sheep = "Interface\\Icons\\Spell_Nature_Polymorph",
+	poly = "Interface\\Icons\\Spell_Nature_Polymorph",
+	oom = "Interface\\Icons\\INV_Potion_76",
+	mana = "Interface\\Icons\\INV_Potion_76",
+	rez = "Interface\\Icons\\Spell_Holy_Resurrection",
+	res = "Interface\\Icons\\Spell_Holy_Resurrection",
+	wipe = "Interface\\Icons\\Ability_Rogue_FeignDeath",
+	rip = "Interface\\Icons\\Ability_Rogue_FeignDeath",
+	cheers = "Interface\\Icons\\INV_Drink_05",
+	beer = "Interface\\Icons\\INV_Drink_05",
+	drink = "Interface\\Icons\\INV_Drink_05",
+	fish = "Interface\\Icons\\Trade_Fishing",
+	fishing = "Interface\\Icons\\Trade_Fishing",
+	water = "Interface\\Icons\\INV_Drink_18",
+	food = "Interface\\Icons\\INV_Drink_18",
+	thunderfury = "Interface\\Icons\\INV_Sword_39",
+	tf = "Interface\\Icons\\INV_Sword_39",
+	dragon = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
+	onyxia = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
+	blizzard = "Interface\\ChatFrame\\UI-ChatIcon-Blizz",
+	blizz = "Interface\\Icons\\Temp",
+}
+
+local EASTER_EGG_WORD_ICONS = {
+	mrglglgl = { texture = "Interface\\Icons\\INV_Misc_MonsterHead_02", replace = true },
+	mrglgl = { texture = "Interface\\Icons\\INV_Misc_MonsterHead_02", replace = true },
+	oysterchat = { texture = "Interface\\Icons\\INV_Misc_Shell_03", replace = false },
+	thunderfury = { texture = "Interface\\Icons\\INV_Sword_39", replace = false },
+	leeroy = { texture = "Interface\\Icons\\INV_Misc_Food_04", replace = false },
+}
+
+local function formatInlineChatIcon(texture)
+	if string.find(texture, "UI-RaidTargetingIcon", 1, true)
+		or string.find(texture, "UI-ChatIcon-Blizz", 1, true)
+	then
+		return "|T" .. texture .. ":0|t"
+	end
+	return "|T" .. texture .. ":0:0:0:0:64:64:4:60:4:60|t"
+end
+
+local function replaceIconsInPlainSegment(seg, enableEasterEggs)
+	if type(seg) ~= "string" or seg == "" then
+		return seg
+	end
+	local out = seg
+	if C_ChatInfo and type(C_ChatInfo.ReplaceIconAndGroupExpressions) == "function" then
+		local ok, replaced = pcall(C_ChatInfo.ReplaceIconAndGroupExpressions, out, false, true)
+		if ok and not ns.IsSecret(replaced) and type(replaced) == "string" then
+			out = replaced
+		end
+	end
+	out = string.gsub(out, "{([%a%d]+)}", function(rawTag)
+		local key = string.lower(rawTag)
+		local rtIdx = RAID_ICON_TAGS[key]
+		if rtIdx then
+			return formatInlineChatIcon("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. tostring(rtIdx))
+		end
+		if enableEasterEggs then
+			local eggTex = EASTER_EGG_BRACE_ICONS[key]
+			if eggTex then
+				return formatInlineChatIcon(eggTex)
+			end
+		end
+		return "{" .. rawTag .. "}"
+	end)
+	if enableEasterEggs then
+		local pieces = {}
+		local wpos = 1
+		local len = #out
+		while wpos <= len do
+			local ws, we = string.find(out, "[%a]+", wpos)
+			if not ws then
+				table.insert(pieces, string.sub(out, wpos))
+				break
+			end
+			if ws > wpos then
+				table.insert(pieces, string.sub(out, wpos, ws - 1))
+			end
+			local word = string.sub(out, ws, we)
+			local prevCh = (ws > 1) and string.sub(out, ws - 1, ws - 1) or ""
+			local nextCh = (we < len) and string.sub(out, we + 1, we + 1) or ""
+			local prevOk = (prevCh == "") or (not string.match(prevCh, "[%w_{%[]"))
+			local nextOk = (nextCh == "") or (not string.match(nextCh, "[%w_}%]]"))
+			local rule = (prevOk and nextOk) and EASTER_EGG_WORD_ICONS[string.lower(word)] or nil
+			if rule then
+				local iconTag = formatInlineChatIcon(rule.texture)
+				if rule.replace then
+					table.insert(pieces, iconTag)
+				else
+					table.insert(pieces, word .. " " .. iconTag)
+				end
+			else
+				table.insert(pieces, word)
+			end
+			wpos = we + 1
+		end
+		out = table.concat(pieces)
+	end
+	return out
+end
+
+--- Replace WoW raid target tags ({skull}, {moon}, {rt1}-{rt8}) and optional fun
+--- WoW-native icon easter eggs while leaving hyperlinks, textures, and secrets untouched.
+function ns.ReplaceChatIcons(text, enableEasterEggs)
+	if ns.IsSecret(text) or type(text) ~= "string" or text == "" then
+		return text
+	end
+	local parts = {}
+	local pos = 1
+	local len = #text
+	while pos <= len do
+		local bestS, bestE = nil, nil
+		for _, pat in ipairs({ "|H.-|h.-|h", "|T.-|t", "|A.-|a", "|c%x%x%x%x%x%x%x%x", "|r" }) do
+			local s, e = string.find(text, pat, pos)
+			if s and (not bestS or s < bestS) then
+				bestS, bestE = s, e
+			end
+		end
+		if bestS then
+			if bestS > pos then
+				table.insert(parts, replaceIconsInPlainSegment(string.sub(text, pos, bestS - 1), enableEasterEggs))
+			end
+			table.insert(parts, string.sub(text, bestS, bestE))
+			pos = bestE + 1
+		else
+			table.insert(parts, replaceIconsInPlainSegment(string.sub(text, pos), enableEasterEggs))
+			break
+		end
+	end
+	return table.concat(parts)
+end
+
 function ns.FormatEntry(entry)
 	if type(entry) ~= "table" then
 		return nil
@@ -962,17 +1140,19 @@ function ns.FormatEntry(entry)
 		return (okPlain and resPlain ~= nil) and resPlain or entry.text
 	end
 
+	local displayText = ns.ReplaceChatIcons(entry.text, ns:IsChatIconEasterEggsEnabled())
+
 	if entry.event == "CHAT_MSG_TEXT_EMOTE" then
-		return prefix .. entry.text
+		return prefix .. displayText
 	elseif entry.event == "CHAT_MSG_MONSTER_EMOTE" or entry.event == "CHAT_MSG_RAID_BOSS_EMOTE" then
-		local body = formatMonsterEmoteText(entry.text, author)
+		local body = formatMonsterEmoteText(displayText, author)
 		return prefix .. body
 	elseif entry.event == "CHAT_MSG_EMOTE" then
 		if type(author) == "string" and author ~= "" then
 			local authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
-			return prefix .. authorDisplay .. " " .. entry.text
+			return prefix .. authorDisplay .. " " .. displayText
 		end
-		return prefix .. entry.text
+		return prefix .. displayText
 	end
 	if type(author) == "string" and author ~= "" then
 		local authorDisplay
@@ -985,9 +1165,9 @@ function ns.FormatEntry(entry)
 		else
 			authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 		end
-		return prefix .. authorDisplay .. ": " .. entry.text
+		return prefix .. authorDisplay .. ": " .. displayText
 	end
-	return prefix .. entry.text
+	return prefix .. displayText
 end
 
 function ns:GetDMAutoDismissSeconds()

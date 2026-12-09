@@ -12804,6 +12804,220 @@ runTest("Sidebar + Init: middle-click toggles grouping collapse, dismisses DMs, 
 		error(err, 2)
 	end
 end)
+
+runTest("Init + Config: raid target icons ({skull}, {moon}, {rt1}-{rt8}) and toggleable WoW icon easter eggs", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedSlashList = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedSettings = _G.Settings
+	local savedAddOns = _G.C_AddOns
+	local savedGetTime = _G.GetTime
+	local savedCTimer = _G.C_Timer
+
+	local secretObj = {}
+	local function noop() end
+
+	local function makeMockWidget()
+		local scripts = {}
+		local w = {
+			shown = true,
+			checked = false,
+			text = "",
+			focused = false,
+		}
+		w.SetScript = function(self, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(self, ev) return scripts[ev] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetChecked = function(self, v) self.checked = v and true or false end
+		w.GetChecked = function(self) return self.checked end
+		w.SetText = function(self, t) self.text = t or "" end
+		w.GetText = function(self) return self.text end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.GetWidth = function() return 500 end
+		w.GetHeight = function() return 300 end
+		w.GetScale = function() return 1 end
+		w.GetEffectiveScale = function() return 1 end
+		w.IsMouseOver = function() return false end
+		w.GetVerticalScrollRange = function() return 0 end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, IsShown = function() return false end,
+				ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop, SetSize = noop, SetWidth = noop, SetHeight = noop,
+				SetColorTexture = noop, SetTexture = noop, SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+						CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+					}
+				end,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 80 end,
+				Show = noop, Hide = noop, IsShown = function() return true end,
+			}
+		end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" then
+					return noop
+				end
+			end,
+		})
+		return w
+	end
+
+	_G.CreateFrame = function() return makeMockWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function(v) return v == secretObj end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.GetTime = function() return 100 end
+	_G.C_Timer = { After = function(_, fn) fn() end }
+	_G.C_AddOns = { GetAddOnMetadata = function() return "0.4.20" end }
+	_G.Settings = {
+		RegisterCanvasLayoutCategory = function(panel) return { GetID = function() return 99 end, panel = panel } end,
+		RegisterAddOnCategory = noop,
+		OpenToCategory = noop,
+	}
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			ChannelOrganizer = ChannelOrganizer,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		-- 1. Default ON in DEFAULT_DB, SavedVariables, and Settings checkbox
+		assertTrue(testNs.DEFAULT_DB.profile.chatIconEasterEggs, "DEFAULT_DB enables chatIconEasterEggs by default")
+		assertTrue(testNs:IsChatIconEasterEggsEnabled(), "IsChatIconEasterEggsEnabled defaults to true")
+		local cb = testNs.Config.panelControls.chatEasterEggsCheck
+		assertNotNil(cb, "Settings panel creates chatEasterEggsCheck")
+		testNs.Config:RefreshPanel()
+		assertTrue(cb:GetChecked(), "Settings checkbox starts checked")
+
+		-- 2. Raid target icons convert cleanly
+		local raidOut = testNs.ReplaceChatIcons("Kill {SKULL} then {moon}, cc {rt1} {coin} {x}", true)
+		assertTrue(string.find(raidOut, "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_8:0|t", 1, true) ~= nil, "{SKULL} converts to raid icon 8")
+		assertTrue(string.find(raidOut, "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_5:0|t", 1, true) ~= nil, "{moon} converts to raid icon 5")
+		assertTrue(string.find(raidOut, "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:0|t", 1, true) ~= nil, "{rt1} converts to raid icon 1")
+		assertTrue(string.find(raidOut, "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_2:0|t", 1, true) ~= nil, "{coin} converts to raid icon 2")
+		assertTrue(string.find(raidOut, "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_7:0|t", 1, true) ~= nil, "{x} converts to raid icon 7")
+
+		-- 3. Easter egg {brace} tags and bare-word triggers work when enabled
+		local braceOut = testNs.ReplaceChatIcons("LF {tank} {healer} {dps} {oyster} {murloc} {thunderfury} {blizzard} {blizz}", true)
+		assertTrue(string.find(braceOut, "INV_Shield_06:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{tank} renders shield icon")
+		assertTrue(string.find(braceOut, "Spell_Holy_FlashHeal:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{healer} renders heal icon")
+		assertTrue(string.find(braceOut, "Ability_DualWield:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{dps} renders dps icon")
+		assertTrue(string.find(braceOut, "INV_Misc_Shell_03:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{oyster} renders shell icon")
+		assertTrue(string.find(braceOut, "INV_Misc_MonsterHead_02:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{murloc} renders murloc icon")
+		assertTrue(string.find(braceOut, "INV_Sword_39:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{thunderfury} renders sword icon")
+		assertTrue(string.find(braceOut, "|TInterface\\ChatFrame\\UI-ChatIcon-Blizz:0|t", 1, true) ~= nil, "{blizzard} renders Blizzard chat badge")
+		assertTrue(string.find(braceOut, "Interface\\Icons\\Temp:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{blizz} renders Samwise Didier Temp icon")
+
+		local wordOut = testNs.ReplaceChatIcons("mrglglgl! Love OysterChat and Leeroy + Thunderfury", true)
+		assertFalse(string.find(wordOut, "mrglglgl", 1, true) ~= nil, "mrglglgl replaced by murloc icon")
+		assertTrue(string.find(wordOut, "INV_Misc_MonsterHead_02", 1, true) ~= nil, "mrglglgl produces murloc icon")
+		assertTrue(string.find(wordOut, "OysterChat |TInterface\\Icons\\INV_Misc_Shell_03", 1, true) ~= nil, "OysterChat appends shell icon")
+		assertTrue(string.find(wordOut, "Leeroy |TInterface\\Icons\\INV_Misc_Food_04", 1, true) ~= nil, "Leeroy appends chicken icon")
+		assertTrue(string.find(wordOut, "Thunderfury |TInterface\\Icons\\INV_Sword_39", 1, true) ~= nil, "Thunderfury appends sword icon")
+
+		-- 4. Word boundaries, unknown tags, hyperlinks, and secrets are untouched
+		local safeOut = testNs.ReplaceChatIcons("notmrglglglx thunderfuryish {oysterchat} |Hitem:19019|h[Thunderfury, Blessed Blade of the Windseeker]|h |Hitem:1|h[{skull}]|h", true)
+		assertTrue(string.find(safeOut, "notmrglglglx", 1, true) ~= nil, "partial word mrglglgl not matched")
+		assertTrue(string.find(safeOut, "thunderfuryish", 1, true) ~= nil, "partial word thunderfury not matched")
+		assertTrue(string.find(safeOut, "{oysterchat}", 1, true) ~= nil, "unknown brace tag preserved")
+		assertTrue(string.find(safeOut, "|Hitem:19019|h[Thunderfury, Blessed Blade of the Windseeker]|h", 1, true) ~= nil, "item hyperlink with Thunderfury left intact")
+		assertTrue(string.find(safeOut, "|Hitem:1|h[{skull}]|h", 1, true) ~= nil, "hyperlink containing {skull} left intact")
+		assertEqual(testNs.ReplaceChatIcons(secretObj, true), secretObj, "secret value returned untouched")
+
+		-- 5. Unchecking Settings checkbox disables easter eggs while keeping raid icons working in FormatEntry
+		local formattedOn = testNs.FormatEntry({
+			event = "CHAT_MSG_YELL",
+			author = "Mage Dabs",
+			text = "WTS {moon} water {oyster} mrglglgl",
+			ts = 100,
+		})
+		assertTrue(string.find(formattedOn, "UI-RaidTargetingIcon_5:0|t", 1, true) ~= nil, "FormatEntry renders {moon} when easter eggs ON")
+		assertTrue(string.find(formattedOn, "INV_Misc_Shell_03", 1, true) ~= nil, "FormatEntry renders {oyster} when easter eggs ON")
+		assertTrue(string.find(formattedOn, "INV_Misc_MonsterHead_02", 1, true) ~= nil, "FormatEntry renders mrglglgl when easter eggs ON")
+
+		cb:SetChecked(false)
+		cb:GetScript("OnClick")(cb)
+		assertFalse(testNs:IsChatIconEasterEggsEnabled(), "unchecking disables chatIconEasterEggs")
+		assertFalse(_G.OysterChatDB.profile.chatIconEasterEggs, "disabled state persisted in SavedVariables")
+
+		local formattedOff = testNs.FormatEntry({
+			event = "CHAT_MSG_YELL",
+			author = "Mage Dabs",
+			text = "WTS {moon} water {oyster} mrglglgl",
+			ts = 100,
+		})
+		assertTrue(string.find(formattedOff, "UI-RaidTargetingIcon_5:0|t", 1, true) ~= nil, "FormatEntry still renders {moon} when easter eggs OFF")
+		assertTrue(string.find(formattedOff, "{oyster}", 1, true) ~= nil, "FormatEntry leaves {oyster} as plain text when OFF")
+		assertTrue(string.find(formattedOff, "mrglglgl", 1, true) ~= nil, "FormatEntry leaves mrglglgl as plain text when OFF")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.SlashCmdList = savedSlashList
+	_G.C_ChatInfo = savedChatInfo
+	_G.Settings = savedSettings
+	_G.C_AddOns = savedAddOns
+	_G.GetTime = savedGetTime
+	_G.C_Timer = savedCTimer
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

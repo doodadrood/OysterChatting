@@ -527,6 +527,9 @@ function Config:RefreshPanel()
 	if c.classColorCheck and addon.IsClassColorNamesEnabled then
 		c.classColorCheck:SetChecked(addon:IsClassColorNamesEnabled())
 	end
+	if c.chatEasterEggsCheck and addon.IsChatIconEasterEggsEnabled then
+		c.chatEasterEggsCheck:SetChecked(addon:IsChatIconEasterEggsEnabled())
+	end
 	if c.splitUtilityCheck and addon.IsSplitUtilityWindow then
 		c.splitUtilityCheck:SetChecked(addon:IsSplitUtilityWindow())
 	end
@@ -696,12 +699,20 @@ function Config:RegisterSettingsPanel(addon)
 	classColorCheck:SetPoint("TOPLEFT", autoCloseCombatCheck, "BOTTOMLEFT", 0, 2)
 	controls.classColorCheck = classColorCheck
 
+	local chatEasterEggsCheck = createCheckbox(content, "Enable fun chat icon easter eggs ({oyster}, {murloc}, etc.)", function(checked)
+		if addon.SetChatIconEasterEggsEnabled then
+			addon:SetChatIconEasterEggsEnabled(checked)
+		end
+	end)
+	chatEasterEggsCheck:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 0, 2)
+	controls.chatEasterEggsCheck = chatEasterEggsCheck
+
 	local splitUtilityCheck = createCheckbox(content, "Split Loot & System / Combat into separate window", function(checked)
 		if addon.SetSplitUtilityWindow then
 			addon:SetSplitUtilityWindow(checked)
 		end
 	end)
-	splitUtilityCheck:SetPoint("TOPLEFT", classColorCheck, "BOTTOMLEFT", 0, 2)
+	splitUtilityCheck:SetPoint("TOPLEFT", chatEasterEggsCheck, "BOTTOMLEFT", 0, 2)
 	controls.splitUtilityCheck = splitUtilityCheck
 
 	local bgNativeCheck = createCheckbox(content, "Use Blizzard native chat during chat restrictions (BGs / Bosses)", function(checked)
