@@ -243,6 +243,10 @@ function InputBar:Create(parent, addon)
 	self.syncingFromNative = false
 	self.lastLinkInsertTime = nil
 	self.lastLinkInsertText = nil
+	self.lastUserText = ""
+	self.lastUserCursor = 0
+	self.internalSetText = false
+	self.lastExternalTextChangeTime = nil
 	self.pendingBNetTellTarget = nil
 	self.pendingBNetTellTime = nil
 	self.pendingReplyTellTime = nil
@@ -431,6 +435,9 @@ function InputBar:Create(parent, addon)
 	editBox:SetScript("OnTextChanged", function(box, userInput)
 		self:UpdateTypingBadge()
 		if not userInput then
+			if not self.internalSetText then
+				self.lastExternalTextChangeTime = GetTime and GetTime() or 0
+			end
 			return
 		end
 		self.pendingCombatSlash = nil
@@ -446,13 +453,12 @@ function InputBar:Create(parent, addon)
 			self.slashKeyOpenedAt = nil
 			local elapsed = (GetTime and (GetTime() - openedAt)) or 0
 			if text == "//" and elapsed >= 0 and elapsed <= 0.05 then
-				box:SetText("/")
-				if box.SetCursorPosition then
-					box:SetCursorPosition(1)
-				end
+				self:SetEditBoxText("/", 1)
 				return
 			end
 		end
+		self.lastUserText = text
+		self.lastUserCursor = (box.GetCursorPosition and box:GetCursorPosition()) or #text
 		if string.byte(text, 1) ~= 47 then
 			if self.autoCompleteVisible then
 				self:HideAutoComplete()
@@ -468,12 +474,20 @@ function InputBar:Create(parent, addon)
 				self:HideAutoComplete()
 				self:ApplyParsedTarget(parsed)
 				local remainder = parsed.remainder or ""
-				box:SetText(remainder)
-				box:SetCursorPosition(#remainder)
+				self:SetEditBoxText(remainder, #remainder)
 				return
 			end
 		end
 		self:UpdateAutoComplete(text)
+	end)
+
+	editBox:SetScript("OnCursorChanged", function(box)
+		if self.isFocused and not self.internalSetText and box.GetCursorPosition then
+			local pos = box:GetCursorPosition()
+			if type(pos) == "number" then
+				self.lastUserCursor = pos
+			end
+		end
 	end)
 
 	editBox:SetScript("OnTabPressed", function()
@@ -528,7 +542,7 @@ function InputBar:Create(parent, addon)
 			if addon and addon.IsSecret and addon.IsSecret(cur) or type(cur) ~= "string" then
 				cur = ""
 			end
-			box:SetText("")
+			self:SetEditBoxText("", 0)
 			self:OpenNativeChat(cur)
 			return
 		end
@@ -544,7 +558,7 @@ function InputBar:Create(parent, addon)
 		end
 		if type(text) ~= "string" or isTrimmedEmpty(text) then
 			self.pendingCombatSlash = nil
-			box:SetText("")
+			self:SetEditBoxText("", 0)
 			box:ClearFocus()
 			return
 		end
@@ -556,17 +570,15 @@ function InputBar:Create(parent, addon)
 				local parsed = addon.slashParser:Parse(text .. " ", buildParserContext(text .. " "))
 				if parsed and (parsed.remainder or "") == "" then
 					if parsed.isReply and not parsed.target and not parsed.bnetID then
-						box:SetText("")
+						self:SetEditBoxText("", 0)
 						box:ClearFocus()
 						return
 					end
 					self:HideAutoComplete()
 					self:ApplyParsedTarget(parsed)
-					box:SetText("")
+					self:SetEditBoxText("", 0)
 					if parsed.isViewOnly then
 						box:ClearFocus()
-					elseif box.SetCursorPosition then
-						box:SetCursorPosition(0)
 					end
 					return
 				end
@@ -586,7 +598,7 @@ function InputBar:Create(parent, addon)
 					end
 					self.pendingCombatSlash = nil
 					box:AddHistoryLine(text)
-					box:SetText("")
+					self:SetEditBoxText("", 0)
 					box:ClearFocus()
 					self.executingSilentSlash = true
 					pcall(handler, args or "", ChatFrame1EditBox)
@@ -613,7 +625,7 @@ function InputBar:Create(parent, addon)
 				end
 			end
 			box:AddHistoryLine(text)
-			box:SetText("")
+			self:SetEditBoxText("", 0)
 			box:ClearFocus()
 			local slashKind = resolveSlashCommand(text)
 			if slashKind == "PROTECTED" then
@@ -668,7 +680,7 @@ function InputBar:Create(parent, addon)
 			end
 		elseif self:IsChatMessagingLockdown() or t.chatType == "REPLY" then
 			box:AddHistoryLine(text)
-			box:SetText("")
+			self:SetEditBoxText("", 0)
 			box:ClearFocus()
 			self:OpenNativeChatForTarget(t, text)
 			return
@@ -699,7 +711,7 @@ function InputBar:Create(parent, addon)
 		end
 
 		box:AddHistoryLine(text)
-		box:SetText("")
+		self:SetEditBoxText("", 0)
 		box:ClearFocus()
 	end)
 
@@ -713,7 +725,7 @@ function InputBar:Create(parent, addon)
 			self:HideAutoComplete()
 			return
 		end
-		box:SetText("")
+		self:SetEditBoxText("", 0)
 		box:ClearFocus()
 	end)
 
@@ -746,7 +758,7 @@ function InputBar:Create(parent, addon)
 					end
 				end
 				if box and box.SetText then
-					box:SetText("")
+					self:SetEditBoxText("", 0)
 				end
 				if self:OpenNativeChatForTarget(self.target, draft) then
 					self.isFocused = false
@@ -1222,6 +1234,30 @@ end
 	return self
 end
 
+function InputBar:SetEditBoxText(text, cursorPos)
+	local box = self.editBox
+	if not box then
+		return
+	end
+	local safeText = (type(text) == "string") and text or ""
+	local pos = (type(cursorPos) == "number") and cursorPos or #safeText
+	if pos < 0 then
+		pos = 0
+	elseif pos > #safeText then
+		pos = #safeText
+	end
+	self.internalSetText = true
+	if box.SetText then
+		box:SetText(safeText)
+	end
+	if box.SetCursorPosition then
+		box:SetCursorPosition(pos)
+	end
+	self.internalSetText = false
+	self.lastUserText = safeText
+	self.lastUserCursor = pos
+end
+
 function InputBar:InsertLink(link)
 	if not self.editBox then
 		return false
@@ -1243,9 +1279,50 @@ function InputBar:InsertLink(link)
 	end
 	self.lastLinkInsertTime = now
 	self.lastLinkInsertText = link
-	if self.editBox.Insert then
-		self.editBox:Insert(link)
+
+	local cur = ""
+	if self.editBox.GetText then
+		local rawCur = self.editBox:GetText()
+		if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(rawCur)) and type(rawCur) == "string" then
+			cur = rawCur
+		end
 	end
+	local lastText = type(self.lastUserText) == "string" and self.lastUserText or ""
+
+	if lastText ~= "" and #cur == (#lastText + #link) and string.find(cur, link, 1, true) then
+		self.lastUserText = cur
+		self.lastUserCursor = (self.editBox.GetCursorPosition and self.editBox:GetCursorPosition()) or #cur
+		self:UpdateTypingBadge()
+		return true
+	end
+
+	local plainName = string.match(link, "|h%[(.-)%]|h")
+	local baseText = cur
+	local insertPos = (self.editBox.GetCursorPosition and self.editBox:GetCursorPosition()) or #baseText
+	if lastText ~= "" and cur ~= lastText and (
+		cur == ""
+		or cur == link
+		or (plainName and cur == plainName)
+		or (now ~= nil and self.lastExternalTextChangeTime == now)
+	) then
+		baseText = lastText
+		insertPos = (type(self.lastUserCursor) == "number") and self.lastUserCursor or #baseText
+	end
+
+	if type(insertPos) ~= "number" or insertPos < 0 then
+		insertPos = 0
+	elseif insertPos > #baseText then
+		insertPos = #baseText
+	end
+
+	if self.editBox.HighlightText then
+		self.editBox:HighlightText(0, 0)
+	end
+
+	local before = string.sub(baseText, 1, insertPos)
+	local after = string.sub(baseText, insertPos + 1)
+	local updated = before .. link .. after
+	self:SetEditBoxText(updated, #before + #link)
 	self:UpdateTypingBadge()
 	return true
 end
@@ -2069,6 +2146,19 @@ function InputBar:UpdatePill()
 	self.pill:SetWidth(math.max(36, self.pillText:GetStringWidth() or 70))
 end
 
+local function countVisibleChars(str)
+	if type(str) ~= "string" or str == "" then
+		return 0
+	end
+	local s = str
+	s = string.gsub(s, "|H[^|]*|h(.-)|h", "%1")
+	s = string.gsub(s, "|c%x%x%x%x%x%x%x%x", "")
+	s = string.gsub(s, "|r", "")
+	s = string.gsub(s, "|T[^|]*|t", "")
+	s = string.gsub(s, "|A[^|]*|a", "")
+	return #s
+end
+
 function InputBar:UpdateTypingBadge(r, g, b)
 	if not self.typingBadge then
 		return false
@@ -2084,12 +2174,14 @@ function InputBar:UpdateTypingBadge(r, g, b)
 
 	local rawText = self.editBox and self.editBox.GetText and self.editBox:GetText() or ""
 	local isSecret = self.addon and self.addon.IsSecret and self.addon.IsSecret(rawText)
-	local count = (not isSecret and type(rawText) == "string") and #rawText or 0
-	self.typingBadge:SetText("[ " .. tostring(count) .. " / " .. tostring(MAX_CHAT_LETTERS) .. " ]")
+	local rawBytes = (not isSecret and type(rawText) == "string") and #rawText or 0
+	local visibleCount = (not isSecret and type(rawText) == "string") and countVisibleChars(rawText) or 0
+	local warnCount = math.max(visibleCount, rawBytes)
+	self.typingBadge:SetText("[ " .. tostring(visibleCount) .. " / " .. tostring(MAX_CHAT_LETTERS) .. " ]")
 
-	if self.inCombat or count >= 250 then
+	if self.inCombat or warnCount >= 250 then
 		self.typingBadge:SetTextColor(1.0, 0.34, 0.28)
-	elseif count >= 220 then
+	elseif warnCount >= 220 then
 		self.typingBadge:SetTextColor(1.0, 0.78, 0.25)
 	else
 		local base = self.lastChannelColor
@@ -2462,10 +2554,7 @@ function InputBar:CommitAutoCompleteCandidate(candidate)
 		local filled = cmd .. " " .. targetName
 		self:HideAutoComplete()
 		if self.editBox then
-			self.editBox:SetText(filled)
-			if self.editBox.SetCursorPosition then
-				self.editBox:SetCursorPosition(#filled)
-			end
+			self:SetEditBoxText(filled, #filled)
 			self.editBox:SetFocus()
 		end
 		return
@@ -2502,10 +2591,7 @@ function InputBar:CommitAutoCompleteCandidate(candidate)
 		})
 	end
 	if self.editBox then
-		self.editBox:SetText("")
-		if self.editBox.SetCursorPosition then
-			self.editBox:SetCursorPosition(0)
-		end
+		self:SetEditBoxText("", 0)
 		self.editBox:SetFocus()
 	end
 end
@@ -2812,14 +2898,15 @@ function InputBar:Focus(prefillText)
 		if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(prefillText))
 			and type(prefillText) == "string" and prefillText ~= ""
 		then
-			self.editBox:SetText(prefillText)
-			if self.editBox.SetCursorPosition then
-				self.editBox:SetCursorPosition(#prefillText)
-			end
-		elseif self.editBox.GetText and self.editBox.SetCursorPosition then
-			local existing = self.editBox:GetText()
+			self:SetEditBoxText(prefillText, #prefillText)
+		else
+			local existing = (self.editBox.GetText and self.editBox:GetText()) or ""
 			if not (self.addon and self.addon.IsSecret and self.addon.IsSecret(existing)) and type(existing) == "string" then
-				self.editBox:SetCursorPosition(#existing)
+				self.lastUserText = existing
+				self.lastUserCursor = #existing
+				if self.editBox.SetCursorPosition then
+					self.editBox:SetCursorPosition(#existing)
+				end
 			end
 		end
 		self.editBox:SetFocus()

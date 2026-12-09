@@ -12145,6 +12145,174 @@ runTest("UI/InputBar: protected slash commands (/tar, /cast) arm SecureActionBut
 	end
 end)
 
+runTest("UI/InputBar: InsertLink preserves typed message, cursor position, clears highlight, and recovers from external SetText", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedGetTime = _G.GetTime
+
+	local nowTime = 200.0
+	local function noop() end
+	local function makeMockWidget()
+		local scripts = {}
+		local w = {
+			shown = true,
+			text = "",
+			cursor = 0,
+			highlightStart = 0,
+			highlightEnd = 0,
+			focused = false,
+		}
+		w.SetScript = function(_, ev, fn) scripts[ev] = fn end
+		w.GetScript = function(_, ev) return scripts[ev] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetText = function(self, t)
+			self.text = t
+			if scripts["OnTextChanged"] then
+				scripts["OnTextChanged"](self, false)
+			end
+		end
+		w.GetText = function(self) return self.text end
+		w.SetCursorPosition = function(self, pos) self.cursor = pos end
+		w.GetCursorPosition = function(self) return self.cursor end
+		w.HighlightText = function(self, s, e)
+			self.highlightStart = s or 0
+			self.highlightEnd = e or 0
+		end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.GetWidth = function() return 400 end
+		w.GetHeight = function() return 24 end
+		w.CreateTexture = function()
+			return {
+				Show = noop, Hide = noop, ClearAllPoints = noop, SetAllPoints = noop, SetPoint = noop,
+				SetSize = noop, SetWidth = noop, SetHeight = noop, SetColorTexture = noop, SetTexture = noop,
+				SetTexCoord = noop, SetBlendMode = noop, SetVertexColor = noop, SetDesaturated = noop,
+			}
+		end
+		w.CreateFontString = function()
+			return {
+				text = "", SetPoint = noop, ClearAllPoints = noop, SetJustifyH = noop, SetWordWrap = noop, SetTextColor = noop,
+				SetText = function(s, t) s.text = t end, GetText = function(s) return s.text end, GetStringWidth = function() return 60 end,
+				Show = noop, Hide = noop,
+			}
+		end
+		setmetatable(w, {
+			__index = function(_, k)
+				if type(k) == "string" and (
+					string.sub(k, 1, 3) == "Set"
+					or string.sub(k, 1, 8) == "Register"
+					or string.sub(k, 1, 6) == "Enable"
+					or string.sub(k, 1, 5) == "Clear"
+					or string.sub(k, 1, 4) == "Hook"
+				) then
+					return noop
+				end
+			end,
+		})
+		return w
+	end
+
+	_G.CreateFrame = function() return makeMockWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.GetTime = function() return nowTime end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			SlashParser = SlashParser,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+		}
+		loadfile("UI/InputBar.lua")("OysterChat", testNs)
+		local bar = testNs.UI.InputBar:Create(makeMockWidget(), testNs)
+		local box = bar.editBox
+		local onTextChanged = box:GetScript("OnTextChanged")
+
+		local itemLink = "|cff1eff00|Hitem:12345::::::::60:::::|h[Quest Item]|h|r"
+
+		-- 1. Appending link at end of typed message preserves full prefix
+		bar:Focus()
+		local prefix = "Hey for the quest we need to pick up "
+		box.text = prefix
+		box.cursor = #prefix
+		onTextChanged(box, true)
+		assertTrue(bar:InsertLink(itemLink))
+		assertEqual(box:GetText(), prefix .. itemLink, "link appended after typed message")
+		assertEqual(box:GetCursorPosition(), #(prefix .. itemLink), "cursor placed right after inserted link")
+
+		-- 2. Inserting link in middle of sentence respects cursor position
+		nowTime = 201.0
+		local midMsg = "Need  for quest"
+		box.text = midMsg
+		box.cursor = 5
+		onTextChanged(box, true)
+		assertTrue(bar:InsertLink(itemLink))
+		assertEqual(box:GetText(), "Need " .. itemLink .. " for quest", "link spliced at cursor position")
+		assertEqual(box:GetCursorPosition(), 5 + #itemLink)
+
+		-- 3. Recovers full typed message if external handler clobbers editBox with plain name or empty string
+		nowTime = 202.0
+		box.text = prefix
+		box.cursor = #prefix
+		onTextChanged(box, true)
+		box:SetText("Quest Item") -- external SetText (userInput = false)
+		assertTrue(bar:InsertLink(itemLink))
+		assertEqual(box:GetText(), prefix .. itemLink, "recovers typed text after external SetText(plainName)")
+
+		nowTime = 203.0
+		box.text = prefix
+		box.cursor = #prefix
+		onTextChanged(box, true)
+		box:SetText("") -- external SetText("")
+		assertTrue(bar:InsertLink(itemLink))
+		assertEqual(box:GetText(), prefix .. itemLink, "recovers typed text after external SetText('')")
+
+		-- 4. Avoids double-insert when Blizzard already spliced the link cleanly before hook runs
+		nowTime = 204.0
+		box.text = prefix
+		box.cursor = #prefix
+		onTextChanged(box, true)
+		box:SetText(prefix .. itemLink)
+		box:SetCursorPosition(#(prefix .. itemLink))
+		assertTrue(bar:InsertLink(itemLink))
+		assertEqual(box:GetText(), prefix .. itemLink, "does not duplicate already-inserted link")
+
+		-- 5. Clears active HighlightText selection instead of replacing selected text
+		nowTime = 205.0
+		box.text = prefix
+		box.cursor = #prefix
+		onTextChanged(box, true)
+		box:HighlightText(0, #prefix)
+		assertTrue(bar:InsertLink(itemLink))
+		assertEqual(box.highlightStart, 0, "highlight start cleared")
+		assertEqual(box.highlightEnd, 0, "highlight end cleared")
+		assertEqual(box:GetText(), prefix .. itemLink, "highlighted text not overwritten")
+
+		-- 6. Typing badge shows visible character count (not raw link escape bytes)
+		local expectedVisible = #(prefix .. "[Quest Item]")
+		assertEqual(bar.typingBadge:GetText(), "[ " .. tostring(expectedVisible) .. " / 255 ]", "typing badge counts visible characters")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.GetTime = savedGetTime
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
 --------------------------------------------------------------------------------
 -- Summary
 --------------------------------------------------------------------------------
