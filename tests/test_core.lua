@@ -13224,6 +13224,622 @@ runTest("Router + Init: CHAT_MSG_COMMUNITIES_CHANNEL routes to community channel
 		error(err, 2)
 	end
 end)
+runTest("Init + C_CombatLog: enables filtered combat log events, bidirectionally dedupes ChatFrame2->EVENT, and guards non-RGB args", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDate = _G.date
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChatDB
+	local savedHookSecure = _G.hooksecurefunc
+	local savedChatFrame2 = _G.ChatFrame2
+	local savedSlashList = _G.SlashCmdList
+	local savedCCombatLog = _G.C_CombatLog
+	local savedBCLFilters = _G.Blizzard_CombatLog_Filters
+
+	local combatScroll
+	local eventFrames = {}
+	local curTime = 100.0
+	local secretText = { __secret = "clm_secret_line" }
+	local filteredEventsEnabled = false
+	local setFilteredCalls = 0
+	local appliedFilters = {}
+
+	local function makeWidget(wType, name)
+		local scripts = {}
+		local obj = {
+			_name = name,
+			_type = wType,
+			shown = true,
+			focused = false,
+			text = "",
+			messages = {},
+		}
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetNonSpaceWrap", "SetJustifyV", "SetMaxLines",
+			"SetFading", "SetInsertMode", "SetIndentedWordWrap", "SetHyperlinksEnabled",
+			"SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode", "SetVertexColor",
+			"SetDesaturated", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetScrollChild", "SetVerticalScroll", "SetAutoFocus", "SetHistoryLines",
+			"SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode", "SetCursorPosition",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "UnregisterEvent",
+		}) do
+			obj[m] = noop
+		end
+		obj.IsMouseOver = function() return false end
+		obj.GetVerticalScrollRange = function() return 0 end
+		obj.SetShown = function(_, v) obj.shown = v and true or false end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.HookScript = function() end
+		obj.RegisterEvent = function(self, ev)
+			self._events = self._events or {}
+			self._events[ev] = true
+		end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t end
+		obj.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		obj.GetWidth = function() return 500 end
+		obj.GetHeight = function() return 300 end
+		obj.GetLeft = function() return 100 end
+		obj.GetTop = function() return 300 end
+		obj.GetBottom = function() return 80 end
+		obj.GetRight = function() return 460 end
+		obj.GetScale = function() return 1 end
+		obj.GetEffectiveScale = function() return 1 end
+		obj.AddMessage = function(_, msg, r, g, b)
+			table.insert(obj.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		obj.Clear = function()
+			for i = #obj.messages, 1, -1 do
+				obj.messages[i] = nil
+			end
+		end
+		obj.CreateAnimationGroup = function()
+			return {
+				SetLooping = function() end,
+				IsPlaying = function() return false end,
+				Play = function() end,
+				Stop = function() end,
+				Finish = function() end,
+				SetScript = function() end,
+				CreateAnimation = function()
+					return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+				end,
+			}
+		end
+		obj.CreateTexture = function() return makeWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeWidget("FontString")
+			fs.GetStringWidth = function() return 60 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.UIParent = makeWidget("Frame", "UIParent")
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function(v) return v == secretText end
+	_G.time = function() return 1700000000 end
+	_G.date = function() return "22:48:17" end
+	_G.GetTime = function() return curTime end
+	_G.OysterChatDB = {}
+	_G.SlashCmdList = {}
+	_G.Blizzard_CombatLog_Filters = {
+		currentFilter = 2,
+		filters = {
+			{
+				name = "My actions",
+				colors = { defaults = { spell = { r = 1, g = 1, b = 1 } } },
+				settings = { fullText = true },
+				filters = {
+					{ sourceFlags = { [1] = true }, eventList = { SWING_DAMAGE = true } },
+					{ destFlags = { [1] = true }, eventList = { SPELL_DAMAGE = true } },
+				},
+			},
+			{
+				name = "What happened to me?",
+				colors = { defaults = { spell = { r = 1, g = 0.8, b = 0.2 } } },
+				settings = { fullText = true },
+				filters = {
+					{ sourceFlags = { [2] = true }, eventList = { SWING_DAMAGE = true } },
+					{ destFlags = { [2] = true }, eventList = { SPELL_HEAL = true } },
+				},
+			},
+		},
+	}
+	_G.C_CombatLog = {
+		AreFilteredEventsEnabled = function()
+			return filteredEventsEnabled
+		end,
+		SetFilteredEventsEnabled = function(flag)
+			setFilteredCalls = setFilteredCalls + 1
+			filteredEventsEnabled = flag and true or false
+		end,
+		ApplyFilterSettings = function(filterTbl)
+			table.insert(appliedFilters, filterTbl)
+		end,
+	}
+	_G.hooksecurefunc = function(tbl, method, fn)
+		if type(tbl) == "table" and type(tbl[method]) == "function" then
+			local orig = tbl[method]
+			tbl[method] = function(...)
+				local res = orig(...)
+				fn(...)
+				return res
+			end
+		end
+	end
+	local chatFrame2 = {
+		AddMessage = function() end,
+	}
+	_G.ChatFrame2 = chatFrame2
+	_G.CreateFrame = function(frameType, name)
+		local w = makeWidget(frameType, name)
+		if name == "OysterChatCombatMessageFrame" then
+			combatScroll = w
+		end
+		if frameType == "Frame" and not name then
+			table.insert(eventFrames, w)
+		end
+		return w
+	end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		for _, path in ipairs({
+			"Core/History.lua",
+			"Core/Router.lua",
+			"Core/SlashParser.lua",
+			"Core/KeywordMatcher.lua",
+			"Core/AutoComplete.lua",
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
+
+		local initEventFrame
+		for _, f in ipairs(eventFrames) do
+			if f._events and f._events["COMBAT_LOG_MESSAGE"] then
+				initEventFrame = f
+				break
+			end
+		end
+		assertNotNil(initEventFrame, "eventFrame registers COMBAT_LOG_MESSAGE")
+		local onEvent = initEventFrame:GetScript("OnEvent")
+
+		-- 1. InitializeUI enables C_CombatLog filtered events, and NEVER calls C_CombatLog.ApplyFilterSettings (zero taint in Blizzard_CombatLogProcessor)
+		assertTrue(filteredEventsEnabled, "InitializeUI enables C_CombatLog filtered events")
+		assertEqual(setFilteredCalls, 1, "SetFilteredEventsEnabled called once while disabled")
+		assertEqual(#appliedFilters, 0, "never calls C_CombatLog.ApplyFilterSettings directly (would taint Blizzard_CombatLogProcessor)")
+
+		onEvent(initEventFrame, "PLAYER_ENTERING_WORLD")
+		assertEqual(setFilteredCalls, 1, "no redundant SetFilteredEventsEnabled call when already enabled")
+		assertEqual(#appliedFilters, 0, "PLAYER_ENTERING_WORLD never calls ApplyFilterSettings")
+
+		-- Re-enables automatically if Blizzard turns it off on zone change, combat drawer open, or combat end
+		filteredEventsEnabled = false
+		onEvent(initEventFrame, "ZONE_CHANGED_NEW_AREA")
+		assertTrue(filteredEventsEnabled, "ZONE_CHANGED_NEW_AREA re-enables filtered combat log events")
+		assertEqual(setFilteredCalls, 2)
+		assertEqual(#appliedFilters, 0, "ZONE_CHANGED_NEW_AREA never calls ApplyFilterSettings")
+
+		filteredEventsEnabled = false
+		testNs:SetCombatDrawerOpen(true)
+		assertTrue(filteredEventsEnabled, "SetCombatDrawerOpen(true) re-enables filtered combat log events")
+		assertEqual(setFilteredCalls, 3)
+
+		filteredEventsEnabled = false
+		onEvent(initEventFrame, "PLAYER_REGEN_ENABLED")
+		assertTrue(filteredEventsEnabled, "PLAYER_REGEN_ENABLED re-enables filtered combat log events")
+		assertEqual(setFilteredCalls, 4)
+
+		-- 2. Live WoW 12.x ordering: ChatFrame2:AddMessage fires BEFORE COMBAT_LOG_MESSAGE
+		--    Must keep ChatFrame2's exact color, suppress duplicate EVENT line, AND activate combatLogEventActive to suppress UNIT_COMBAT
+		curTime = 110.0
+		chatFrame2:AddMessage("Greater Plainstrider Melee hit You 11 Physical.", 1.0, 0.2, 0.2)
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Greater Plainstrider Melee hit You 11 Physical.", 2)
+		onEvent(initEventFrame, "UNIT_COMBAT", "player", "WOUND", nil, 11, 1)
+
+		assertEqual(#testNs.combatLogEntries, 1, "ChatFrame2 -> COMBAT_LOG_MESSAGE -> UNIT_COMBAT produces single full line")
+		assertEqual(testNs.combatLogEntries[1].text, "Greater Plainstrider Melee hit You 11 Physical.")
+		assertEqual(testNs.combatLogEntries[1].color.r, 1.0)
+		assertEqual(testNs.combatLogEntries[1].color.g, 0.2, "preserves Blizzard ChatFrame2 color")
+		assertEqual(testNs.combatLogEntries[1].color.b, 0.2)
+		assertTrue(testNs.combatLogEventActive, "COMBAT_LOG_MESSAGE marks stream active even when deduped against ChatFrame2")
+
+		-- 3. Identical back-to-back hits in the same tick (e.g., dual-wield) are BOTH recorded once each
+		curTime = 111.0
+		chatFrame2:AddMessage("Greater Plainstrider Melee hit You 11 Physical.", 1.0, 0.2, 0.2)
+		chatFrame2:AddMessage("Greater Plainstrider Melee hit You 11 Physical.", 1.0, 0.2, 0.2)
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Greater Plainstrider Melee hit You 11 Physical.", 2)
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Greater Plainstrider Melee hit You 11 Physical.", 2)
+		assertEqual(#testNs.combatLogEntries, 3, "both distinct same-tick identical hits kept without dropping second hit")
+
+		-- 4. Reverse secret dedupe (ChatFrame2 secret before EVENT secret on same tick)
+		curTime = 112.0
+		chatFrame2:AddMessage(secretText, 1.0, 0.4, 0.4)
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", secretText, 2)
+		assertEqual(#testNs.combatLogEntries, 4, "reverse ChatFrame2 -> EVENT secret line deduplicated")
+		assertEqual(testNs.combatLogEntries[4].color.g, 0.4)
+
+		-- 5. Standalone COMBAT_LOG_MESSAGE with non-RGB numeric arg2 (e.g. messageType/order) defaults cleanly to white
+		curTime = 113.0
+		onEvent(initEventFrame, "COMBAT_LOG_MESSAGE", "Your devouring Plague healed You 16 shadow.", 3)
+		assertEqual(#testNs.combatLogEntries, 5, "standalone COMBAT_LOG_MESSAGE recorded")
+		assertEqual(testNs.combatLogEntries[5].color.r, 1, "non-RGB arg2 does not corrupt red channel")
+		assertEqual(testNs.combatLogEntries[5].color.g, 1)
+		assertEqual(testNs.combatLogEntries[5].color.b, 1)
+
+		-- 6. Real WoW Forever phrasing filters properly under TO_ME and MY_ACTIONS (including "You parried")
+		curTime = 114.0
+		chatFrame2:AddMessage("You parried Greater Plainstrider.", 0.8, 0.8, 0.6)
+		chatFrame2:AddMessage("Your Mind Blast hit Greater Plainstrider 145 Shadow.", 1.0, 0.9, 0.3)
+
+		testNs:SelectCombatLogFilter("TO_ME")
+		local sawHitToMe, sawSelfHealToMe, sawParryToMe, sawMindBlastToMe = false, false, false, false
+		for _, m in ipairs(combatScroll.messages) do
+			if m.msg == "Greater Plainstrider Melee hit You 11 Physical." then sawHitToMe = true end
+			if m.msg == "Your devouring Plague healed You 16 shadow." then sawSelfHealToMe = true end
+			if m.msg == "You parried Greater Plainstrider." then sawParryToMe = true end
+			if m.msg == "Your Mind Blast hit Greater Plainstrider 145 Shadow." then sawMindBlastToMe = true end
+		end
+		assertTrue(sawHitToMe, "TO_ME includes incoming enemy ability hit")
+		assertTrue(sawSelfHealToMe, "TO_ME includes self heal")
+		assertTrue(sawParryToMe, "TO_ME includes 'You parried ...'")
+		assertFalse(sawMindBlastToMe, "TO_ME excludes outgoing spell on enemy")
+
+		testNs:SelectCombatLogFilter("MY_ACTIONS")
+		local sawHitMine, sawSelfHealMine, sawMindBlastMine = false, false, false
+		for _, m in ipairs(combatScroll.messages) do
+			if m.msg == "Greater Plainstrider Melee hit You 11 Physical." then sawHitMine = true end
+			if m.msg == "Your devouring Plague healed You 16 shadow." then sawSelfHealMine = true end
+			if m.msg == "Your Mind Blast hit Greater Plainstrider 145 Shadow." then sawMindBlastMine = true end
+		end
+		assertFalse(sawHitMine, "MY_ACTIONS excludes incoming enemy hit")
+		assertTrue(sawSelfHealMine, "MY_ACTIONS includes player's Devouring Plague heal")
+		assertTrue(sawMindBlastMine, "MY_ACTIONS includes player's Mind Blast")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.date = savedDate
+	_G.GetTime = savedGetTime
+	_G.OysterChatDB = savedDB
+	_G.hooksecurefunc = savedHookSecure
+	_G.ChatFrame2 = savedChatFrame2
+	_G.SlashCmdList = savedSlashList
+	_G.C_CombatLog = savedCCombatLog
+	_G.Blizzard_CombatLog_Filters = savedBCLFilters
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+runTest("Init + C_CombatLog: auto-provisions combined Blizzard filter on PLAYER_LOGOUT, shows one-time hint, and suppresses UNIT_COMBAT", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDate = _G.date
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChatDB
+	local savedHookSecure = _G.hooksecurefunc
+	local savedChatFrame2 = _G.ChatFrame2
+	local savedSlashList = _G.SlashCmdList
+	local savedCCombatLog = _G.C_CombatLog
+	local savedBCLFilters = _G.Blizzard_CombatLog_Filters
+	local savedUnitName = _G.UnitName
+	local savedGetRealmName = _G.GetRealmName
+
+	local eventFrames = {}
+	local curTime = 200.0
+	local filteredEventsEnabled = true
+	local playerCharName = "Pulleda"
+
+	local function makeWidget(wType, name)
+		local scripts = {}
+		local obj = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetNonSpaceWrap", "SetJustifyV", "SetMaxLines",
+			"SetFading", "SetInsertMode", "SetIndentedWordWrap", "SetHyperlinksEnabled",
+			"SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode", "SetVertexColor",
+			"SetDesaturated", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetScrollChild", "SetVerticalScroll", "SetAutoFocus", "SetHistoryLines",
+			"SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode", "SetCursorPosition",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "UnregisterEvent",
+		}) do
+			obj[m] = noop
+		end
+		obj.IsMouseOver = function() return false end
+		obj.GetVerticalScrollRange = function() return 0 end
+		obj.SetShown = function(_, v) obj.shown = v and true or false end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.HookScript = function() end
+		obj.RegisterEvent = function(self, ev)
+			self._events = self._events or {}
+			self._events[ev] = true
+		end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t end
+		obj.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		obj.GetWidth = function() return 500 end
+		obj.GetHeight = function() return 300 end
+		obj.GetLeft = function() return 100 end
+		obj.GetTop = function() return 300 end
+		obj.GetBottom = function() return 80 end
+		obj.GetRight = function() return 460 end
+		obj.GetScale = function() return 1 end
+		obj.GetEffectiveScale = function() return 1 end
+		obj.AddMessage = function(_, msg, r, g, b)
+			table.insert(obj.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		obj.Clear = function()
+			for i = #obj.messages, 1, -1 do obj.messages[i] = nil end
+		end
+		obj.CreateAnimationGroup = function()
+			return {
+				SetLooping = function() end,
+				IsPlaying = function() return false end,
+				Play = function() end,
+				Stop = function() end,
+				Finish = function() end,
+				SetScript = function() end,
+				CreateAnimation = function()
+					return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+				end,
+			}
+		end
+		obj.CreateTexture = function() return makeWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeWidget("FontString")
+			fs.GetStringWidth = function() return 60 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.UIParent = makeWidget("Frame", "UIParent")
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.time = function() return 1700000000 end
+	_G.date = function() return "00:30:00" end
+	_G.GetTime = function() return curTime end
+	_G.UnitName = function(u) return u == "player" and playerCharName or "Deviate Viper" end
+	_G.GetRealmName = function() return "Forever" end
+	_G.OysterChatDB = {}
+	_G.SlashCmdList = {}
+	_G.hooksecurefunc = function() end
+	_G.ChatFrame2 = { AddMessage = function() end }
+	_G.C_CombatLog = {
+		AreFilteredEventsEnabled = function() return filteredEventsEnabled end,
+		SetFilteredEventsEnabled = function(flag) filteredEventsEnabled = flag and true or false end,
+	}
+	-- Stock 2-preset Blizzard config (Preset 1 = outgoing only, Preset 2 = incoming only)
+	_G.Blizzard_CombatLog_Filters = {
+		currentFilter = 2,
+		filters = {
+			{
+				name = "My actions",
+				quickButtonName = "My actions",
+				colors = { defaults = { spell = { r = 1, g = 1, b = 1 } } },
+				settings = { fullText = true },
+				filters = {
+					{
+						sourceFlags = { [17681] = true, [12561] = true, [32558] = false },
+						eventList = { SWING_DAMAGE = true, SPELL_DAMAGE = true },
+					},
+					{
+						destFlags = { [17681] = false, [12561] = false, [32558] = false },
+						eventList = { ENCHANT_APPLIED = true },
+					},
+				},
+			},
+			{
+				name = "What happened to me?",
+				quickButtonName = "What happened to me?",
+				colors = { defaults = { spell = { r = 1, g = 0.8, b = 0.2 } } },
+				settings = { fullText = true },
+				filters = {
+					{
+						sourceFlags = { [17681] = false, [12561] = false, [32558] = false },
+						eventList = { PARTY_KILL = true },
+					},
+					{
+						destFlags = { [17681] = true, [12561] = true, [32558] = false },
+						eventList = { SWING_DAMAGE = true, SPELL_DAMAGE = true, SPELL_HEAL = true },
+					},
+				},
+			},
+		},
+	}
+	_G.CreateFrame = function(frameType, name)
+		local w = makeWidget(frameType, name)
+		if frameType == "Frame" and not name then
+			table.insert(eventFrames, w)
+		end
+		return w
+	end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		for _, path in ipairs({
+			"Core/History.lua",
+			"Core/Router.lua",
+			"Core/SlashParser.lua",
+			"Core/KeywordMatcher.lua",
+			"Core/AutoComplete.lua",
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		local initEventFrame
+		for _, f in ipairs(eventFrames) do
+			if f._events and f._events["PLAYER_LOGOUT"] then
+				initEventFrame = f
+				break
+			end
+		end
+		assertNotNil(initEventFrame, "eventFrame registers PLAYER_LOGOUT")
+		local onEvent = initEventFrame:GetScript("OnEvent")
+
+		-- 1. Stock 2-preset setup needs reload provisioning, shows one-time hint on Combat open, never mutates during gameplay
+		assertTrue(testNs:NeedsCombatLogFilterReload(), "stock 2-preset character needs filter reload")
+		testNs:SetCombatDrawerOpen(true)
+		assertEqual(#testNs.combatLogEntries, 1, "one-time reload hint shown on first Combat drawer open")
+		assertTrue(string.find(testNs.combatLogEntries[1].text, "/reload", 1, true) ~= nil, "hint mentions /reload")
+		assertEqual(#_G.Blizzard_CombatLog_Filters.filters, 2, "Blizzard_CombatLog_Filters untouched during gameplay")
+
+		-- Opening Combat again does not repeat the hint
+		testNs:SetCombatDrawerOpen(false)
+		testNs:SetCombatDrawerOpen(true)
+		assertEqual(#testNs.combatLogEntries, 1, "reload hint only shown once per session")
+
+		-- While still on single-direction Filter 2, UNIT_COMBAT fallback still works
+		onEvent(initEventFrame, "UNIT_COMBAT", "target", "WOUND", nil, 53, 1)
+		assertEqual(#testNs.combatLogEntries, 2, "UNIT_COMBAT still provides outgoing fallback before combined filter is active")
+
+		-- 2. PLAYER_LOGOUT provisions preset #3 "OysterChat" with exact 2-rule union schema
+		onEvent(initEventFrame, "PLAYER_LOGOUT")
+		assertEqual(#_G.Blizzard_CombatLog_Filters.filters, 3, "PLAYER_LOGOUT appends combined preset #3")
+		assertEqual(_G.Blizzard_CombatLog_Filters.currentFilter, 3, "currentFilter points to new OysterChat preset")
+		assertEqual(_G.Blizzard_CombatLog_Filters.previousFilter, 2, "previousFilter preserved")
+		local p3 = _G.Blizzard_CombatLog_Filters.filters[3]
+		assertEqual(p3.name, "OysterChat")
+		assertEqual(#p3.filters, 2, "combined preset preserves exact 2-rule Blizzard schema")
+		assertTrue(p3.filters[1].sourceFlags[17681], "R1 includes COMBATLOG_FILTER_MINE source")
+		assertTrue(p3.filters[1].sourceFlags[12561], "R1 includes COMBATLOG_FILTER_MY_PET source")
+		assertFalse(p3.filters[1].sourceFlags[32558], "R1 preserves false hostile source flag")
+		assertNil(p3.filters[1].destFlags, "R1 has no destFlags")
+		assertTrue(p3.filters[1].eventList.SPELL_DAMAGE, "R1 keeps preset 1 events")
+		assertTrue(p3.filters[1].eventList.PARTY_KILL, "R1 unions preset 2 R1 events")
+		assertNil(p3.filters[2].sourceFlags, "R2 has no sourceFlags")
+		assertTrue(p3.filters[2].destFlags[17681], "R2 includes COMBATLOG_FILTER_MINE dest")
+		assertTrue(p3.filters[2].destFlags[12561], "R2 includes COMBATLOG_FILTER_MY_PET dest")
+		assertTrue(p3.filters[2].eventList.SPELL_HEAL, "R2 keeps preset 2 events")
+		assertTrue(p3.filters[2].eventList.ENCHANT_APPLIED, "R2 unions preset 1 R2 events")
+		assertTrue(testNs.db.profile.combatLogProvisionedChars["Pulleda-Forever"], "character marked provisioned in SavedVariables")
+
+		-- 3. Now that combined filter #3 is active + C_CombatLog enabled, NeedsCombatLogFilterReload is false and UNIT_COMBAT is suppressed
+		assertFalse(testNs:NeedsCombatLogFilterReload(), "no reload needed once combined filter is active")
+		onEvent(initEventFrame, "UNIT_COMBAT", "player", "WOUND", nil, 0, 1)
+		onEvent(initEventFrame, "UNIT_COMBAT", "target", "WOUND", nil, 53, 1)
+		assertEqual(#testNs.combatLogEntries, 2, "UNIT_COMBAT suppressed when combined filter and C_CombatLog stream are both active")
+
+		-- 4. If user later deletes preset #3 on this character, PLAYER_LOGOUT respects their choice and never re-adds it
+		table.remove(_G.Blizzard_CombatLog_Filters.filters, 3)
+		_G.Blizzard_CombatLog_Filters.currentFilter = 1
+		assertFalse(testNs:NeedsCombatLogFilterReload(), "previously provisioned character never re-prompts")
+		onEvent(initEventFrame, "PLAYER_LOGOUT")
+		assertEqual(#_G.Blizzard_CombatLog_Filters.filters, 2, "PLAYER_LOGOUT does not re-provision after user removed preset")
+
+		-- 5. On another character who already created a custom 3rd filter ("All"), leave it completely untouched
+		playerCharName = "OtherAlt"
+		table.insert(_G.Blizzard_CombatLog_Filters.filters, {
+			name = "All",
+			filters = {
+				{ sourceFlags = { [17681] = true }, eventList = { SWING_DAMAGE = true } },
+				{ destFlags = { [17681] = true }, eventList = { SWING_DAMAGE = true } },
+			},
+		})
+		_G.Blizzard_CombatLog_Filters.currentFilter = 3
+		assertFalse(testNs:NeedsCombatLogFilterReload(), "custom 3rd filter needs no provisioning")
+		onEvent(initEventFrame, "PLAYER_LOGOUT")
+		assertEqual(#_G.Blizzard_CombatLog_Filters.filters, 3, "custom 3rd filter untouched on logout")
+		assertEqual(_G.Blizzard_CombatLog_Filters.filters[3].name, "All")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.date = savedDate
+	_G.GetTime = savedGetTime
+	_G.OysterChatDB = savedDB
+	_G.hooksecurefunc = savedHookSecure
+	_G.ChatFrame2 = savedChatFrame2
+	_G.SlashCmdList = savedSlashList
+	_G.C_CombatLog = savedCCombatLog
+	_G.Blizzard_CombatLog_Filters = savedBCLFilters
+	_G.UnitName = savedUnitName
+	_G.GetRealmName = savedGetRealmName
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

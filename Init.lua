@@ -286,6 +286,7 @@ local DEFAULT_DB = {
 		includeUtilityInHome = true,
 		classColorNames = true,
 		chatIconEasterEggs = true,
+		combatLogProvisionedChars = {},
 		positions = { main = {}, utility = {}, toast = {} },
 	},
 	history = {},
@@ -2096,6 +2097,9 @@ function ns:ApplyDefaultChatSuppression(useCache)
 	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
 		self.inputBar:SyncNativeEditBoxDock()
 	end
+	if self.EnsureCombatLogEventsEnabled then
+		self:EnsureCombatLogEventsEnabled()
+	end
 end
 
 function ns:SetSuppressDefaultChat(enabled)
@@ -2728,6 +2732,12 @@ function ns:SetCombatDrawerOpen(isOpen, skipClearUnreads)
 		ns.UI.MainFrame:SetCombatDrawerOpen(self.combatDrawerOpen)
 	end
 	if self.combatDrawerOpen then
+		if self.EnsureCombatLogEventsEnabled then
+			self:EnsureCombatLogEventsEnabled()
+		end
+		if self.MaybeShowCombatLogReloadHint then
+			self:MaybeShowCombatLogReloadHint()
+		end
 		if self.worldDrawerOpen then
 			self.worldDrawerOpen = false
 			if ns.UI.MainFrame and ns.UI.MainFrame.SetWorldDrawerOpen then
@@ -5351,6 +5361,7 @@ local TO_ME_SELF_PATTERNS = {
 	"you drown",
 	"you dodge",
 	"you parry",
+	"you parried",
 	"you block",
 	"you absorb",
 	"you resist",
@@ -5500,6 +5511,226 @@ function ns:GetFilteredCombatLogEntries(mode)
 	return out
 end
 
+local function findMatchingCombatPeer(entries, peerSource, text, isSecret, now)
+	if type(entries) ~= "table" or #entries == 0 then
+		return nil
+	end
+	local minIdx = math.max(1, #entries - 7)
+	for i = #entries, minIdx, -1 do
+		local e = entries[i]
+		if e and e.source == peerSource and not e.dedupedByPeer then
+			if isSecret then
+				if e.isSecretLine and now ~= 0 and e.gt == now then
+					return e
+				end
+			else
+				if not e.isSecretLine and e.text == text
+					and (now == 0 or math.abs(now - (e.gt or 0)) < 0.05)
+				then
+					return e
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function isUnitColorChannel(v)
+	return not ns.IsSecret(v) and type(v) == "number" and v >= 0 and v <= 1
+end
+
+local function deepCopyCombatTable(val, depth)
+	if (depth or 0) > 8 or ns.IsSecret(val) or type(val) ~= "table" then
+		return val
+	end
+	local copy = {}
+	for k, v in pairs(val) do
+		if not ns.IsSecret(k) then
+			copy[k] = deepCopyCombatTable(v, (depth or 0) + 1)
+		end
+	end
+	return copy
+end
+
+local function mergeBooleanMaps(a, b)
+	local out = {}
+	if type(a) == "table" then
+		for k, v in pairs(a) do
+			if not ns.IsSecret(k) and not ns.IsSecret(v) then
+				out[k] = (v == true)
+			end
+		end
+	end
+	if type(b) == "table" then
+		for k, v in pairs(b) do
+			if not ns.IsSecret(k) and not ns.IsSecret(v) then
+				out[k] = (out[k] == true) or (v == true)
+			end
+		end
+	end
+	return out
+end
+
+local function hasAnyTrueFlag(tbl)
+	if type(tbl) ~= "table" then
+		return false
+	end
+	for _, v in pairs(tbl) do
+		if not ns.IsSecret(v) and v == true then
+			return true
+		end
+	end
+	return false
+end
+
+local function getCombatLogCharKey()
+	if type(UnitName) ~= "function" then
+		return nil
+	end
+	local okName, name = pcall(UnitName, "player")
+	if not okName or ns.IsSecret(name) or type(name) ~= "string" or name == "" then
+		return nil
+	end
+	local realm = ""
+	if type(GetRealmName) == "function" then
+		local okRealm, rawRealm = pcall(GetRealmName)
+		if okRealm and not ns.IsSecret(rawRealm) and type(rawRealm) == "string" then
+			realm = rawRealm
+		end
+	end
+	return realm ~= "" and (name .. "-" .. realm) or name
+end
+
+local function isFilteredCombatLogStreamEnabled()
+	local api = _G and _G.C_CombatLog
+	if type(api) ~= "table" or type(api.AreFilteredEventsEnabled) ~= "function" then
+		return false
+	end
+	local okCheck, enabled = pcall(api.AreFilteredEventsEnabled)
+	return okCheck and not ns.IsSecret(enabled) and enabled == true
+end
+
+local function isCombinedCombatLogFilterActive()
+	local root = _G and _G.Blizzard_CombatLog_Filters
+	if type(root) ~= "table" or type(root.filters) ~= "table" then
+		return false
+	end
+	local curIdx = (not ns.IsSecret(root.currentFilter) and type(root.currentFilter) == "number") and root.currentFilter or nil
+	local active = curIdx and root.filters[curIdx] or nil
+	if type(active) ~= "table" or type(active.filters) ~= "table" then
+		return false
+	end
+	local hasSrc, hasDst = false, false
+	for i = 1, #active.filters do
+		local rule = active.filters[i]
+		if type(rule) == "table" then
+			if hasAnyTrueFlag(rule.sourceFlags) then
+				hasSrc = true
+			end
+			if hasAnyTrueFlag(rule.destFlags) then
+				hasDst = true
+			end
+		end
+	end
+	return hasSrc and hasDst
+end
+
+local function canAutoProvisionBlizzardCombatFilter(self)
+	local api = _G and _G.C_CombatLog
+	if type(api) ~= "table" or type(api.SetFilteredEventsEnabled) ~= "function" then
+		return false
+	end
+	local root = _G and _G.Blizzard_CombatLog_Filters
+	if type(root) ~= "table" or type(root.filters) ~= "table" or #root.filters ~= 2 then
+		return false
+	end
+	if isCombinedCombatLogFilterActive() then
+		return false
+	end
+	for i = 1, #root.filters do
+		local p = root.filters[i]
+		if type(p) ~= "table" or type(p.filters) ~= "table" or #p.filters < 2 then
+			return false
+		end
+		if not ns.IsSecret(p.name) and p.name == "OysterChat" then
+			return false
+		end
+	end
+	local charKey = getCombatLogCharKey()
+	local provisioned = self.db and self.db.profile and self.db.profile.combatLogProvisionedChars
+	if charKey and type(provisioned) == "table" and provisioned[charKey] == true then
+		return false
+	end
+	return true
+end
+
+function ns:NeedsCombatLogFilterReload()
+	return canAutoProvisionBlizzardCombatFilter(self)
+end
+
+function ns:MaybeShowCombatLogReloadHint()
+	if self.combatLogReloadHintShown or not self:NeedsCombatLogFilterReload() then
+		return false
+	end
+	self.combatLogReloadHintShown = true
+	self:HandleCombatLogAddMessage(
+		"OysterChat: Full combat log filter (your actions + incoming hits) will activate automatically on your next /reload.",
+		1.0, 0.82, 0.25, false, "HINT"
+	)
+	return true
+end
+
+function ns:ProvisionCombatLogFilterOnLogout()
+	if not canAutoProvisionBlizzardCombatFilter(self) then
+		return false
+	end
+	local root = _G and _G.Blizzard_CombatLog_Filters
+	local f1, f2 = root.filters[1], root.filters[2]
+	local r1a, r2a = f1.filters[1], f1.filters[2]
+	local r1b, r2b = f2.filters[1], f2.filters[2]
+	if type(r1a) ~= "table" or type(r2a) ~= "table" or type(r1b) ~= "table" or type(r2b) ~= "table" then
+		return false
+	end
+	local preset = deepCopyCombatTable(f1, 0)
+	preset.name = "OysterChat"
+	preset.quickButtonName = "OysterChat"
+	preset.tooltip = "All combat actions by you and targeting you (OysterChat)."
+	preset.hasQuickButton = true
+	preset.onQuickBar = true
+	preset.filters = {
+		{
+			sourceFlags = mergeBooleanMaps(r1a.sourceFlags, r1b.sourceFlags),
+			eventList = mergeBooleanMaps(r1a.eventList, r1b.eventList),
+		},
+		{
+			destFlags = mergeBooleanMaps(r2a.destFlags, r2b.destFlags),
+			eventList = mergeBooleanMaps(r2a.eventList, r2b.eventList),
+		},
+	}
+	local prevFilter = (not ns.IsSecret(root.currentFilter) and type(root.currentFilter) == "number") and root.currentFilter or 1
+	table.insert(root.filters, preset)
+	root.previousFilter = prevFilter
+	root.currentFilter = #root.filters
+	local charKey = getCombatLogCharKey()
+	if charKey and self.db and self.db.profile then
+		self.db.profile.combatLogProvisionedChars = self.db.profile.combatLogProvisionedChars or {}
+		self.db.profile.combatLogProvisionedChars[charKey] = true
+	end
+	return true
+end
+
+function ns:EnsureCombatLogEventsEnabled()
+	local api = _G and _G.C_CombatLog
+	if type(api) ~= "table" or type(api.SetFilteredEventsEnabled) ~= "function" then
+		return false
+	end
+	if isFilteredCombatLogStreamEnabled() then
+		return true
+	end
+	local okSet = pcall(api.SetFilteredEventsEnabled, true)
+	return okSet and true or false
+end
+
 function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source, filterTag)
 	if self.forwardingCombatLog or text == nil then
 		return
@@ -5513,17 +5744,19 @@ function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source, filt
 	if source == "EVENT" then
 		self.combatLogEventActive = true
 		self.lastCombatLogEventTime = now
-	elseif source == "CHATFRAME2" then
-		if isSecret and now ~= 0 and self.lastCombatLogEventTime == now then
+		local peer = findMatchingCombatPeer(self.combatLogEntries, "CHATFRAME2", text, isSecret, now)
+		if peer then
+			peer.dedupedByPeer = true
 			return
 		end
-		if not isSecret then
-			local last = self.combatLogEntries and self.combatLogEntries[#self.combatLogEntries]
-			if last and not last.isSecretLine and last.source == "EVENT" and last.text == text
-				and (now == 0 or math.abs(now - (last.gt or 0)) < 0.05)
-			then
-				return
-			end
+	elseif source == "CHATFRAME2" then
+		local peer = findMatchingCombatPeer(self.combatLogEntries, "EVENT", text, isSecret, now)
+		if peer then
+			peer.dedupedByPeer = true
+			return
+		end
+		if isSecret and now ~= 0 and self.lastCombatLogEventTime == now then
+			return
 		end
 	end
 	local color = {
@@ -5570,9 +5803,11 @@ function ns:HandleCombatLogAddMessage(text, r, g, b, isDeathMarker, source, filt
 end
 
 function ns:HandleCombatLogMessageEvent(text, arg2, arg3, arg4)
-	local r, g, b = arg2, arg3, arg4
+	local r, g, b
 	if not ns.IsSecret(arg2) and type(arg2) == "table" then
 		r, g, b = arg2.r, arg2.g, arg2.b
+	elseif isUnitColorChannel(arg2) and isUnitColorChannel(arg3) and isUnitColorChannel(arg4) then
+		r, g, b = arg2, arg3, arg4
 	end
 	self:HandleCombatLogAddMessage(text, r, g, b, false, "EVENT")
 end
@@ -5612,6 +5847,9 @@ local function safeFormat(fallback, fmt, ...)
 end
 
 function ns:HandleUnitCombatEvent(unit, action, descriptor, amount, schoolMask)
+	if isFilteredCombatLogStreamEnabled() and isCombinedCombatLogFilterActive() then
+		return
+	end
 	local rawNow = (type(GetTime) == "function" and GetTime()) or 0
 	local now = (not ns.IsSecret(rawNow) and type(rawNow) == "number") and rawNow or 0
 	if self.combatLogEventActive then
@@ -5725,6 +5963,7 @@ function ns:HandleUnitCombatEvent(unit, action, descriptor, amount, schoolMask)
 end
 
 function ns:HookCombatLogOutput()
+	self:EnsureCombatLogEventsEnabled()
 	if self.combatLogHooked or not hooksecurefunc then
 		return
 	end
@@ -5751,6 +5990,8 @@ function ns:SelectCombatLogFilter(mode)
 	if type(mode) ~= "string" or mode == "" then
 		return
 	end
+	self:EnsureCombatLogEventsEnabled()
+	self:MaybeShowCombatLogReloadHint()
 	self.combatFilterMode = mode
 	local filtered = self:GetFilteredCombatLogEntries(mode)
 	if ns.UI.UtilityFrame and ns.UI.UtilityFrame.SetCombatFilterMode then
@@ -6377,6 +6618,7 @@ pcall(eventFrame.RegisterEvent, eventFrame, "TIME_PLAYED_MSG")
 pcall(eventFrame.RegisterEvent, eventFrame, "COMBAT_LOG_MESSAGE")
 pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_COMBAT")
 pcall(eventFrame.RegisterEvent, eventFrame, "UPDATE_BINDINGS")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_LOGOUT")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -6392,6 +6634,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		ns.combatLogEventActive = false
 		ns.lastCombatLogEventTime = 0
+		ns:EnsureCombatLogEventsEnabled()
 		ns:ApplyDefaultChatSuppression()
 		ns:RefreshChatLockdownState()
 		if ns.uiInitialized then
@@ -6420,6 +6663,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 				end
 			end)
 			C_Timer.After(0.25, function()
+				ns:EnsureCombatLogEventsEnabled()
 				ns:ApplyDefaultChatSuppression()
 				ns:RefreshJoinedChannels()
 				ns:RefreshChatLockdownState()
@@ -6429,10 +6673,13 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		if event == "ZONE_CHANGED_NEW_AREA" then
 			ns.combatLogEventActive = false
 			ns.lastCombatLogEventTime = 0
+			ns:EnsureCombatLogEventsEnabled()
 		end
 		ns:RefreshChatLockdownState()
 	elseif event == "PLAYER_DEAD" then
 		ns:RecordCombatDeathMarker()
+	elseif event == "PLAYER_LOGOUT" then
+		ns:ProvisionCombatLogFilterOnLogout()
 	elseif event == "COMBAT_LOG_MESSAGE" then
 		ns:HandleCombatLogMessageEvent(...)
 	elseif event == "UNIT_COMBAT" then
@@ -6480,6 +6727,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			ns.pendingChannelOrganize = false
 			ns:ScheduleChannelOrganize(0.2)
 		end
+		ns:EnsureCombatLogEventsEnabled()
 	else
 		ns:HandleChatEvent(event, ...)
 	end
