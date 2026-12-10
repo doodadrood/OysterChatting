@@ -13840,6 +13840,129 @@ runTest("Init + C_CombatLog: auto-provisions combined Blizzard filter on PLAYER_
 		error(err, 2)
 	end
 end)
+runTest("UI/InputBar: OpenReplyFromKeybind strips bled 'r' keystroke within 50ms without eating normal typing", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedGetTime = _G.GetTime
+	local savedGetBindingKey = _G.GetBindingKey
+
+	local curTime = 50.0
+	local function makeWidget(wType, name)
+		local scripts = {}
+		local obj = { _type = wType, _name = name, shown = true, focused = false, text = "", cursor = 0 }
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetPoint", "ClearAllPoints", "SetAllPoints",
+			"SetBackdrop", "SetBackdropColor", "SetBackdropBorderColor", "EnableMouse",
+			"SetFrameStrata", "SetFrameLevel", "SetAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetAutoFocus", "SetHistoryLines", "SetMaxLetters",
+			"SetCountInvisibleLetters", "SetAltArrowKeyMode", "AddHistoryLine",
+			"RegisterForClicks", "HighlightText", "SetColorTexture", "SetTexture",
+		}) do
+			obj[m] = noop
+		end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t)
+			obj.text = t or ""
+			if scripts.OnTextChanged then
+				scripts.OnTextChanged(obj, false)
+			end
+		end
+		obj.SimulateUserType = function(_, t)
+			obj.text = t
+			obj.cursor = #t
+			if scripts.OnTextChanged then
+				scripts.OnTextChanged(obj, true)
+			end
+		end
+		obj.SetCursorPosition = function(_, pos) obj.cursor = pos end
+		obj.GetCursorPosition = function() return obj.cursor end
+		obj.CreateTexture = function() return makeWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeWidget("FontString")
+			fs.GetStringWidth = function() return 40 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.UIParent = makeWidget("Frame", "UIParent")
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.GetTime = function() return curTime end
+	_G.GetBindingKey = function(binding)
+		if binding == "REPLY" then return "R", "T" end
+		return nil
+	end
+	_G.CreateFrame = function(wType, name) return makeWidget(wType, name) end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		for _, path in ipairs({ "Core/SlashParser.lua", "UI/InputBar.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+		testNs.IsSecret = function() return false end
+		testNs.GetLastReply = function()
+			return { chatType = "WHISPER", target = "Thrall" }
+		end
+
+		local parent = makeWidget("Frame", "Parent")
+		local bar = testNs.UI.InputBar:Create(parent, testNs)
+
+		-- 1. Pressing 'r' triggers OpenReplyFromKeybind and OS WM_CHAR bleeds 'r' 10ms later -> stripped cleanly
+		assertTrue(bar:OpenReplyFromKeybind(), "OpenReplyFromKeybind succeeds")
+		curTime = 50.01
+		bar.editBox:SimulateUserType("r")
+		assertEqual(bar.editBox:GetText(), "", "bled 'r' keystroke stripped immediately")
+
+		-- 2. Subsequent normal 'r' typed by user is preserved
+		curTime = 50.20
+		bar.editBox:SimulateUserType("r")
+		assertEqual(bar.editBox:GetText(), "r", "normal 'r' typed after bleed window preserved")
+
+		-- 3. Non-reply character ('h') typed within 50ms is NOT stripped
+		bar.editBox:SetText("")
+		curTime = 60.0
+		assertTrue(bar:OpenReplyFromKeybind())
+		curTime = 60.01
+		bar.editBox:SimulateUserType("h")
+		assertEqual(bar.editBox:GetText(), "h", "non-reply character 'h' preserved even within 50ms")
+
+		-- 4. Custom secondary REPLY keybind ('t') bled within 50ms is also stripped
+		bar.editBox:SetText("")
+		curTime = 70.0
+		assertTrue(bar:OpenReplyFromKeybind())
+		curTime = 70.02
+		bar.editBox:SimulateUserType("t")
+		assertEqual(bar.editBox:GetText(), "", "custom REPLY keybind 't' bleed stripped")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.GetTime = savedGetTime
+	_G.GetBindingKey = savedGetBindingKey
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

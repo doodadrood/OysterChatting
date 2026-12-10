@@ -457,6 +457,30 @@ function InputBar:Create(parent, addon)
 				return
 			end
 		end
+		if self.replyKeyOpenedAt ~= nil then
+			local openedAt = self.replyKeyOpenedAt
+			local baseText = self.replyKeyBaseText or ""
+			self.replyKeyOpenedAt = nil
+			self.replyKeyBaseText = nil
+			local elapsed = (GetTime and (GetTime() - openedAt)) or 0
+			if elapsed >= 0 and elapsed <= 0.05 and #text == #baseText + 1 and string.sub(text, 1, #baseText) == baseText then
+				local added = string.upper(string.sub(text, #text, #text))
+				local isReplyKey = (added == "R")
+				if not isReplyKey and type(GetBindingKey) == "function" then
+					for _, binding in ipairs({ "REPLY", "REPLY2" }) do
+						local okKeys, k1, k2 = pcall(GetBindingKey, binding)
+						if okKeys and (k1 == added or k2 == added) then
+							isReplyKey = true
+							break
+						end
+					end
+				end
+				if isReplyKey then
+					self:SetEditBoxText(baseText, #baseText)
+					return
+				end
+			end
+		end
 		self.lastUserText = text
 		self.lastUserCursor = (box.GetCursorPosition and box:GetCursorPosition()) or #text
 		if string.byte(text, 1) ~= 47 then
@@ -774,6 +798,8 @@ function InputBar:Create(parent, addon)
 	editBox:SetScript("OnEditFocusLost", function()
 		self.cachedWhisperCandidates = nil
 		self.slashKeyOpenedAt = nil
+		self.replyKeyOpenedAt = nil
+		self.replyKeyBaseText = nil
 		self.isFocused = false
 		self:UpdatePill()
 		if not self.autoCompleteVisible then
@@ -1560,6 +1586,12 @@ function InputBar:OpenReplyFromKeybind()
 	if type(lastReply) ~= "table" then
 		return false
 	end
+	local curText = (self.editBox and self.editBox.GetText and self.editBox:GetText()) or ""
+	if self.addon and self.addon.IsSecret and self.addon.IsSecret(curText) then
+		curText = ""
+	elseif type(curText) ~= "string" then
+		curText = ""
+	end
 	if lastReply.chatType == "BN_WHISPER" and lastReply.bnetID ~= nil then
 		local name = (type(lastReply.target) == "string" and lastReply.target ~= "") and lastReply.target or tostring(lastReply.bnetID)
 		self:ApplyParsedTarget({
@@ -1570,6 +1602,8 @@ function InputBar:OpenReplyFromKeybind()
 			label = name .. " (BN)",
 			isReply = true,
 		})
+		self.replyKeyOpenedAt = GetTime and GetTime() or 0
+		self.replyKeyBaseText = curText
 		self:Focus()
 		return true
 	elseif lastReply.chatType == "WHISPER" and type(lastReply.target) == "string" and lastReply.target ~= "" then
@@ -1580,6 +1614,8 @@ function InputBar:OpenReplyFromKeybind()
 			label = lastReply.target,
 			isReply = true,
 		})
+		self.replyKeyOpenedAt = GetTime and GetTime() or 0
+		self.replyKeyBaseText = curText
 		self:Focus()
 		return true
 	end
@@ -2962,6 +2998,8 @@ end
 function InputBar:ClearFocus()
 	self.cachedWhisperCandidates = nil
 	self.slashKeyOpenedAt = nil
+	self.replyKeyOpenedAt = nil
+	self.replyKeyBaseText = nil
 	self.isFocused = false
 	self.pendingCombatSlash = nil
 	self:HideAutoComplete()
