@@ -6622,6 +6622,96 @@ function ns:RecordCombatDeathMarker()
 	self:HandleCombatLogAddMessage(marker, 1.0, 0.25, 0.25, true)
 end
 
+local function formatPlayedDuration(totalSeconds)
+	local sec = math.max(0, math.floor(totalSeconds))
+	local d, h, m, s
+	if type(ChatFrame_TimeBreakDown) == "function" then
+		local ok, bd, bh, bm, bs = pcall(ChatFrame_TimeBreakDown, sec)
+		if ok and type(bd) == "number" and type(bh) == "number" and type(bm) == "number" and type(bs) == "number" then
+			d, h, m, s = bd, bh, bm, bs
+		end
+	end
+	if d == nil then
+		d = math.floor(sec / 86400)
+		h = math.floor((sec % 86400) / 3600)
+		m = math.floor((sec % 3600) / 60)
+		s = math.floor(sec % 60)
+	end
+	local fmt = (type(TIME_DAYHOURMINUTESECOND) == "string" and TIME_DAYHOURMINUTESECOND)
+		or "%d days, %d hours, %d minutes, %d seconds"
+	local okFmt, res = pcall(string.format, fmt, d, h, m, s)
+	if okFmt and type(res) == "string" then
+		return res
+	end
+	return string.format("%d days, %d hours, %d minutes, %d seconds", d, h, m, s)
+end
+
+function ns:HandleTimePlayedMsg(totalTime, levelTime)
+	if ns.IsSecret(totalTime) or ns.IsSecret(levelTime)
+		or type(totalTime) ~= "number" or type(levelTime) ~= "number"
+	then
+		return false
+	end
+	local totalFmt = (type(TIME_PLAYED_TOTAL) == "string" and TIME_PLAYED_TOTAL) or "Total time played: %s"
+	local levelFmt = (type(TIME_PLAYED_LEVEL) == "string" and TIME_PLAYED_LEVEL) or "Time played this level: %s"
+	local okT, totalLine = pcall(string.format, totalFmt, formatPlayedDuration(totalTime))
+	local okL, levelLine = pcall(string.format, levelFmt, formatPlayedDuration(levelTime))
+	local lines = {}
+	if okT and type(totalLine) == "string" and totalLine ~= "" then
+		table.insert(lines, totalLine)
+	end
+	if okL and type(levelLine) == "string" and levelLine ~= "" then
+		table.insert(lines, levelLine)
+	end
+	if #lines == 0 then
+		return false
+	end
+
+	local now = time and time() or 0
+	local color = self:GetChatColor("CHAT_MSG_SYSTEM")
+	local showUtilityInMain = (not self:IsSplitUtilityWindow())
+		and (not self.worldDrawerOpen)
+		and (not self.combatDrawerOpen)
+		and (self.selectedView == "UTILITY" or (self.selectedView == "HOME" and self:IsUtilityIncludedInHome()))
+
+	for _, lineText in ipairs(lines) do
+		local entry = {
+			ts = now,
+			author = nil,
+			text = lineText,
+			event = "CHAT_MSG_SYSTEM",
+			color = color,
+		}
+		if self.history then
+			self.history:Add("UTILITY", entry)
+		end
+		local formatted = ns.FormatEntry(entry)
+		if formatted and ns.UI.UtilityFrame then
+			ns.UI.UtilityFrame:AddMessage(formatted, color.r, color.g, color.b)
+		end
+		if formatted and self.messagePane then
+			if showUtilityInMain then
+				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+			elseif self.worldDrawerOpen then
+				self.displayedWorldAddonOutputs = self.displayedWorldAddonOutputs or {}
+				table.insert(self.displayedWorldAddonOutputs, entry)
+				while #self.displayedWorldAddonOutputs > 50 do
+					table.remove(self.displayedWorldAddonOutputs, 1)
+				end
+				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
+			elseif not self.combatDrawerOpen then
+				self.displayedMainAddonOutputs = self.displayedMainAddonOutputs or {}
+				table.insert(self.displayedMainAddonOutputs, entry)
+				while #self.displayedMainAddonOutputs > 50 do
+					table.remove(self.displayedMainAddonOutputs, 1)
+				end
+				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+			end
+		end
+	end
+	return true
+end
+
 function ns:ArmSystemMirrorWindow(durationSec)
 	local now = time and time() or 0
 	local dur = (type(durationSec) == "number" and durationSec > 0) and durationSec or 4
@@ -7339,8 +7429,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:HandleCombatLogMessageEvent(...)
 	elseif event == "UNIT_COMBAT" then
 		ns:HandleUnitCombatEvent(...)
-	elseif event == "WHO_LIST_UPDATE" or event == "TIME_PLAYED_MSG" then
+	elseif event == "WHO_LIST_UPDATE" then
 		ns:ArmSystemMirrorWindow(4)
+	elseif event == "TIME_PLAYED_MSG" then
+		ns:ArmSystemMirrorWindow(4)
+		ns:HandleTimePlayedMsg(...)
 	elseif event == "GUILD_ROSTER_UPDATE" then
 		ns:RefreshGuildRosterCache()
 	elseif event == "GROUP_ROSTER_UPDATE" then

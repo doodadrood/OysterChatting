@@ -14668,6 +14668,183 @@ runTest("AutoComplete + InputBar: /ginv and /ginvite support player autocomplete
 		error(err, 2)
 	end
 end)
+
+runTest("Init: TIME_PLAYED_MSG formats and mirrors /played output into Utility and main chat pane", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDate = _G.date
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChatDB
+	local savedHookSecure = _G.hooksecurefunc
+	local savedSlashList = _G.SlashCmdList
+	local savedUnitName = _G.UnitName
+	local savedGetRealmName = _G.GetRealmName
+
+	local eventFrames = {}
+	local function makeWidget(wType, name)
+		local scripts = {}
+		local obj = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetNonSpaceWrap", "SetJustifyV", "SetMaxLines",
+			"SetFading", "SetInsertMode", "SetIndentedWordWrap", "SetHyperlinksEnabled",
+			"SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode", "SetVertexColor",
+			"SetDesaturated", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetScrollChild", "SetVerticalScroll", "SetAutoFocus", "SetHistoryLines",
+			"SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode", "SetCursorPosition",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "UnregisterEvent",
+		}) do
+			obj[m] = noop
+		end
+		obj.IsMouseOver = function() return false end
+		obj.GetVerticalScrollRange = function() return 0 end
+		obj.SetShown = function(_, v) obj.shown = v and true or false end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.HookScript = function() end
+		obj.RegisterEvent = function(self, ev)
+			self._events = self._events or {}
+			self._events[ev] = true
+		end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t end
+		obj.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		obj.GetWidth = function() return 500 end
+		obj.GetHeight = function() return 300 end
+		obj.GetLeft = function() return 100 end
+		obj.GetTop = function() return 300 end
+		obj.GetBottom = function() return 80 end
+		obj.GetRight = function() return 460 end
+		obj.GetScale = function() return 1 end
+		obj.GetEffectiveScale = function() return 1 end
+		obj.AddMessage = function(_, msg, r, g, b)
+			table.insert(obj.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		obj.Clear = function()
+			for i = #obj.messages, 1, -1 do obj.messages[i] = nil end
+		end
+		obj.CreateAnimationGroup = function()
+			return {
+				SetLooping = function() end, IsPlaying = function() return false end,
+				Play = function() end, Stop = function() end, Finish = function() end,
+				SetScript = function() end,
+				CreateAnimation = function()
+					return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+				end,
+			}
+		end
+		obj.CreateTexture = function() return makeWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeWidget("FontString")
+			fs.GetStringWidth = function() return 60 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.UIParent = makeWidget("Frame", "UIParent")
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.time = function() return 1700000100 end
+	_G.date = function() return "15:30" end
+	_G.GetTime = function() return 100.0 end
+	_G.UnitName = function() return "Pulleda" end
+	_G.GetRealmName = function() return "Forever" end
+	_G.OysterChatDB = {}
+	_G.SlashCmdList = {}
+	_G.hooksecurefunc = function() end
+	_G.CreateFrame = function(frameType, name)
+		local w = makeWidget(frameType, name)
+		if frameType == "Frame" and not name then
+			table.insert(eventFrames, w)
+		end
+		return w
+	end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		for _, path in ipairs({
+			"Core/History.lua",
+			"Core/Router.lua",
+			"Core/SlashParser.lua",
+			"Core/KeywordMatcher.lua",
+			"Core/AutoComplete.lua",
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+
+		local initEventFrame
+		for _, f in ipairs(eventFrames) do
+			if f._events and f._events["TIME_PLAYED_MSG"] then
+				initEventFrame = f
+				break
+			end
+		end
+		assertNotNil(initEventFrame, "eventFrame registered for TIME_PLAYED_MSG")
+		local onEvent = initEventFrame:GetScript("OnEvent")
+
+		local beforeCount = #testNs.messagePane.scrollFrame.messages
+		-- 1 day, 2 hours, 3 minutes, 4 seconds total; 0 days, 1 hour, 5 minutes, 6 seconds this level
+		onEvent(initEventFrame, "TIME_PLAYED_MSG", 93784, 3906)
+
+		local utilEntries = testNs.history:Get("UTILITY")
+		assertEqual(#utilEntries, 2, "both /played lines stored in UTILITY history")
+		assertTrue(string.find(utilEntries[1].text, "Total time played: 1 days, 2 hours, 3 minutes, 4 seconds", 1, true) ~= nil)
+		assertTrue(string.find(utilEntries[2].text, "Time played this level: 0 days, 1 hours, 5 minutes, 6 seconds", 1, true) ~= nil)
+		assertEqual(#testNs.messagePane.scrollFrame.messages, beforeCount + 2, "both /played lines mirrored into main chat pane")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.date = savedDate
+	_G.GetTime = savedGetTime
+	_G.OysterChatDB = savedDB
+	_G.hooksecurefunc = savedHookSecure
+	_G.SlashCmdList = savedSlashList
+	_G.UnitName = savedUnitName
+	_G.GetRealmName = savedGetRealmName
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
