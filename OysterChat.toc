@@ -2,7 +2,7 @@
 ## Title: OysterChat
 ## Notes: Calm, persistent social chat overhaul for World of Warcraft: Forever with Home feed, quick-strip toggles, World/Trade swap drawer, and Midnight secret-value safety.
 ## Author: doodadrood
-## Version: 0.4.26
+## Version: 0.4.27
 ## SavedVariables: OysterChatDB
 ## IconTexture: Interface\Icons\INV_Misc_Shell_03
 ## X-Category: Chat & Communication
