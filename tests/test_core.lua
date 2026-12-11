@@ -14115,9 +14115,12 @@ runTest("Init + C_Club: offline guild/officer backfill and post-lockdown catch-u
 	local savedCCreatureInfo = _G.C_CreatureInfo
 	local savedCChatInfo = _G.C_ChatInfo
 	local savedCTimer = _G.C_Timer
+	local savedGetServerTime = _G.GetServerTime
 
 	local eventFrames = {}
 	local curTime = 100.0
+	local curLocalTime = 1700000100
+	local curServerTime = 1700000100
 	local inLockdown = false
 	local requestCalls = {}
 	local pendingTimers = {}
@@ -14209,7 +14212,8 @@ runTest("Init + C_Club: offline guild/officer backfill and post-lockdown catch-u
 	_G.InCombatLockdown = function() return false end
 	_G.IsInGuild = function() return true end
 	_G.issecretvalue = function(v) return v == SECRET_VAL end
-	_G.time = function() return 1700000100 end
+	_G.time = function() return curLocalTime end
+	_G.GetServerTime = function() return curServerTime end
 	_G.date = function(_, ts) return tostring(ts or 0) end
 	_G.GetTime = function() return curTime end
 	_G.UnitName = function(u) return u == "player" and "Pulleda" or "Other" end
@@ -14432,6 +14436,50 @@ runTest("Init + C_Club: offline guild/officer backfill and post-lockdown catch-u
 		guildMessages[1].content = "fresh handle msg"
 		testNs:RenderActiveView()
 		assertTrue(string.find(testNs.messagePane.scrollFrame.messages[2].msg, "fresh handle msg", 1, true) ~= nil)
+
+		-- 6. Online live session gating: new C_Club messages outside login/lockdown windows are ignored
+		local countBeforeOnline = #testNs.messagePane.scrollFrame.messages
+		curLocalTime = 1700000200
+		curServerTime = 1700000200
+		table.insert(guildMessages, {
+			messageId = { epoch = 1700000200000000, position = 5 },
+			author = { name = "Cabel Senior-Forever", classID = 1 },
+			content = "online live club copy",
+		})
+		testNs:RenderActiveView()
+		assertEqual(#testNs.messagePane.scrollFrame.messages, countBeforeOnline, "online live C_Club message outside backfill window does not double-render")
+
+		-- 7. PC clock skew (+45s ahead of server): C_Club server epoch is aligned to local clock and dedupes 1-to-1
+		curLocalTime = 1700000145
+		curServerTime = 1700000100
+		testNs.guildClubSessionStartTs = 1700000145
+		guildMessages = {
+			{
+				messageId = { epoch = 1700000090000000, position = 6 },
+				author = { name = "SkewAuthor-Forever", classID = 2 },
+				content = "skewed message",
+			},
+		}
+		officerMessages = {}
+		local skewedFresh = testNs:ReadFreshGuildClubEntries(50, "1")
+		assertEqual(#skewedFresh, 1)
+		assertEqual(skewedFresh[1].ts, 1700000135, "server epoch 1700000090 aligned +45s to local time 1700000135")
+
+		-- Live entry exists at local ts=1700000136 (within 1s of aligned C_Club ts, vs 46s unaligned)
+		assertTrue(testNs.history:Add("GUILD", {
+			ts = 1700000136,
+			author = "SkewAuthor",
+			text = "skewed message",
+			event = "CHAT_MSG_GUILD",
+		}))
+		testNs:RenderActiveView()
+		local skewMatches = 0
+		for _, m in ipairs(testNs.messagePane.scrollFrame.messages) do
+			if string.find(m.msg, "SkewAuthor", 1, true) then
+				skewMatches = skewMatches + 1
+			end
+		end
+		assertEqual(skewMatches, 1, "clock-skewed C_Club entry deduplicated 1-to-1 against live message")
 	end)
 
 	_G.CreateFrame = savedCreateFrame
@@ -14454,6 +14502,7 @@ runTest("Init + C_Club: offline guild/officer backfill and post-lockdown catch-u
 	_G.C_CreatureInfo = savedCCreatureInfo
 	_G.C_ChatInfo = savedCChatInfo
 	_G.C_Timer = savedCTimer
+	_G.GetServerTime = savedGetServerTime
 
 	if not ok then
 		error(err, 2)

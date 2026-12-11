@@ -584,8 +584,18 @@ end
 
 function ns:RefreshChatLockdownState()
 	local nowLocked = self:IsChatMessagingLockdown()
+	local enteringLockdown = (self.wasInChatLockdown ~= true and nowLocked)
 	local leavingLockdown = (self.wasInChatLockdown == true and not nowLocked)
+	if enteringLockdown then
+		local nowTs = (type(time) == "function" and time()) or 0
+		self.activeGuildClubGapStartTs = nowTs
+	end
 	if leavingLockdown then
+		local nowTs = (type(time) == "function" and time()) or 0
+		if self.RecordGuildClubGapWindow then
+			self:RecordGuildClubGapWindow((self.activeGuildClubGapStartTs or (nowTs - 60)) - 15, nowTs + 15)
+		end
+		self.activeGuildClubGapStartTs = nil
 		if self.SplitBGWhispersToIndividualDMs then
 			self:SplitBGWhispersToIndividualDMs()
 		end
@@ -5038,7 +5048,56 @@ local function normalizeAuthorShortName(author)
 	return string.lower(short)
 end
 
-local function readClubStreamMessages(self, clubId, streamId, eventName, playerRealm, msgColor, seenCandidateKeys, candidates)
+local function getServerToLocalClockOffset()
+	if type(GetServerTime) == "function" and type(time) == "function" then
+		local okSrv, srvNow = pcall(GetServerTime)
+		local okLoc, locNow = pcall(time)
+		if okSrv and okLoc
+			and not ns.IsSecret(srvNow) and not ns.IsSecret(locNow)
+			and type(srvNow) == "number" and type(locNow) == "number"
+		then
+			return locNow - srvNow
+		end
+	end
+	return 0
+end
+
+function ns:RecordGuildClubGapWindow(startTs, endTs)
+	if ns.IsSecret(startTs) or ns.IsSecret(endTs) or type(startTs) ~= "number" or type(endTs) ~= "number" then
+		return
+	end
+	if endTs < startTs then
+		startTs, endTs = endTs, startTs
+	end
+	self.guildClubGapWindows = self.guildClubGapWindows or {}
+	table.insert(self.guildClubGapWindows, { startTs = startTs, endTs = endTs })
+	while #self.guildClubGapWindows > 20 do
+		table.remove(self.guildClubGapWindows, 1)
+	end
+end
+
+function ns:IsTimestampInGuildClubBackfillWindow(ts)
+	if ns.IsSecret(ts) or type(ts) ~= "number" then
+		return false
+	end
+	if type(self.guildClubSessionStartTs) ~= "number" then
+		return true
+	end
+	if ts <= (self.guildClubSessionStartTs + 5) then
+		return true
+	end
+	if type(self.guildClubGapWindows) == "table" then
+		for i = 1, #self.guildClubGapWindows do
+			local w = self.guildClubGapWindows[i]
+			if type(w) == "table" and ts >= w.startTs and ts <= w.endTs then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function readClubStreamMessages(self, clubId, streamId, eventName, playerRealm, msgColor, seenCandidateKeys, candidates, serverToLocalOffset)
 	if type(C_Club.GetMessageRanges) ~= "function" or type(C_Club.GetMessagesInRange) ~= "function" then
 		return
 	end
@@ -5046,6 +5105,7 @@ local function readClubStreamMessages(self, clubId, streamId, eventName, playerR
 	if not okRanges or ns.IsSecret(ranges) or type(ranges) ~= "table" or #ranges == 0 then
 		return
 	end
+	local offset = (type(serverToLocalOffset) == "number") and serverToLocalOffset or 0
 	for _, r in ipairs(ranges) do
 		if type(r) == "table" and not ns.IsSecret(r)
 			and r.oldestMessageId ~= nil and not ns.IsSecret(r.oldestMessageId)
@@ -5066,6 +5126,7 @@ local function readClubStreamMessages(self, clubId, streamId, eventName, playerR
 							authorInvalid = true
 						end
 						if ts ~= nil and not authorInvalid then
+							ts = ts + offset
 							local pos = (not ns.IsSecret(msg.messageId.position) and type(msg.messageId.position) == "number")
 								and msg.messageId.position or 0
 							local clubMsgKey = tostring(clubId) .. ":" .. tostring(streamId) .. ":" .. tostring(msg.messageId.epoch) .. ":" .. tostring(pos)
@@ -5109,13 +5170,14 @@ function ns:ReadFreshGuildClubEntries(maxItems, targetStreamId)
 	end
 
 	local playerRealm = self.router and self.router.playerRealm or ""
+	local serverToLocalOffset = getServerToLocalClockOffset()
 	local candidates = {}
 	local seenCandidateKeys = {}
 
 	for streamId, eventName in pairs(streamMap) do
 		if targetStreamId == nil or streamId == targetStreamId then
 			local msgColor = self:GetChatColor(eventName)
-			readClubStreamMessages(self, clubId, streamId, eventName, playerRealm, msgColor, seenCandidateKeys, candidates)
+			readClubStreamMessages(self, clubId, streamId, eventName, playerRealm, msgColor, seenCandidateKeys, candidates, serverToLocalOffset)
 		end
 	end
 
@@ -5195,25 +5257,27 @@ function ns:MergeWithVolatileClubHistory(entries, channelIds, limit)
 	for i = 1, #clubItems do
 		local c = clubItems[i]
 		local cTs = (type(c.ts) == "number") and c.ts or 0
-		local skip = false
-		local authKey = normalizeAuthorShortName(c.author)
-		local bucket = c.event and liveBuckets[c.event] and liveBuckets[c.event][authKey]
-		if bucket then
-			local bestIdx = nil
-			local bestDiff = 6
-			for idx = 1, #bucket do
-				local item = bucket[idx]
-				if not item.matched then
-					local diff = math.abs(cTs - item.ts)
-					if diff <= 5 and diff < bestDiff then
-						bestDiff = diff
-						bestIdx = idx
+		local skip = not self:IsTimestampInGuildClubBackfillWindow(cTs)
+		if not skip then
+			local authKey = normalizeAuthorShortName(c.author)
+			local bucket = c.event and liveBuckets[c.event] and liveBuckets[c.event][authKey]
+			if bucket then
+				local bestIdx = nil
+				local bestDiff = 16
+				for idx = 1, #bucket do
+					local item = bucket[idx]
+					if not item.matched then
+						local diff = math.abs(cTs - item.ts)
+						if diff <= 15 and diff < bestDiff then
+							bestDiff = diff
+							bestIdx = idx
+						end
 					end
 				end
-			end
-			if bestIdx then
-				bucket[bestIdx].matched = true
-				skip = true
+				if bestIdx then
+					bucket[bestIdx].matched = true
+					skip = true
+				end
 			end
 		end
 		if not skip then
@@ -5271,7 +5335,7 @@ function ns:HasVolatileClubMatch(entry, windowSec)
 	if ns.IsSecret(entry.event) or ns.IsSecret(entry.author) or ns.IsSecret(entry.ts) then
 		return false
 	end
-	local win = (type(windowSec) == "number" and windowSec >= 0) and windowSec or 5
+	local win = (type(windowSec) == "number" and windowSec >= 0) and windowSec or 15
 	local evKey = type(entry.event) == "string" and entry.event or ""
 	local authKey = normalizeAuthorShortName(entry.author)
 	local entryTs = type(entry.ts) == "number" and entry.ts or 0
@@ -5344,31 +5408,33 @@ function ns:IngestGuildClubStream(clubId, streamId, eventName, reason)
 
 	for i = 1, #candidates do
 		local c = candidates[i]
-		if c.ts > maxCandidateTs then
-			maxCandidateTs = c.ts
-		end
-		local cAuthKey = normalizeAuthorShortName(c.author)
-		local bestIdx = nil
-		local bestDiff = 6
-		for idx = 1, #liveItems do
-			local item = liveItems[idx]
-			if not item.matched and item.authKey == cAuthKey then
-				local diff = math.abs(c.ts - item.ts)
-				if diff <= 5 and diff < bestDiff then
-					bestDiff = diff
-					bestIdx = idx
+		if self:IsTimestampInGuildClubBackfillWindow(c.ts) then
+			if c.ts > maxCandidateTs then
+				maxCandidateTs = c.ts
+			end
+			local cAuthKey = normalizeAuthorShortName(c.author)
+			local bestIdx = nil
+			local bestDiff = 16
+			for idx = 1, #liveItems do
+				local item = liveItems[idx]
+				if not item.matched and item.authKey == cAuthKey then
+					local diff = math.abs(c.ts - item.ts)
+					if diff <= 15 and diff < bestDiff then
+						bestDiff = diff
+						bestIdx = idx
+					end
 				end
 			end
-		end
-		if bestIdx then
-			liveItems[bestIdx].matched = true
-		else
-			unmatchedCount = unmatchedCount + 1
-			if newestUnmatchedTs == nil or c.ts > newestUnmatchedTs then
-				newestUnmatchedTs = c.ts
-			end
-			if c.ts > prevStreamLatestTs then
-				hasNewerThanStream = true
+			if bestIdx then
+				liveItems[bestIdx].matched = true
+			else
+				unmatchedCount = unmatchedCount + 1
+				if newestUnmatchedTs == nil or c.ts > newestUnmatchedTs then
+					newestUnmatchedTs = c.ts
+				end
+				if c.ts > prevStreamLatestTs then
+					hasNewerThanStream = true
+				end
 			end
 		end
 	end
@@ -5704,6 +5770,8 @@ function ns:InitializeUI()
 		self:InitializeDB()
 	end
 	self.uiInitialized = true
+	self.guildClubSessionStartTs = (type(time) == "function" and time()) or nil
+	self.guildClubGapWindows = self.guildClubGapWindows or {}
 
 	local mainFrame = ns.UI.MainFrame:Create(self)
 	self.mainFrame = mainFrame
@@ -7082,7 +7150,7 @@ function ns:HandleChatEvent(event, ...)
 	if route.channelId == "GUILD"
 		and (event == "CHAT_MSG_GUILD" or event == "CHAT_MSG_OFFICER")
 		and self.HasVolatileClubMatch
-		and self:HasVolatileClubMatch(entry, 5)
+		and self:HasVolatileClubMatch(entry, 15)
 	then
 		replacedVolatile = true
 	end
@@ -7186,6 +7254,14 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_LOGIN" then
 		ns:InitializeUI()
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		local isInitialLogin, isReloadingUi = ...
+		local nowTs = (type(time) == "function" and time()) or 0
+		if isInitialLogin == true or isReloadingUi == true or not ns.guildClubSessionInitialized then
+			ns.guildClubSessionInitialized = true
+			ns.guildClubSessionStartTs = nowTs
+		elseif ns.RecordGuildClubGapWindow then
+			ns:RecordGuildClubGapWindow(nowTs - 20, nowTs + 5)
+		end
 		ns.combatLogEventActive = false
 		ns.lastCombatLogEventTime = 0
 		ns:EnsureCombatLogEventsEnabled()
