@@ -651,6 +651,20 @@ function InputBar:Create(parent, addon)
 			box:AddHistoryLine(text)
 			self:SetEditBoxText("", 0)
 			box:ClearFocus()
+			local rawSlashCmd, rawSlashArgs = string.match(text, "^(/[^%s]+)%s*(.-)$")
+			local upperSlashCmd = rawSlashCmd and string.upper(rawSlashCmd) or nil
+			if upperSlashCmd == "/GINV" or upperSlashCmd == "/GINVITE" or upperSlashCmd == "/GUILDINVITE" then
+				local targetName = rawSlashArgs and string.match(rawSlashArgs, "^%s*(.-)%s*$") or ""
+				if targetName == "" and type(UnitName) == "function" and type(UnitIsPlayer) == "function" and UnitIsPlayer("target") then
+					local tName, tRealm = UnitName("target")
+					if not (isSecret and (isSecret(tName) or isSecret(tRealm))) and type(tName) == "string" and tName ~= "" then
+						targetName = (type(tRealm) == "string" and tRealm ~= "") and (tName .. "-" .. tRealm) or tName
+					end
+				end
+				local copyCmd = (targetName ~= "") and ("/ginvite " .. targetName) or "/ginvite "
+				self:ShowGuildInviteCopyPrompt(copyCmd)
+				return
+			end
 			local slashKind = resolveSlashCommand(text)
 			if slashKind == "PROTECTED" then
 				self:ArmSecureSlashPrompt(text)
@@ -1896,6 +1910,102 @@ function InputBar:OpenNativeChatForTarget(target, bodyText)
 		return true
 	end
 	return false
+end
+
+function InputBar:ShowGuildInviteCopyPrompt(cmdText)
+	if type(cmdText) ~= "string" or cmdText == "" then
+		return false
+	end
+	if self.editBox and self.editBox.ClearFocus then
+		self.editBox:ClearFocus()
+	end
+	if not self.guildInviteCopyFrame then
+		local f = CreateFrame("Frame", "OysterChatGuildInviteCopyFrame", UIParent, "BackdropTemplate")
+		f:SetFrameStrata("DIALOG")
+		f:SetSize(340, 74)
+		f:SetPoint("CENTER", UIParent, "CENTER", 0, -90)
+		if f.SetBackdrop then
+			f:SetBackdrop({
+				bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+				edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+				tile = true,
+				tileSize = 12,
+				edgeSize = 10,
+				insets = { left = 3, right = 3, top = 3, bottom = 3 },
+			})
+			f:SetBackdropColor(0.08, 0.08, 0.12, 0.96)
+			f:SetBackdropBorderColor(0.88, 0.72, 0.24, 0.95)
+		end
+
+		local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		title:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -8)
+		title:SetText("Guild Invite (Blizzard blocks addon invites)")
+		title:SetTextColor(1, 0.84, 0.35)
+		f.title = title
+
+		local closeBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+		closeBtn:SetSize(18, 16)
+		closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
+		local closeTxt = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		closeTxt:SetPoint("CENTER", closeBtn, "CENTER", 0, 0)
+		closeTxt:SetText("x")
+		closeBtn:SetScript("OnClick", function()
+			f:Hide()
+		end)
+
+		local eb = CreateFrame("EditBox", "OysterChatGuildInviteCopyEditBox", f, "BackdropTemplate")
+		eb:SetSize(320, 22)
+		eb:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -26)
+		eb:SetFontObject(ChatFontNormal)
+		eb:SetAutoFocus(false)
+		if eb.SetBackdrop then
+			eb:SetBackdrop({
+				bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+				edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+				tile = true,
+				tileSize = 8,
+				edgeSize = 8,
+				insets = { left = 2, right = 2, top = 2, bottom = 2 },
+			})
+			eb:SetBackdropColor(0.04, 0.04, 0.06, 0.95)
+			eb:SetBackdropBorderColor(0.45, 0.45, 0.55, 0.9)
+		end
+		eb:SetScript("OnEscapePressed", function()
+			f:Hide()
+		end)
+		eb:SetScript("OnEnterPressed", function()
+			f:Hide()
+		end)
+		f.editBox = eb
+
+		local hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		hint:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 7)
+		hint:SetText("|cff999999Ctrl+C to copy, then Ctrl+Enter -> Ctrl+V -> Enter|r")
+		f.hint = hint
+
+		self.guildInviteCopyFrame = f
+	end
+
+	local f = self.guildInviteCopyFrame
+	local bar = self.bar
+	local isSecret = self.addon and self.addon.IsSecret
+	local left = bar and bar.GetLeft and bar:GetLeft() or nil
+	local top = bar and bar.GetTop and bar:GetTop() or nil
+	if not (isSecret and (isSecret(left) or isSecret(top)))
+		and type(left) == "number" and type(top) == "number"
+	then
+		f:ClearAllPoints()
+		f:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, top + 6)
+	end
+	f:Show()
+	f.editBox:SetText(cmdText)
+	if f.editBox.SetFocus then
+		f.editBox:SetFocus()
+	end
+	if f.editBox.HighlightText then
+		f.editBox:HighlightText()
+	end
+	return true
 end
 
 function InputBar:SyncNativeBoxTargetForLockdown(target)

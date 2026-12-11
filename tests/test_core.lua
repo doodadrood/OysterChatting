@@ -14508,6 +14508,117 @@ runTest("History: MergeBackfill deduplicates repeated clubMsgKeys and self-heals
 	assertTrue(healHist:HasRecentClubDuplicate("GUILD", { ts = 1796951485, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka-Forever", text = "same side" }, 30))
 	assertFalse(healHist:HasRecentClubDuplicate("GUILD", { ts = 1796951475, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "LOL" }, 30), "live entries without clubMsgKey do not trigger HasRecentClubDuplicate")
 end)
+
+runTest("AutoComplete + InputBar: /ginv and /ginvite support player autocomplete and open pre-highlighted copy prompt", function()
+	local coreNs = loadCoreModules()
+
+	local q1 = coreNs.AutoComplete.ExtractSlashNameQuery("/ginv Fer")
+	assertNotNil(q1, "/ginv extracts invite autocomplete query")
+	assertEqual(q1.kind, "INVITE")
+	assertEqual(q1.command, "/ginv")
+	assertEqual(q1.query, "Fer")
+
+	local q2 = coreNs.AutoComplete.ExtractSlashNameQuery("/ginvite Brok")
+	assertNotNil(q2, "/ginvite extracts invite autocomplete query")
+	assertEqual(q2.kind, "INVITE")
+	assertEqual(q2.command, "/ginvite")
+	assertEqual(q2.query, "Brok")
+
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedChatFrame1EditBox = _G.ChatFrame1EditBox
+	local savedChatEditSendText = _G.ChatEdit_SendText
+	local savedChatFrameOpenChat = _G.ChatFrame_OpenChat
+
+	local sendTextCalls = 0
+	local openChatCalls = 0
+	local function makeWidget(wType, name)
+		local scripts = {}
+		local obj = { _type = wType, _name = name, shown = true, focused = false, text = "", cursor = 0, highlighted = false }
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetPoint", "ClearAllPoints", "SetAllPoints",
+			"SetBackdrop", "SetBackdropColor", "SetBackdropBorderColor", "EnableMouse",
+			"SetFrameStrata", "SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetAutoFocus", "SetHistoryLines", "SetMaxLetters",
+			"SetCountInvisibleLetters", "SetAltArrowKeyMode", "AddHistoryLine",
+			"RegisterForClicks", "SetColorTexture", "SetTexture",
+		}) do
+			obj[m] = noop
+		end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.HighlightText = function() obj.highlighted = true end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t or "" end
+		obj.SetCursorPosition = function(_, pos) obj.cursor = pos end
+		obj.GetCursorPosition = function() return obj.cursor end
+		obj.CreateTexture = function() return makeWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeWidget("FontString")
+			fs.GetStringWidth = function() return 40 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.UIParent = makeWidget("Frame", "UIParent")
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.ChatFrame1EditBox = makeWidget("EditBox", "ChatFrame1EditBox")
+	_G.ChatEdit_SendText = function() sendTextCalls = sendTextCalls + 1 end
+	_G.ChatFrame_OpenChat = function() openChatCalls = openChatCalls + 1 end
+	_G.CreateFrame = function(wType, name) return makeWidget(wType, name) end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		for _, path in ipairs({ "Core/SlashParser.lua", "Core/AutoComplete.lua", "UI/InputBar.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+		testNs.IsSecret = function() return false end
+		local parent = makeWidget("Frame", "Parent")
+		local bar = testNs.UI.InputBar:Create(parent, testNs)
+
+		local onEnter = bar.editBox:GetScript("OnEnterPressed")
+		bar.editBox:SetText("/ginv Ferris Zeusler")
+		onEnter(bar.editBox)
+		assertEqual(sendTextCalls, 0, "/ginv does not call tainted ChatEdit_SendText")
+		assertEqual(openChatCalls, 0, "/ginv does not call tainted ChatFrame_OpenChat")
+		assertNotNil(bar.guildInviteCopyFrame, "copy prompt frame created")
+		assertTrue(bar.guildInviteCopyFrame:IsShown(), "copy prompt shown")
+		assertEqual(bar.guildInviteCopyFrame.editBox:GetText(), "/ginvite Ferris Zeusler", "/ginv normalized to /ginvite")
+		assertTrue(bar.guildInviteCopyFrame.editBox.highlighted, "copy text pre-highlighted")
+
+		bar.editBox:SetText("/ginvite Brokeback Critz")
+		onEnter(bar.editBox)
+		assertEqual(bar.guildInviteCopyFrame.editBox:GetText(), "/ginvite Brokeback Critz")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.ChatFrame1EditBox = savedChatFrame1EditBox
+	_G.ChatEdit_SendText = savedChatEditSendText
+	_G.ChatFrame_OpenChat = savedChatFrameOpenChat
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

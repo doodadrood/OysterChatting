@@ -23,6 +23,9 @@ local WHISPER_COMMANDS = {
 local INVITE_COMMANDS = {
 	inv = true,
 	invite = true,
+	ginv = true,
+	ginvite = true,
+	guildinvite = true,
 }
 
 local type = type
