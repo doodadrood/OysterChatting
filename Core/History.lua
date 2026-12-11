@@ -74,6 +74,7 @@ local function copyRecord(record)
 		classFile = record.classFile,
 		lineID = record.lineID,
 		isCensored = record.isCensored,
+		clubMsgKey = record.clubMsgKey,
 	}
 	if type(record.color) == "table" then
 		copy.color = {
@@ -120,14 +121,9 @@ function History:SetMaxPerChannel(limit)
 	return true
 end
 
---- Persist a non-secret message into the channel's ring buffer.
---- Returns true if stored, false if skipped (e.g., secret payload or invalid input).
-function History:Add(channelId, entry)
-	if not isValidChannelId(self.isSecretFn, channelId) then
-		return false
-	end
-	if entry == nil or checkSecret(self.isSecretFn, entry) or type(entry) ~= "table" then
-		return false
+local function validateAndBuildRecord(isSecretFn, channelId, entry)
+	if entry == nil or checkSecret(isSecretFn, entry) or type(entry) ~= "table" then
+		return nil
 	end
 
 	local text = entry.text
@@ -142,72 +138,71 @@ function History:Add(channelId, entry)
 	local rawColor = entry.color
 	local lineID = entry.lineID
 	local isCensored = entry.isCensored
+	local clubMsgKey = entry.clubMsgKey
 
-	if checkSecret(self.isSecretFn, text)
-		or checkSecret(self.isSecretFn, author)
-		or checkSecret(self.isSecretFn, event)
-		or checkSecret(self.isSecretFn, bnetID)
-		or checkSecret(self.isSecretFn, ts)
-		or checkSecret(self.isSecretFn, channelName)
-		or checkSecret(self.isSecretFn, channelIndex)
-		or checkSecret(self.isSecretFn, sourceChannel)
-		or checkSecret(self.isSecretFn, classFile)
-		or checkSecret(self.isSecretFn, rawColor)
-		or checkSecret(self.isSecretFn, lineID)
-		or checkSecret(self.isSecretFn, isCensored)
+	if checkSecret(isSecretFn, text)
+		or checkSecret(isSecretFn, author)
+		or checkSecret(isSecretFn, event)
+		or checkSecret(isSecretFn, bnetID)
+		or checkSecret(isSecretFn, ts)
+		or checkSecret(isSecretFn, channelName)
+		or checkSecret(isSecretFn, channelIndex)
+		or checkSecret(isSecretFn, sourceChannel)
+		or checkSecret(isSecretFn, classFile)
+		or checkSecret(isSecretFn, rawColor)
+		or checkSecret(isSecretFn, lineID)
+		or checkSecret(isSecretFn, isCensored)
+		or checkSecret(isSecretFn, clubMsgKey)
 	then
-		return false
+		return nil
 	end
 
 	if type(text) ~= "string" then
-		return false
+		return nil
 	end
 	if author ~= nil and type(author) ~= "string" then
-		return false
+		return nil
 	end
 	if event ~= nil and type(event) ~= "string" then
-		return false
+		return nil
 	end
 	if ts ~= nil and type(ts) ~= "number" then
-		return false
+		return nil
 	end
 	if channelName ~= nil and type(channelName) ~= "string" then
-		return false
+		return nil
 	end
 	if channelIndex ~= nil and type(channelIndex) ~= "number" then
-		return false
+		return nil
 	end
 	if sourceChannel ~= nil and type(sourceChannel) ~= "string" then
-		return false
+		return nil
 	end
 	if classFile ~= nil and type(classFile) ~= "string" then
-		return false
+		return nil
 	end
 	if lineID ~= nil and type(lineID) ~= "number" then
-		return false
+		return nil
 	end
 	if isCensored ~= nil and type(isCensored) ~= "boolean" then
-		return false
+		return nil
+	end
+	if clubMsgKey ~= nil and type(clubMsgKey) ~= "string" then
+		return nil
 	end
 
 	local colorCopy = nil
 	if rawColor ~= nil then
 		if type(rawColor) ~= "table" then
-			return false
+			return nil
 		end
-		colorCopy = copyColor(self.isSecretFn, rawColor)
+		colorCopy = copyColor(isSecretFn, rawColor)
 		if colorCopy == nil then
-			return false
+			return nil
 		end
 	end
 
-	local list = self.storage[channelId]
-	if type(list) ~= "table" then
-		list = {}
-		self.storage[channelId] = list
-	end
-
-	table_insert(list, {
+	return {
 		ts = ts,
 		author = author,
 		text = text,
@@ -221,13 +216,308 @@ function History:Add(channelId, entry)
 		classFile = classFile,
 		lineID = lineID,
 		isCensored = isCensored or nil,
-	})
+		clubMsgKey = clubMsgKey,
+	}
+end
+
+local function normalizeAuthorShort(author)
+	if type(author) ~= "string" or author == "" then
+		return ""
+	end
+	local short = string.match(author, "^([^%-]+)") or author
+	return string.lower(short)
+end
+
+local function normalizeMsgText(text)
+	if type(text) ~= "string" then
+		return ""
+	end
+	local cleaned = string.gsub(text, "|c%x%x%x%x%x%x%x%x", "")
+	cleaned = string.gsub(cleaned, "|r", "")
+	return cleaned
+end
+
+--- Persist a non-secret message into the channel's ring buffer.
+--- Returns true if stored, false if skipped (e.g., secret payload or invalid input).
+function History:Add(channelId, entry)
+	if not isValidChannelId(self.isSecretFn, channelId) then
+		return false
+	end
+	local record = validateAndBuildRecord(self.isSecretFn, channelId, entry)
+	if not record then
+		return false
+	end
+
+	local list = self.storage[channelId]
+	if type(list) ~= "table" then
+		list = {}
+		self.storage[channelId] = list
+	end
+
+	table_insert(list, record)
 
 	while #list > self.maxPerChannel do
 		table_remove(list, 1)
 	end
 
 	return true
+end
+
+--- Merge backfilled entries into a channel's ring buffer in chronological order.
+--- Deduplicates by exact clubMsgKey and 1-to-1 fuzzy match against existing live entries.
+--- Returns addedCount (surviving new entries after trimming) and newestAddedTs (or nil).
+function History:MergeBackfill(channelId, entries, opts)
+	if not isValidChannelId(self.isSecretFn, channelId) then
+		return 0, nil
+	end
+	if entries == nil or checkSecret(self.isSecretFn, entries) or type(entries) ~= "table" then
+		return 0, nil
+	end
+
+	local dedupeWindowSec = 30
+	if opts ~= nil and not checkSecret(self.isSecretFn, opts) and type(opts) == "table" then
+		if not checkSecret(self.isSecretFn, opts.dedupeWindowSec)
+			and type(opts.dedupeWindowSec) == "number"
+			and opts.dedupeWindowSec >= 0
+		then
+			dedupeWindowSec = opts.dedupeWindowSec
+		end
+	end
+
+	local existing = self.storage[channelId]
+	local existingList = (type(existing) == "table") and existing or {}
+
+	-- Self-heal any pre-existing (live without clubMsgKey, backfilled with clubMsgKey) duplicate pairs.
+	local existingClubBuckets = {}
+	for i = 1, #existingList do
+		local rec = existingList[i]
+		if type(rec) == "table" and type(rec.clubMsgKey) == "string" and rec.clubMsgKey ~= "" then
+			local evKey = type(rec.event) == "string" and rec.event or ""
+			local authKey = normalizeAuthorShort(rec.author)
+			local textKey = normalizeMsgText(rec.text)
+			existingClubBuckets[evKey] = existingClubBuckets[evKey] or {}
+			existingClubBuckets[evKey][authKey] = existingClubBuckets[evKey][authKey] or {}
+			existingClubBuckets[evKey][authKey][textKey] = existingClubBuckets[evKey][authKey][textKey] or {}
+			table_insert(existingClubBuckets[evKey][authKey][textKey], {
+				ts = type(rec.ts) == "number" and rec.ts or 0,
+				consumed = false,
+			})
+		end
+	end
+
+	local dropExisting = {}
+	local healedCount = 0
+	for i = 1, #existingList do
+		local rec = existingList[i]
+		if type(rec) == "table" and (type(rec.clubMsgKey) ~= "string" or rec.clubMsgKey == "") then
+			local evKey = type(rec.event) == "string" and rec.event or ""
+			local authKey = normalizeAuthorShort(rec.author)
+			local textKey = normalizeMsgText(rec.text)
+			local clubMatches = existingClubBuckets[evKey]
+				and existingClubBuckets[evKey][authKey]
+				and existingClubBuckets[evKey][authKey][textKey]
+			if clubMatches then
+				local recTs = type(rec.ts) == "number" and rec.ts or 0
+				local bestIdx = nil
+				local bestDiff = dedupeWindowSec + 1
+				for idx = 1, #clubMatches do
+					local item = clubMatches[idx]
+					if not item.consumed then
+						local diff = math.abs(recTs - item.ts)
+						if diff <= dedupeWindowSec and diff < bestDiff then
+							bestDiff = diff
+							bestIdx = idx
+						end
+					end
+				end
+				if bestIdx then
+					clubMatches[bestIdx].consumed = true
+					dropExisting[i] = true
+					healedCount = healedCount + 1
+				end
+			end
+		end
+	end
+
+	local seenKeys = {}
+	local fuzzyBuckets = {}
+	local combined = {}
+
+	for i = 1, #existingList do
+		local rec = existingList[i]
+		if type(rec) == "table" and not dropExisting[i] then
+			table_insert(combined, {
+				ts = type(rec.ts) == "number" and rec.ts or 0,
+				origin = 0,
+				seq = i,
+				rec = rec,
+			})
+			if type(rec.clubMsgKey) == "string" and rec.clubMsgKey ~= "" then
+				seenKeys[rec.clubMsgKey] = true
+			end
+			local evKey = type(rec.event) == "string" and rec.event or ""
+			local authKey = normalizeAuthorShort(rec.author)
+			local textKey = normalizeMsgText(rec.text)
+			fuzzyBuckets[evKey] = fuzzyBuckets[evKey] or {}
+			fuzzyBuckets[evKey][authKey] = fuzzyBuckets[evKey][authKey] or {}
+			fuzzyBuckets[evKey][authKey][textKey] = fuzzyBuckets[evKey][authKey][textKey] or {}
+			table_insert(fuzzyBuckets[evKey][authKey][textKey], {
+				ts = type(rec.ts) == "number" and rec.ts or 0,
+				hasClubKey = (type(rec.clubMsgKey) == "string" and rec.clubMsgKey ~= ""),
+				matched = false,
+				rec = rec,
+			})
+		end
+	end
+
+	local newSeq = 0
+	for j = 1, #entries do
+		local built = validateAndBuildRecord(self.isSecretFn, channelId, entries[j])
+		if built then
+			local skip = false
+			local hasCandKey = (type(built.clubMsgKey) == "string" and built.clubMsgKey ~= "")
+			if hasCandKey and seenKeys[built.clubMsgKey] then
+				skip = true
+			end
+
+			if not skip then
+				local evKey = type(built.event) == "string" and built.event or ""
+				local authKey = normalizeAuthorShort(built.author)
+				local textKey = normalizeMsgText(built.text)
+				local candidates = fuzzyBuckets[evKey]
+					and fuzzyBuckets[evKey][authKey]
+					and fuzzyBuckets[evKey][authKey][textKey]
+				if candidates then
+					local candTs = type(built.ts) == "number" and built.ts or 0
+					local bestIdx = nil
+					local bestDiff = dedupeWindowSec + 1
+					for idx = 1, #candidates do
+						local item = candidates[idx]
+						if not item.matched and (not hasCandKey or not item.hasClubKey) then
+							local diff = math.abs(candTs - item.ts)
+							if diff <= dedupeWindowSec and diff < bestDiff then
+								bestDiff = diff
+								bestIdx = idx
+							end
+						end
+					end
+					if bestIdx then
+						candidates[bestIdx].matched = true
+						if hasCandKey then
+							seenKeys[built.clubMsgKey] = true
+							if not candidates[bestIdx].hasClubKey then
+								candidates[bestIdx].rec.clubMsgKey = built.clubMsgKey
+								candidates[bestIdx].hasClubKey = true
+							end
+						end
+						skip = true
+					end
+				end
+			end
+
+			if not skip then
+				if hasCandKey then
+					seenKeys[built.clubMsgKey] = true
+				end
+				newSeq = newSeq + 1
+				table_insert(combined, {
+					ts = type(built.ts) == "number" and built.ts or 0,
+					origin = 1,
+					seq = newSeq,
+					rec = built,
+				})
+			end
+		end
+	end
+
+	if newSeq == 0 and healedCount == 0 then
+		return 0, nil, 0
+	end
+
+	table_sort(combined, function(a, b)
+		if a.ts ~= b.ts then
+			return a.ts < b.ts
+		end
+		if a.origin ~= b.origin then
+			return a.origin < b.origin
+		end
+		return a.seq < b.seq
+	end)
+
+	local startIdx = 1
+	if #combined > self.maxPerChannel then
+		startIdx = #combined - self.maxPerChannel + 1
+	end
+
+	local finalList = {}
+	local addedCount = 0
+	local newestAddedTs = nil
+	for k = startIdx, #combined do
+		local item = combined[k]
+		table_insert(finalList, item.rec)
+		if item.origin == 1 then
+			addedCount = addedCount + 1
+			if type(item.rec.ts) == "number" and (newestAddedTs == nil or item.rec.ts > newestAddedTs) then
+				newestAddedTs = item.rec.ts
+			end
+		end
+	end
+
+	self.storage[channelId] = finalList
+	return addedCount, newestAddedTs, healedCount
+end
+
+--- Return true if channelId already contains a club-backfilled record matching entry within windowSec.
+function History:HasRecentClubDuplicate(channelId, entry, windowSec)
+	if not isValidChannelId(self.isSecretFn, channelId) then
+		return false
+	end
+	if entry == nil or checkSecret(self.isSecretFn, entry) or type(entry) ~= "table" then
+		return false
+	end
+	if checkSecret(self.isSecretFn, entry.text)
+		or checkSecret(self.isSecretFn, entry.author)
+		or checkSecret(self.isSecretFn, entry.event)
+		or checkSecret(self.isSecretFn, entry.ts)
+	then
+		return false
+	end
+	if type(entry.text) ~= "string" then
+		return false
+	end
+
+	local list = self.storage[channelId]
+	if type(list) ~= "table" or #list == 0 then
+		return false
+	end
+
+	local win = 30
+	if windowSec ~= nil and not checkSecret(self.isSecretFn, windowSec) and type(windowSec) == "number" and windowSec >= 0 then
+		win = windowSec
+	end
+
+	local evKey = type(entry.event) == "string" and entry.event or ""
+	local authKey = normalizeAuthorShort(entry.author)
+	local textKey = normalizeMsgText(entry.text)
+	local entryTs = type(entry.ts) == "number" and entry.ts or 0
+
+	for i = #list, 1, -1 do
+		local rec = list[i]
+		if type(rec) == "table" and type(rec.clubMsgKey) == "string" and rec.clubMsgKey ~= "" then
+			local recEv = type(rec.event) == "string" and rec.event or ""
+			if recEv == evKey
+				and normalizeAuthorShort(rec.author) == authKey
+				and normalizeMsgText(rec.text) == textKey
+			then
+				local recTs = type(rec.ts) == "number" and rec.ts or 0
+				if math.abs(entryTs - recTs) <= win then
+					return true
+				end
+			end
+		end
+	end
+
+	return false
 end
 
 function History:Get(channelId)
@@ -271,6 +561,32 @@ function History:ClearAll()
 	for k in pairs(self.storage) do
 		self.storage[k] = nil
 	end
+end
+
+--- Remove any stored records in channelId that came from C_Club (non-empty clubMsgKey).
+--- Returns the number of purged entries.
+function History:PurgeClubEntries(channelId)
+	if not isValidChannelId(self.isSecretFn, channelId) then
+		return 0
+	end
+	local list = self.storage[channelId]
+	if type(list) ~= "table" or #list == 0 then
+		return 0
+	end
+	local kept = {}
+	local purged = 0
+	for i = 1, #list do
+		local rec = list[i]
+		if type(rec) == "table" and type(rec.clubMsgKey) == "string" and rec.clubMsgKey ~= "" then
+			purged = purged + 1
+		else
+			table_insert(kept, rec)
+		end
+	end
+	if purged > 0 then
+		self.storage[channelId] = kept
+	end
+	return purged
 end
 
 function History:GetChannels()

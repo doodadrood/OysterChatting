@@ -13342,7 +13342,14 @@ runTest("Init + C_CombatLog: enables filtered combat log events, bidirectionally
 	_G.time = function() return 1700000000 end
 	_G.date = function() return "22:48:17" end
 	_G.GetTime = function() return curTime end
-	_G.OysterChatDB = {}
+	_G.OysterChatDB = {
+		history = {
+			GUILD = {
+				{ ts = 1700000001, author = "LiveGuy", text = "kept", event = "CHAT_MSG_GUILD" },
+				{ ts = 1700000002, author = "OldClub", text = "Unknown", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1:1" },
+			},
+		},
+	}
 	_G.SlashCmdList = {}
 	_G.Blizzard_CombatLog_Filters = {
 		currentFilter = 2,
@@ -13663,7 +13670,14 @@ runTest("Init + C_CombatLog: auto-provisions combined Blizzard filter on PLAYER_
 	_G.GetTime = function() return curTime end
 	_G.UnitName = function(u) return u == "player" and playerCharName or "Deviate Viper" end
 	_G.GetRealmName = function() return "Forever" end
-	_G.OysterChatDB = {}
+	_G.OysterChatDB = {
+		history = {
+			GUILD = {
+				{ ts = 1700000001, author = "LiveGuy", text = "kept", event = "CHAT_MSG_GUILD" },
+				{ ts = 1700000002, author = "OldClub", text = "Unknown", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1:1" },
+			},
+		},
+	}
 	_G.SlashCmdList = {}
 	_G.hooksecurefunc = function() end
 	_G.ChatFrame2 = { AddMessage = function() end }
@@ -13962,6 +13976,537 @@ runTest("UI/InputBar: OpenReplyFromKeybind strips bled 'r' keystroke within 50ms
 	if not ok then
 		error(err, 2)
 	end
+end)
+
+runTest("History: MergeBackfill interleaves chronologically, trims, deduplicates exact/fuzzy 1-to-1, and guards secrets", function()
+	local ns = loadCoreModules()
+	local SECRET_TEXT = {}
+	local SECRET_AUTHOR = {}
+	local SECRET_TS = {}
+	local SECRET_KEY = {}
+	local isSecret = function(v)
+		return v == SECRET_TEXT or v == SECRET_AUTHOR or v == SECRET_TS or v == SECRET_KEY
+	end
+
+	local store = {}
+	local hist = ns.History.New({
+		storage = store,
+		maxPerChannel = 5,
+		isSecretFn = isSecret,
+	})
+
+	-- Existing live guild entries
+	assertTrue(hist:Add("GUILD", {
+		ts = 1000,
+		author = "Brokeback",
+		text = "Hey Pulleda!",
+		event = "CHAT_MSG_GUILD",
+	}))
+	assertTrue(hist:Add("GUILD", {
+		ts = 1010,
+		author = "Hammy",
+		text = "LOL",
+		event = "CHAT_MSG_GUILD",
+	}))
+
+	-- 1. Fuzzy 1-to-1 dedupe (realm suffix, mention highlight, clock skew <= 30s) + genuine second "LOL" + Officer message
+	local added, newestTs = hist:MergeBackfill("GUILD", {
+		{
+			ts = 990,
+			author = "Ferris-Forever",
+			text = "morning",
+			event = "CHAT_MSG_GUILD",
+			clubMsgKey = "503:1:990:1",
+		},
+		{
+			ts = 1005, -- 5s skew vs ts=1000
+			author = "Brokeback-Forever",
+			text = "Hey |cffffff00Pulleda|r!",
+			event = "CHAT_MSG_GUILD",
+			clubMsgKey = "503:1:1005:2",
+		},
+		{
+			ts = 1011, -- matches the one live "LOL"
+			author = "Hammy-Forever",
+			text = "LOL",
+			event = "CHAT_MSG_GUILD",
+			clubMsgKey = "503:1:1011:3",
+		},
+		{
+			ts = 1012, -- second genuine "LOL" 2s later MUST be kept
+			author = "Hammy-Forever",
+			text = "LOL",
+			event = "CHAT_MSG_GUILD",
+			clubMsgKey = "503:1:1012:4",
+		},
+		{
+			ts = 1020,
+			author = "OfficerBob-Forever",
+			text = "raid at 8",
+			event = "CHAT_MSG_OFFICER",
+			clubMsgKey = "503:2:1020:1",
+		},
+		-- Secret payloads should be skipped cleanly
+		{ ts = 1025, author = "Bad", text = SECRET_TEXT, event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1025:5" },
+		{ ts = 1026, author = SECRET_AUTHOR, text = "hi", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1026:6" },
+		{ ts = SECRET_TS, author = "Bad", text = "hi", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1027:7" },
+		{ ts = 1028, author = "Bad", text = "hi", event = "CHAT_MSG_GUILD", clubMsgKey = SECRET_KEY },
+	})
+
+	assertEqual(added, 3, "only 3 genuinely new messages added (1 pre-existing, 1 second LOL, 1 officer)")
+	assertEqual(newestTs, 1020, "newestAddedTs matches latest surviving new message")
+
+	local items = hist:Get("GUILD")
+	assertEqual(#items, 5, "total entries trimmed/kept to 5")
+	assertEqual(items[1].text, "morning")
+	assertEqual(items[2].text, "Hey Pulleda!")
+	assertEqual(items[3].text, "LOL")
+	assertEqual(items[4].text, "LOL")
+	assertEqual(items[4].clubMsgKey, "503:1:1012:4")
+	assertEqual(items[5].text, "raid at 8")
+	assertEqual(items[5].event, "CHAT_MSG_OFFICER")
+
+	-- 2. Re-running with same clubMsgKey is deduplicated completely (and a distinct key "503:1:1015:9" with same text is NOT falsely eaten by already-keyed entry)
+	local addedDup, newestDup = hist:MergeBackfill("GUILD", {
+		{
+			ts = 1012,
+			author = "Hammy-Forever",
+			text = "LOL",
+			event = "CHAT_MSG_GUILD",
+			clubMsgKey = "503:1:1012:4",
+		},
+	})
+	assertEqual(addedDup, 0, "exact clubMsgKey duplicate skipped")
+	assertNil(newestDup, "newestAddedTs is nil when 0 added")
+
+	-- 3. Messages older than the full trimmed window return 0 addedCount
+	local addedOld, newestOld = hist:MergeBackfill("GUILD", {
+		{
+			ts = 500,
+			author = "Ancient",
+			text = "too old",
+			event = "CHAT_MSG_GUILD",
+			clubMsgKey = "503:1:500:1",
+		},
+	})
+	assertEqual(addedOld, 0, "messages pushed out by maxPerChannel trim report 0 added")
+	assertNil(newestOld, "newestAddedTs is nil when old message trimmed out")
+	assertEqual(hist:Get("GUILD")[1].text, "morning", "newest 5 entries preserved")
+end)
+
+runTest("Init + C_Club: offline guild/officer backfill and post-lockdown catch-up with secret guards", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedTime = _G.time
+	local savedDate = _G.date
+	local savedGetTime = _G.GetTime
+	local savedDB = _G.OysterChatDB
+	local savedHookSecure = _G.hooksecurefunc
+	local savedSlashList = _G.SlashCmdList
+	local savedUnitName = _G.UnitName
+	local savedGetRealmName = _G.GetRealmName
+	local savedGetNormalizedRealmName = _G.GetNormalizedRealmName
+	local savedCClub = _G.C_Club
+	local savedEnum = _G.Enum
+	local savedCCreatureInfo = _G.C_CreatureInfo
+	local savedCChatInfo = _G.C_ChatInfo
+	local savedCTimer = _G.C_Timer
+
+	local eventFrames = {}
+	local curTime = 100.0
+	local inLockdown = false
+	local requestCalls = {}
+	local pendingTimers = {}
+	local SECRET_VAL = { __secret = true }
+
+	local guildRanges = {}
+	local officerRanges = {}
+	local guildMessages = {}
+	local officerMessages = {}
+
+	local function makeWidget(wType, name)
+		local scripts = {}
+		local obj = { _name = name, _type = wType, shown = true, focused = false, text = "", messages = {} }
+		local function noop() return obj end
+		for _, m in ipairs({
+			"SetSize", "SetWidth", "SetHeight", "SetMinResize", "SetResizeBounds",
+			"SetPoint", "ClearAllPoints", "SetAllPoints", "SetBackdrop", "SetBackdropColor",
+			"SetBackdropBorderColor", "SetMovable", "SetResizable", "SetClampedToScreen",
+			"EnableMouse", "EnableMouseWheel", "RegisterForDrag", "SetFrameStrata",
+			"SetFrameLevel", "SetAlpha", "SetIgnoreParentAlpha", "SetTextColor", "SetFontObject",
+			"SetJustifyH", "SetWordWrap", "SetNonSpaceWrap", "SetJustifyV", "SetMaxLines",
+			"SetFading", "SetInsertMode", "SetIndentedWordWrap", "SetHyperlinksEnabled",
+			"SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode", "SetVertexColor",
+			"SetDesaturated", "SetNormalTexture", "SetHighlightTexture", "SetPushedTexture",
+			"SetScrollChild", "SetVerticalScroll", "SetAutoFocus", "SetHistoryLines",
+			"SetMaxLetters", "SetCountInvisibleLetters", "SetAltArrowKeyMode", "SetCursorPosition",
+			"AddHistoryLine", "ScrollUp", "ScrollDown", "ScrollToBottom", "StartMoving",
+			"StopMovingOrSizing", "StartSizing", "SetToplevel", "RegisterForClicks", "UnregisterEvent",
+		}) do
+			obj[m] = noop
+		end
+		obj.IsMouseOver = function() return false end
+		obj.GetVerticalScrollRange = function() return 0 end
+		obj.SetShown = function(_, v) obj.shown = v and true or false end
+		obj.Show = function() obj.shown = true end
+		obj.Hide = function() obj.shown = false end
+		obj.IsShown = function() return obj.shown end
+		obj.SetFocus = function() obj.focused = true end
+		obj.ClearFocus = function() obj.focused = false end
+		obj.HasFocus = function() return obj.focused end
+		obj.SetScript = function(_, k, fn) scripts[k] = fn end
+		obj.GetScript = function(_, k) return scripts[k] end
+		obj.HookScript = function() end
+		obj.RegisterEvent = function(self, ev)
+			self._events = self._events or {}
+			self._events[ev] = true
+		end
+		obj.GetText = function() return obj.text end
+		obj.SetText = function(_, t) obj.text = t end
+		obj.GetPoint = function() return "CENTER", nil, "CENTER", 0, 0 end
+		obj.GetWidth = function() return 500 end
+		obj.GetHeight = function() return 300 end
+		obj.GetLeft = function() return 100 end
+		obj.GetTop = function() return 300 end
+		obj.GetBottom = function() return 80 end
+		obj.GetRight = function() return 460 end
+		obj.GetScale = function() return 1 end
+		obj.GetEffectiveScale = function() return 1 end
+		obj.AddMessage = function(_, msg, r, g, b)
+			table.insert(obj.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		obj.Clear = function()
+			for i = #obj.messages, 1, -1 do obj.messages[i] = nil end
+		end
+		obj.CreateAnimationGroup = function()
+			return {
+				SetLooping = function() end,
+				IsPlaying = function() return false end,
+				Play = function() end,
+				Stop = function() end,
+				Finish = function() end,
+				SetScript = function() end,
+				CreateAnimation = function()
+					return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+				end,
+			}
+		end
+		obj.CreateTexture = function() return makeWidget("Texture") end
+		obj.CreateFontString = function()
+			local fs = makeWidget("FontString")
+			fs.GetStringWidth = function() return 60 end
+			return fs
+		end
+		return obj
+	end
+
+	_G.UIParent = makeWidget("Frame", "UIParent")
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function(v) return v == SECRET_VAL end
+	_G.time = function() return 1700000100 end
+	_G.date = function(_, ts) return tostring(ts or 0) end
+	_G.GetTime = function() return curTime end
+	_G.UnitName = function(u) return u == "player" and "Pulleda" or "Other" end
+	_G.GetRealmName = function() return "Forever" end
+	_G.GetNormalizedRealmName = function() return "Forever" end
+	_G.OysterChatDB = {
+		history = {
+			GUILD = {
+				{ ts = 1700000001, author = "LiveGuy", text = "kept", event = "CHAT_MSG_GUILD" },
+				{ ts = 1700000002, author = "OldClub", text = "Unknown", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1:1" },
+			},
+		},
+	}
+	_G.SlashCmdList = {}
+	_G.hooksecurefunc = function() end
+	_G.Enum = {
+		ClubStreamType = {
+			Guild = 1,
+			Officer = 2,
+		},
+	}
+	_G.C_CreatureInfo = {
+		GetClassInfo = function(classID)
+			if classID == 2 then return { classFile = "PALADIN" } end
+			if classID == 1 then return { classFile = "WARRIOR" } end
+			return nil
+		end,
+	}
+	_G.C_ChatInfo = {
+		InChatMessagingLockdown = function() return inLockdown end,
+	}
+	_G.C_Timer = {
+		After = function(delay, fn)
+			table.insert(pendingTimers, { delay = delay, fn = fn })
+		end,
+	}
+	_G.C_Club = {
+		GetGuildClubId = function() return "503824091" end,
+		GetStreams = function(clubId)
+			if clubId == "503824091" then
+				return {
+					{ streamId = "1", streamType = 1, name = "Guild" },
+					{ streamId = "2", streamType = 2, name = "Officer" },
+				}
+			end
+			return {}
+		end,
+		GetMessageRanges = function(clubId, streamId)
+			if streamId == "1" then return guildRanges end
+			if streamId == "2" then return officerRanges end
+			return {}
+		end,
+		GetMessagesInRange = function(clubId, streamId)
+			if streamId == "1" then return guildMessages end
+			if streamId == "2" then return officerMessages end
+			return {}
+		end,
+		RequestMoreMessagesBefore = function(clubId, streamId)
+			table.insert(requestCalls, { clubId = clubId, streamId = streamId })
+			return false
+		end,
+	}
+	_G.CreateFrame = function(frameType, name)
+		local w = makeWidget(frameType, name)
+		if frameType == "Frame" and not name then
+			table.insert(eventFrames, w)
+		end
+		return w
+	end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		for _, path in ipairs({
+			"Core/History.lua",
+			"Core/Router.lua",
+			"Core/SlashParser.lua",
+			"Core/KeywordMatcher.lua",
+			"Core/AutoComplete.lua",
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		assertEqual(testNs.history:Count("GUILD"), 1, "InitializeDB purges legacy clubMsgKey entries while keeping live entries")
+		assertEqual(testNs.history:Get("GUILD")[1].text, "kept")
+		testNs:InitializeUI()
+
+		local initEventFrame
+		for _, f in ipairs(eventFrames) do
+			if f._events and f._events["CLUB_MESSAGE_HISTORY_RECEIVED"] then
+				initEventFrame = f
+				break
+			end
+		end
+		assertNotNil(initEventFrame, "eventFrame registered for CLUB_MESSAGE_HISTORY_RECEIVED")
+		local onEvent = initEventFrame:GetScript("OnEvent")
+
+		local renderCalls = 0
+		local origRender = testNs.RenderActiveView
+		testNs.RenderActiveView = function(self)
+			renderCalls = renderCalls + 1
+			return origRender(self)
+		end
+
+		-- 1. INITIAL_CLUBS_LOADED requests history for both Guild (1) and Officer (2) when no ranges exist yet
+		onEvent(initEventFrame, "INITIAL_CLUBS_LOADED")
+		assertEqual(#requestCalls, 2, "requested history for both Guild and Officer streams")
+
+		-- 2. Server responds with CLUB_MESSAGE_HISTORY_RECEIVED containing valid + destroyed + secret messages
+		guildRanges = { { oldestMessageId = { epoch = 1700000010000000, position = 1 }, newestMessageId = { epoch = 1700000030000000, position = 1 } } }
+		guildMessages = {
+			{
+				messageId = { epoch = 1700000010000000, position = 1 },
+				author = { name = "Ferris-Forever", classID = 2 },
+				content = "{skull} offline guild msg",
+				destroyed = false,
+			},
+			{
+				messageId = { epoch = 1700000015000000, position = 1 },
+				author = { name = "DeletedUser-Forever", classID = 1 },
+				content = "deleted msg",
+				destroyed = true,
+			},
+			{
+				messageId = { epoch = 1700000020000000, position = 1 },
+				author = { name = "SecretContentUser", classID = 1 },
+				content = SECRET_VAL,
+			},
+			{
+				messageId = { epoch = 1700000025000000, position = 1 },
+				author = { name = SECRET_VAL, classID = 1 },
+				content = "secret author msg",
+			},
+		}
+		officerRanges = { { oldestMessageId = { epoch = 1700000030000000, position = 1 }, newestMessageId = { epoch = 1700000030000000, position = 1 } } }
+		officerMessages = {
+			{
+				messageId = { epoch = 1700000030000000, position = 2 },
+				author = { name = "Brokeback-Forever", classID = 1 },
+				content = "offline officer msg",
+			},
+		}
+
+		onEvent(initEventFrame, "CLUB_MESSAGE_HISTORY_RECEIVED", "503824091", "1")
+		onEvent(initEventFrame, "CLUB_MESSAGE_HISTORY_RECEIVED", "503824091", "2")
+
+		assertEqual(testNs.history:Count("GUILD"), 1, "C_Club backfill stays volatile and is never written to SavedVariables history")
+		assertNil(testNs.volatileClubHistoryByStream, "msg.content handles are never cached in memory")
+		local freshGuild = testNs:ReadFreshGuildClubEntries(50, "1")
+		assertEqual(#freshGuild, 1, "only valid non-destroyed non-secret Guild message read")
+		local gClub = freshGuild[1]
+		assertEqual(gClub.ts, 1700000010, "microsecond epoch converted to seconds")
+		assertEqual(gClub.author, "Ferris", "player realm stripped")
+		assertEqual(gClub.classFile, "PALADIN", "classFile resolved from classID")
+		assertEqual(gClub.event, "CHAT_MSG_GUILD")
+		assertTrue(gClub.isClubKString, "flagged as isClubKString")
+
+		local freshOfficer = testNs:ReadFreshGuildClubEntries(50, "2")
+		assertEqual(#freshOfficer, 1)
+		local oClub = freshOfficer[1]
+		assertEqual(oClub.ts, 1700000030)
+		assertEqual(oClub.author, "Brokeback")
+		assertEqual(oClub.classFile, "WARRIOR")
+		assertEqual(oClub.event, "CHAT_MSG_OFFICER")
+		assertTrue(renderCalls >= 2, "RenderActiveView triggered after ingestion")
+
+		local rendered = testNs.messagePane.scrollFrame.messages
+		assertEqual(#rendered, 3, "rendered live entry + 2 volatile club entries")
+		assertTrue(string.find(rendered[2].msg, "{skull} offline guild msg", 1, true) ~= nil, "FormatEntry skips ReplaceChatIcons on isClubKString")
+
+		-- Copy Chat (GetCurrentViewEntries) excludes volatile kstringClubMessage entries so EditBox:SetText stays clean
+		local copyEntries = testNs:GetCurrentViewEntries()
+		assertEqual(#copyEntries, 1, "GetCurrentViewEntries excludes volatile club kstrings")
+		assertEqual(copyEntries[1].text, "kept")
+
+		-- 3. Post-lockdown catch-up: enter BG lockdown, get volatile secret guild msg, exit lockdown
+		inLockdown = true
+		testNs:RefreshChatLockdownState()
+		testNs:AddVolatileSecretMessage("GUILD", 1700000050, "secret bg line", { r = 0.25, g = 1, b = 0.25 }, "Guildie")
+		assertNotNil(testNs.volatileSecretHistory["GUILD"], "volatile secret guild history recorded during BG")
+
+		-- Missed message appears in C_Club ranges as lockdown ends (with opaque KString content)
+		table.insert(guildMessages, {
+			messageId = { epoch = 1700000099000000, position = 3 },
+			author = { name = "Hammy-Forever", classID = 2 },
+			content = "|K999|k",
+		})
+		inLockdown = false
+		curTime = 110.0
+		testNs:RefreshChatLockdownState()
+
+		assertNil(testNs.volatileSecretHistory["GUILD"], "volatile secret guild history cleared after clean backfill")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 4, "post-lockdown catch-up rendered missed BG guild message")
+
+		-- 4. Overlapping C_Club ranges + live CHAT_MSG_GUILD arriving at ts=1700000100 (within 5s of 1700000099)
+		-- Live plain-text message is saved to history and replaces the volatile KString line with zero duplicates
+		table.insert(guildRanges, { oldestMessageId = { epoch = 1700000010000000, position = 1 }, newestMessageId = { epoch = 1700000099000000, position = 3 } })
+		local freshOverlap = testNs:ReadFreshGuildClubEntries(50, "1")
+		assertEqual(#freshOverlap, 2, "overlapping C_Club ranges deduplicated per stream")
+
+		onEvent(initEventFrame, "CHAT_MSG_GUILD", "missed during BG", "Hammy-Forever", "", "", "", "", 0, 0, "", 0, 999, "Player-1-0001")
+		assertEqual(testNs.history:Count("GUILD"), 2, "live CHAT_MSG_GUILD saved to persistent history")
+		assertEqual(testNs.history:Get("GUILD")[2].text, "missed during BG")
+		local copyAfterLive = testNs:GetCurrentViewEntries()
+		assertEqual(#copyAfterLive, 2, "Copy Chat includes persistent plain-text live message")
+		assertEqual(#testNs.messagePane.scrollFrame.messages, 4, "live plain-text replaces volatile KString 1-to-1 with zero duplicates")
+		assertTrue(string.find(testNs.messagePane.scrollFrame.messages[4].msg, "missed during BG", 1, true) ~= nil, "rendered line now uses permanent plain text")
+
+		-- 5. When C_Club rotates kstring handles (e.g. opening Guild & Communities), RenderActiveView reads fresh handles immediately
+		guildMessages[1].content = "fresh handle msg"
+		testNs:RenderActiveView()
+		assertTrue(string.find(testNs.messagePane.scrollFrame.messages[2].msg, "fresh handle msg", 1, true) ~= nil)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.time = savedTime
+	_G.date = savedDate
+	_G.GetTime = savedGetTime
+	_G.OysterChatDB = savedDB
+	_G.hooksecurefunc = savedHookSecure
+	_G.SlashCmdList = savedSlashList
+	_G.UnitName = savedUnitName
+	_G.GetRealmName = savedGetRealmName
+	_G.GetNormalizedRealmName = savedGetNormalizedRealmName
+	_G.C_Club = savedCClub
+	_G.Enum = savedEnum
+	_G.C_CreatureInfo = savedCCreatureInfo
+	_G.C_ChatInfo = savedCChatInfo
+	_G.C_Timer = savedCTimer
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+runTest("History: MergeBackfill deduplicates repeated clubMsgKeys and self-heals pre-existing duplicate pairs", function()
+	local ns = loadCoreModules()
+	local store = {}
+	local hist = ns.History.New({
+		storage = store,
+		maxPerChannel = 50,
+	})
+
+	-- 1. Overlapping/repeated clubMsgKey in candidates matching one live entry (clubMsgKey == nil)
+	assertTrue(hist:Add("GUILD", {
+		ts = 1000,
+		author = "The Mandis",
+		text = "lol.",
+		event = "CHAT_MSG_GUILD",
+	}))
+	local added, _, healed = hist:MergeBackfill("GUILD", {
+		{ ts = 1000, author = "The Mandis", text = "lol.", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1000:1" },
+		{ ts = 1000, author = "The Mandis", text = "lol.", event = "CHAT_MSG_GUILD", clubMsgKey = "503:1:1000:1" },
+	})
+	assertEqual(added, 0, "repeated clubMsgKey candidate does not create duplicate")
+	assertEqual(healed or 0, 0)
+	assertEqual(hist:Count("GUILD"), 1, "live entry kept once")
+	assertEqual(hist:Get("GUILD")[1].clubMsgKey, "503:1:1000:1", "live entry stamped with clubMsgKey")
+
+	-- 2. Self-heal pre-existing (nil, clubMsgKey) duplicate pairs while keeping genuine back-to-back live messages
+	local dirtyStore = {
+		GUILD = {
+			{ ts = 1796951461, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "well and chill" },
+			{ ts = 1796951461, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "well and chill", clubMsgKey = "503:1:1461:1" },
+			{ ts = 1796951470, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "LOL" },
+			{ ts = 1796951471, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "LOL" },
+			{ ts = 1796951481, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "same side", clubMsgKey = "503:1:1481:2" },
+			{ ts = 1796951482, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "same side" },
+		},
+	}
+	local healHist = ns.History.New({ storage = dirtyStore, maxPerChannel = 50 })
+	local addedHeal, _, healedCount = healHist:MergeBackfill("GUILD", {
+		{ ts = 1796951481, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "same side", clubMsgKey = "503:1:1481:2" },
+	})
+	assertEqual(addedHeal, 0)
+	assertEqual(healedCount, 2, "two pre-existing duplicate pairs self-healed")
+	local healedItems = healHist:Get("GUILD")
+	assertEqual(#healedItems, 4, "4 distinct messages remain (1 well and chill, 2 live LOLs, 1 same side)")
+	assertEqual(healedItems[2].text, "LOL")
+	assertEqual(healedItems[3].text, "LOL")
+	assertTrue(healHist:HasRecentClubDuplicate("GUILD", { ts = 1796951485, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka-Forever", text = "same side" }, 30))
+	assertFalse(healHist:HasRecentClubDuplicate("GUILD", { ts = 1796951475, event = "CHAT_MSG_GUILD", author = "Pwincess Jameka", text = "LOL" }, 30), "live entries without clubMsgKey do not trigger HasRecentClubDuplicate")
 end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

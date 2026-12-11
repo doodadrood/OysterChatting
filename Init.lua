@@ -584,7 +584,8 @@ end
 
 function ns:RefreshChatLockdownState()
 	local nowLocked = self:IsChatMessagingLockdown()
-	if self.wasInChatLockdown == true and not nowLocked then
+	local leavingLockdown = (self.wasInChatLockdown == true and not nowLocked)
+	if leavingLockdown then
 		if self.SplitBGWhispersToIndividualDMs then
 			self:SplitBGWhispersToIndividualDMs()
 		end
@@ -597,6 +598,16 @@ function ns:RefreshChatLockdownState()
 	end
 	if self.inputBar and self.inputBar.SyncNativeEditBoxDock then
 		self.inputBar:SyncNativeEditBoxDock()
+	end
+	if leavingLockdown and self.RequestGuildClubBackfill then
+		self:RequestGuildClubBackfill("LOCKDOWN_END")
+		if C_Timer and C_Timer.After then
+			C_Timer.After(1.0, function()
+				if not ns:IsChatMessagingLockdown() and ns.RequestGuildClubBackfill then
+					ns:RequestGuildClubBackfill("LOCKDOWN_END_DELAYED")
+				end
+			end)
+		end
 	end
 end
 
@@ -783,7 +794,7 @@ end
 local function formatMonsterEmoteText(text, author)
 	local textSecret = ns.IsSecret(text)
 	local authorSecret = ns.IsSecret(author)
-	if textSecret or authorSecret then
+	if textOpaque or authorSecret then
 		if not textSecret and type(text) ~= "string" then
 			return text
 		end
@@ -1031,8 +1042,9 @@ function ns.FormatEntry(entry)
 		return entry.text
 	end
 	local textSecret = ns.IsSecret(entry.text)
+	local textOpaque = textSecret or (entry.isClubKString == true)
 	local authorSecret = ns.IsSecret(entry.author)
-	if not textSecret and type(entry.text) ~= "string" then
+	if not textOpaque and type(entry.text) ~= "string" then
 		return nil
 	end
 	local tsStr = ""
@@ -1081,7 +1093,7 @@ function ns.FormatEntry(entry)
 		return authorText
 	end
 
-	if textSecret or authorSecret then
+	if textOpaque or authorSecret then
 		if entry.event == "CHAT_MSG_TEXT_EMOTE" then
 			local ok, res = pcall(function()
 				return prefix .. entry.text
@@ -1493,6 +1505,7 @@ function ns:RenderActiveView()
 		entries = self.history:Get(viewId)
 	end
 
+	entries = self:MergeWithVolatileClubHistory(entries, channelIds, limit)
 	entries = self:MergeWithVolatileSecrets(entries, channelIds, limit)
 	self.messagePane:RenderHistory(entries, ns.FormatEntry)
 end
@@ -4939,6 +4952,528 @@ function ns:SplitBGWhispersToIndividualDMs()
 	return true
 end
 
+local function normalizeClubEpochToSeconds(epoch)
+	if ns.IsSecret(epoch) or type(epoch) ~= "number" then
+		return nil
+	end
+	if epoch > 1e12 then
+		return math.floor(epoch / 1000000)
+	elseif epoch > 1e10 then
+		return math.floor(epoch / 1000)
+	end
+	return math.floor(epoch)
+end
+
+local function resolveClassFileFromClubAuthor(self, author, cleanAuthor)
+	if type(author) ~= "table" or ns.IsSecret(author) then
+		return nil
+	end
+	local classFile = nil
+	local classID = author.classID
+	if not ns.IsSecret(classID) and type(classID) == "number" then
+		if C_CreatureInfo and type(C_CreatureInfo.GetClassInfo) == "function" then
+			local okInfo, info = pcall(C_CreatureInfo.GetClassInfo, classID)
+			if okInfo and type(info) == "table" and not ns.IsSecret(info)
+				and not ns.IsSecret(info.classFile) and type(info.classFile) == "string" and info.classFile ~= ""
+			then
+				classFile = info.classFile
+			end
+		end
+		if not classFile and type(GetClassInfo) == "function" then
+			local okCls, _, file = pcall(GetClassInfo, classID)
+			if okCls and not ns.IsSecret(file) and type(file) == "string" and file ~= "" then
+				classFile = file
+			end
+		end
+	end
+	if not classFile and type(self.ResolvePlayerClass) == "function" then
+		local safeGuid = (not ns.IsSecret(author.guid) and type(author.guid) == "string" and author.guid ~= "") and author.guid or nil
+		classFile = self:ResolvePlayerClass(safeGuid, cleanAuthor)
+	end
+	if classFile and cleanAuthor and cleanAuthor ~= "" and type(self.RecordPlayerClass) == "function" then
+		self:RecordPlayerClass(cleanAuthor, classFile)
+	end
+	return classFile
+end
+
+local function getGuildClubStreams()
+	if not C_Club or type(C_Club.GetGuildClubId) ~= "function" or type(C_Club.GetStreams) ~= "function" then
+		return nil, nil
+	end
+	local okClub, clubId = pcall(C_Club.GetGuildClubId)
+	if not okClub or ns.IsSecret(clubId) or (type(clubId) ~= "string" and type(clubId) ~= "number") or clubId == "" then
+		return nil, nil
+	end
+	local okStreams, streams = pcall(C_Club.GetStreams, clubId)
+	if not okStreams or ns.IsSecret(streams) or type(streams) ~= "table" then
+		return clubId, nil
+	end
+	local streamMap = {}
+	local guildType = Enum and Enum.ClubStreamType and Enum.ClubStreamType.Guild
+	local officerType = Enum and Enum.ClubStreamType and Enum.ClubStreamType.Officer
+	for idx, stream in ipairs(streams) do
+		if type(stream) == "table" and not ns.IsSecret(stream) and not ns.IsSecret(stream.streamId)
+			and (type(stream.streamId) == "string" or type(stream.streamId) == "number")
+			and stream.streamId ~= ""
+		then
+			local st = not ns.IsSecret(stream.streamType) and stream.streamType or nil
+			if (guildType ~= nil and st == guildType) or st == "Guild" or (guildType == nil and st == nil and idx == 1) then
+				streamMap[stream.streamId] = "CHAT_MSG_GUILD"
+			elseif (officerType ~= nil and st == officerType) or st == "Officer" then
+				streamMap[stream.streamId] = "CHAT_MSG_OFFICER"
+			end
+		end
+	end
+	if next(streamMap) == nil then
+		return clubId, nil
+	end
+	return clubId, streamMap
+end
+
+local function normalizeAuthorShortName(author)
+	if ns.IsSecret(author) or type(author) ~= "string" or author == "" then
+		return ""
+	end
+	local short = string.match(author, "^([^%-]+)") or author
+	return string.lower(short)
+end
+
+local function readClubStreamMessages(self, clubId, streamId, eventName, playerRealm, msgColor, seenCandidateKeys, candidates)
+	if type(C_Club.GetMessageRanges) ~= "function" or type(C_Club.GetMessagesInRange) ~= "function" then
+		return
+	end
+	local okRanges, ranges = pcall(C_Club.GetMessageRanges, clubId, streamId)
+	if not okRanges or ns.IsSecret(ranges) or type(ranges) ~= "table" or #ranges == 0 then
+		return
+	end
+	for _, r in ipairs(ranges) do
+		if type(r) == "table" and not ns.IsSecret(r)
+			and r.oldestMessageId ~= nil and not ns.IsSecret(r.oldestMessageId)
+			and r.newestMessageId ~= nil and not ns.IsSecret(r.newestMessageId)
+		then
+			local okMsgs, messages = pcall(C_Club.GetMessagesInRange, clubId, streamId, r.oldestMessageId, r.newestMessageId)
+			if okMsgs and not ns.IsSecret(messages) and type(messages) == "table" then
+				for _, msg in ipairs(messages) do
+					if type(msg) == "table" and not ns.IsSecret(msg)
+						and not ns.IsSecret(msg.destroyed) and msg.destroyed ~= true
+						and not ns.IsSecret(msg.content) and type(msg.content) == "string" and msg.content ~= ""
+						and type(msg.messageId) == "table" and not ns.IsSecret(msg.messageId)
+						and not ns.IsSecret(msg.messageId.epoch)
+					then
+						local ts = normalizeClubEpochToSeconds(msg.messageId.epoch)
+						local authorInvalid = ns.IsSecret(msg.author)
+						if not authorInvalid and type(msg.author) == "table" and ns.IsSecret(msg.author.name) then
+							authorInvalid = true
+						end
+						if ts ~= nil and not authorInvalid then
+							local pos = (not ns.IsSecret(msg.messageId.position) and type(msg.messageId.position) == "number")
+								and msg.messageId.position or 0
+							local clubMsgKey = tostring(clubId) .. ":" .. tostring(streamId) .. ":" .. tostring(msg.messageId.epoch) .. ":" .. tostring(pos)
+							if not seenCandidateKeys[clubMsgKey] then
+								seenCandidateKeys[clubMsgKey] = true
+								local rawAuthor = (type(msg.author) == "table" and type(msg.author.name) == "string" and msg.author.name ~= "")
+									and msg.author.name or nil
+								local cleanAuthor = rawAuthor and stripPlayerRealm(rawAuthor, playerRealm) or nil
+								local classFile = resolveClassFileFromClubAuthor(self, msg.author, cleanAuthor)
+								table.insert(candidates, {
+									ts = ts,
+									seq = #candidates + 1,
+									author = cleanAuthor,
+									text = msg.content,
+									event = eventName,
+									color = msgColor,
+									channelId = "GUILD",
+									classFile = classFile,
+									clubMsgKey = clubMsgKey,
+									isClubKString = true,
+								})
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+function ns:ReadFreshGuildClubEntries(maxItems, targetStreamId)
+	if self:IsChatMessagingLockdown() or not C_Club
+		or type(C_Club.GetMessageRanges) ~= "function"
+		or type(C_Club.GetMessagesInRange) ~= "function"
+	then
+		return {}
+	end
+	local clubId, streamMap = getGuildClubStreams()
+	if not clubId or type(streamMap) ~= "table" then
+		return {}
+	end
+
+	local playerRealm = self.router and self.router.playerRealm or ""
+	local candidates = {}
+	local seenCandidateKeys = {}
+
+	for streamId, eventName in pairs(streamMap) do
+		if targetStreamId == nil or streamId == targetStreamId then
+			local msgColor = self:GetChatColor(eventName)
+			readClubStreamMessages(self, clubId, streamId, eventName, playerRealm, msgColor, seenCandidateKeys, candidates)
+		end
+	end
+
+	if #candidates == 0 then
+		return {}
+	end
+
+	table.sort(candidates, function(a, b)
+		if a.ts ~= b.ts then
+			return a.ts < b.ts
+		end
+		return a.seq < b.seq
+	end)
+
+	local limit = (type(maxItems) == "number" and maxItems >= 1) and maxItems
+		or ((self.history and self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50)
+	if #candidates > limit then
+		local trimmed = {}
+		for i = #candidates - limit + 1, #candidates do
+			table.insert(trimmed, candidates[i])
+		end
+		return trimmed
+	end
+	return candidates
+end
+
+function ns:MergeWithVolatileClubHistory(entries, channelIds, limit)
+	if type(channelIds) ~= "table" or self:IsChatMessagingLockdown() then
+		return entries
+	end
+	local includesGuild = false
+	for _, ch in ipairs(channelIds) do
+		if ch == "GUILD" then
+			includesGuild = true
+			break
+		end
+	end
+	if not includesGuild then
+		return entries
+	end
+
+	local clubItems = self:ReadFreshGuildClubEntries(limit)
+	if #clubItems == 0 then
+		self.lastRenderedVolatileClubMeta = nil
+		return entries
+	end
+
+	local liveBuckets = {}
+	local combined = {}
+	local baseSeq = 0
+	if type(entries) == "table" then
+		for i = 1, #entries do
+			local e = entries[i]
+			if e then
+				baseSeq = baseSeq + 1
+				local eTs = (type(e.ts) == "number") and e.ts or 0
+				table.insert(combined, {
+					ts = eTs,
+					kindOrder = 0,
+					seq = baseSeq,
+					record = e,
+				})
+				if e.event == "CHAT_MSG_GUILD" or e.event == "CHAT_MSG_OFFICER" then
+					local authKey = normalizeAuthorShortName(e.author)
+					liveBuckets[e.event] = liveBuckets[e.event] or {}
+					liveBuckets[e.event][authKey] = liveBuckets[e.event][authKey] or {}
+					table.insert(liveBuckets[e.event][authKey], {
+						ts = eTs,
+						matched = false,
+					})
+				end
+			end
+		end
+	end
+
+	local addedVolatile = 0
+	for i = 1, #clubItems do
+		local c = clubItems[i]
+		local cTs = (type(c.ts) == "number") and c.ts or 0
+		local skip = false
+		local authKey = normalizeAuthorShortName(c.author)
+		local bucket = c.event and liveBuckets[c.event] and liveBuckets[c.event][authKey]
+		if bucket then
+			local bestIdx = nil
+			local bestDiff = 6
+			for idx = 1, #bucket do
+				local item = bucket[idx]
+				if not item.matched then
+					local diff = math.abs(cTs - item.ts)
+					if diff <= 5 and diff < bestDiff then
+						bestDiff = diff
+						bestIdx = idx
+					end
+				end
+			end
+			if bestIdx then
+				bucket[bestIdx].matched = true
+				skip = true
+			end
+		end
+		if not skip then
+			addedVolatile = addedVolatile + 1
+			table.insert(combined, {
+				ts = cTs,
+				kindOrder = 1,
+				seq = i,
+				record = c,
+			})
+		end
+	end
+
+	if addedVolatile == 0 then
+		self.lastRenderedVolatileClubMeta = nil
+		return entries
+	end
+
+	table.sort(combined, function(a, b)
+		if a.ts ~= b.ts then
+			return a.ts < b.ts
+		end
+		if a.kindOrder ~= b.kindOrder then
+			return a.kindOrder < b.kindOrder
+		end
+		return a.seq < b.seq
+	end)
+
+	local maxItems = (type(limit) == "number" and limit >= 1) and limit or 50
+	local startIdx = 1
+	if #combined > maxItems then
+		startIdx = #combined - maxItems + 1
+	end
+	local out = {}
+	local meta = {}
+	for i = startIdx, #combined do
+		local item = combined[i]
+		table.insert(out, item.record)
+		if item.kindOrder == 1 then
+			table.insert(meta, {
+				event = item.record.event,
+				authKey = normalizeAuthorShortName(item.record.author),
+				ts = item.ts,
+			})
+		end
+	end
+	self.lastRenderedVolatileClubMeta = (#meta > 0) and meta or nil
+	return out
+end
+
+function ns:HasVolatileClubMatch(entry, windowSec)
+	if type(self.lastRenderedVolatileClubMeta) ~= "table" or type(entry) ~= "table" then
+		return false
+	end
+	if ns.IsSecret(entry.event) or ns.IsSecret(entry.author) or ns.IsSecret(entry.ts) then
+		return false
+	end
+	local win = (type(windowSec) == "number" and windowSec >= 0) and windowSec or 5
+	local evKey = type(entry.event) == "string" and entry.event or ""
+	local authKey = normalizeAuthorShortName(entry.author)
+	local entryTs = type(entry.ts) == "number" and entry.ts or 0
+	for i = 1, #self.lastRenderedVolatileClubMeta do
+		local m = self.lastRenderedVolatileClubMeta[i]
+		if type(m) == "table" and m.event == evKey and m.authKey == authKey then
+			if math.abs(entryTs - (m.ts or 0)) <= win then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function ns:IngestGuildClubStream(clubId, streamId, eventName, reason)
+	if self:IsChatMessagingLockdown() then
+		return 0
+	end
+	if not self.history or not C_Club
+		or type(C_Club.GetMessageRanges) ~= "function"
+		or type(C_Club.GetMessagesInRange) ~= "function"
+	then
+		return 0
+	end
+	if ns.IsSecret(clubId) or ns.IsSecret(streamId) then
+		return 0
+	end
+
+	local maxPerChannel = (self.history.GetMaxPerChannel and self.history:GetMaxPerChannel()) or 50
+	local candidates = self:ReadFreshGuildClubEntries(maxPerChannel, streamId)
+	if #candidates == 0 then
+		return 0
+	end
+
+	local clearedVolatile = false
+	if type(self.volatileSecretHistory) == "table" and self.volatileSecretHistory["GUILD"] ~= nil then
+		self.volatileSecretHistory["GUILD"] = nil
+		clearedVolatile = true
+	end
+
+	local existingEntries = self.history:Get("GUILD")
+	local prevLatestTs = 0
+	local liveItems = {}
+	if type(existingEntries) == "table" then
+		for i = 1, #existingEntries do
+			local rec = existingEntries[i]
+			if type(rec) == "table" then
+				local recTs = type(rec.ts) == "number" and rec.ts or 0
+				if recTs > prevLatestTs then
+					prevLatestTs = recTs
+				end
+				if rec.event == eventName then
+					table.insert(liveItems, {
+						ts = recTs,
+						authKey = normalizeAuthorShortName(rec.author),
+						matched = false,
+					})
+				end
+			end
+		end
+	end
+
+	local streamKey = tostring(streamId)
+	self.volatileClubLatestTs = self.volatileClubLatestTs or {}
+	local prevStreamLatestTs = self.volatileClubLatestTs[streamKey] or 0
+	local maxCandidateTs = prevStreamLatestTs
+	local unmatchedCount = 0
+	local newestUnmatchedTs = nil
+	local hasNewerThanStream = false
+
+	for i = 1, #candidates do
+		local c = candidates[i]
+		if c.ts > maxCandidateTs then
+			maxCandidateTs = c.ts
+		end
+		local cAuthKey = normalizeAuthorShortName(c.author)
+		local bestIdx = nil
+		local bestDiff = 6
+		for idx = 1, #liveItems do
+			local item = liveItems[idx]
+			if not item.matched and item.authKey == cAuthKey then
+				local diff = math.abs(c.ts - item.ts)
+				if diff <= 5 and diff < bestDiff then
+					bestDiff = diff
+					bestIdx = idx
+				end
+			end
+		end
+		if bestIdx then
+			liveItems[bestIdx].matched = true
+		else
+			unmatchedCount = unmatchedCount + 1
+			if newestUnmatchedTs == nil or c.ts > newestUnmatchedTs then
+				newestUnmatchedTs = c.ts
+			end
+			if c.ts > prevStreamLatestTs then
+				hasNewerThanStream = true
+			end
+		end
+	end
+	self.volatileClubLatestTs[streamKey] = maxCandidateTs
+
+	local includeInHome = false
+	if self.router then
+		local homeChans = self.router.GetHomeChannels and self.router:GetHomeChannels()
+		local isExcluded = self.router.IsChannelExcluded and self.router:IsChannelExcluded("GUILD")
+		if type(homeChans) == "table" and homeChans.GUILD == true and not isExcluded then
+			includeInHome = true
+		end
+	end
+	local route = {
+		channelId = "GUILD",
+		sidebarId = "GUILD",
+		includeInHome = includeInHome,
+	}
+	local matchesView = (self.IsViewShowingRoute and self:IsViewShowingRoute(self.selectedView or "HOME", route)) and true or false
+	local isVisibleInMain = (not self.worldDrawerOpen) and (not self.combatDrawerOpen) and matchesView
+	if isVisibleInMain then
+		if (#candidates > 0 or clearedVolatile) and self.RenderActiveView then
+			self:RenderActiveView()
+		end
+		if reason == "HISTORY_RECEIVED" and C_Timer and C_Timer.After and not self.pendingClubRenderRefresh then
+			self.pendingClubRenderRefresh = true
+			C_Timer.After(0.15, function()
+				ns.pendingClubRenderRefresh = nil
+				if not ns:IsChatMessagingLockdown() and ns.RenderActiveView then
+					local curInclude = false
+					if ns.router then
+						local hChans = ns.router.GetHomeChannels and ns.router:GetHomeChannels()
+						local exc = ns.router.IsChannelExcluded and ns.router:IsChannelExcluded("GUILD")
+						if type(hChans) == "table" and hChans.GUILD == true and not exc then
+							curInclude = true
+						end
+					end
+					local curRoute = {
+						channelId = "GUILD",
+						sidebarId = "GUILD",
+						includeInHome = curInclude,
+					}
+					if ns.IsViewShowingRoute and ns:IsViewShowingRoute(ns.selectedView or "HOME", curRoute)
+						and not ns.worldDrawerOpen and not ns.combatDrawerOpen
+					then
+						ns:RenderActiveView()
+					end
+				end
+			end)
+		end
+	elseif hasNewerThanStream and newestUnmatchedTs and newestUnmatchedTs > prevLatestTs and prevLatestTs > 0 then
+		if self.sidebar then
+			local allowSelected = (self.worldDrawerOpen == true)
+			self:RecordSidebarUnread("GUILD", "GUILD", allowSelected)
+			if route.includeInHome and self.IsGroupCollapsed and self:IsGroupCollapsed("HOME")
+				and ((self.selectedView ~= "HOME") or self.worldDrawerOpen)
+			then
+				self:RecordSidebarUnread("HOME", "GUILD", allowSelected)
+			end
+		end
+		if self.IncrementGroupUnreads then
+			self:IncrementGroupUnreads(route, false)
+		end
+	end
+
+	return unmatchedCount
+end
+
+function ns:RequestGuildClubBackfill(reason)
+	if self:IsChatMessagingLockdown() then
+		return
+	end
+	if not C_Club then
+		return
+	end
+	local clubId, streamMap = getGuildClubStreams()
+	if not clubId or type(streamMap) ~= "table" then
+		return
+	end
+	self.guildClubBackfillThrottle = self.guildClubBackfillThrottle or {}
+	local now = (type(GetTime) == "function" and GetTime()) or (type(time) == "function" and time()) or 0
+	for streamId, eventName in pairs(streamMap) do
+		local hasRanges = false
+		if type(C_Club.GetMessageRanges) == "function" then
+			local okRanges, ranges = pcall(C_Club.GetMessageRanges, clubId, streamId)
+			if okRanges and not ns.IsSecret(ranges) and type(ranges) == "table" and #ranges > 0 then
+				hasRanges = true
+			end
+		end
+		if hasRanges then
+			self:IngestGuildClubStream(clubId, streamId, eventName, reason)
+		elseif type(C_Club.RequestMoreMessagesBefore) == "function" then
+			local throttleKey = tostring(clubId) .. ":" .. tostring(streamId)
+			local lastReq = self.guildClubBackfillThrottle[throttleKey] or 0
+			if (now - lastReq) >= 2 then
+				self.guildClubBackfillThrottle[throttleKey] = now
+				local okReq, alreadyHas = pcall(C_Club.RequestMoreMessagesBefore, clubId, streamId)
+				if okReq and not ns.IsSecret(alreadyHas) and alreadyHas == true then
+					self:IngestGuildClubStream(clubId, streamId, eventName, reason)
+				end
+			end
+		end
+	end
+end
+
 function ns:GetDMUnreadCount(channelId)
 	if ns.IsSecret(channelId) or type(channelId) ~= "string" then
 		return 0
@@ -5138,6 +5673,9 @@ function ns:InitializeDB()
 		maxPerChannel = self.db.profile.maxHistoryPerChannel,
 		isSecretFn = ns.IsSecret,
 	})
+	if self.history.PurgeClubEntries then
+		self.history:PurgeClubEntries("GUILD")
+	end
 	self.router = ns.Router.New({
 		homeChannels = self.db.profile.homeChannels,
 		excluded = self.db.profile.excludedChannels,
@@ -6540,9 +7078,22 @@ function ns:HandleChatEvent(event, ...)
 		self.history:Add(route.channelId, entry)
 	end
 
+	local replacedVolatile = false
+	if route.channelId == "GUILD"
+		and (event == "CHAT_MSG_GUILD" or event == "CHAT_MSG_OFFICER")
+		and self.HasVolatileClubMatch
+		and self:HasVolatileClubMatch(entry, 5)
+	then
+		replacedVolatile = true
+	end
+
 	local formatted = ns.FormatEntry(entry)
-	if formatted and self.messagePane and matchesView then
-		self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+	if self.messagePane and matchesView then
+		if replacedVolatile and self.RenderActiveView then
+			self:RenderActiveView()
+		elseif formatted then
+			self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
+		end
 	end
 	if not isVisibleInMain and route.direction ~= "OUT" and not route.isGuildSystemNotice and not route.isStatusReply and self.sidebar then
 		local allowSelected = (self.worldDrawerOpen == true)
@@ -6619,6 +7170,9 @@ pcall(eventFrame.RegisterEvent, eventFrame, "COMBAT_LOG_MESSAGE")
 pcall(eventFrame.RegisterEvent, eventFrame, "UNIT_COMBAT")
 pcall(eventFrame.RegisterEvent, eventFrame, "UPDATE_BINDINGS")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_LOGOUT")
+pcall(eventFrame.RegisterEvent, eventFrame, "INITIAL_CLUBS_LOADED")
+pcall(eventFrame.RegisterEvent, eventFrame, "CLUB_STREAMS_LOADED")
+pcall(eventFrame.RegisterEvent, eventFrame, "CLUB_MESSAGE_HISTORY_RECEIVED")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -6668,6 +7222,31 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 				ns:RefreshJoinedChannels()
 				ns:RefreshChatLockdownState()
 			end)
+			C_Timer.After(1.5, function()
+				if ns.RequestGuildClubBackfill then
+					ns:RequestGuildClubBackfill("LOGIN")
+				end
+			end)
+		end
+	elseif event == "INITIAL_CLUBS_LOADED" then
+		if ns.RequestGuildClubBackfill then
+			ns:RequestGuildClubBackfill("INITIAL_CLUBS_LOADED")
+		end
+	elseif event == "CLUB_STREAMS_LOADED" then
+		local loadedClubId = ...
+		if not ns.IsSecret(loadedClubId) and C_Club and type(C_Club.GetGuildClubId) == "function" then
+			local okClub, guildClubId = pcall(C_Club.GetGuildClubId)
+			if okClub and not ns.IsSecret(guildClubId) and loadedClubId == guildClubId and ns.RequestGuildClubBackfill then
+				ns:RequestGuildClubBackfill("CLUB_STREAMS_LOADED")
+			end
+		end
+	elseif event == "CLUB_MESSAGE_HISTORY_RECEIVED" then
+		local evClubId, evStreamId = ...
+		if not ns.IsSecret(evClubId) and not ns.IsSecret(evStreamId) then
+			local guildClubId, streamMap = getGuildClubStreams()
+			if guildClubId and evClubId == guildClubId and type(streamMap) == "table" and streamMap[evStreamId] then
+				ns:IngestGuildClubStream(evClubId, evStreamId, streamMap[evStreamId], "HISTORY_RECEIVED")
+			end
 		end
 	elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
 		if event == "ZONE_CHANGED_NEW_AREA" then
