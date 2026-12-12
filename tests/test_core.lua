@@ -14845,6 +14845,83 @@ runTest("Init: TIME_PLAYED_MSG formats and mirrors /played output into Utility a
 		error(err, 2)
 	end
 end)
+
+runTest("Init: Shift+Left-Click on player hyperlink runs /who instead of InsertLink and arms system mirror", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsSecret = _G.issecretvalue
+	local savedTime = _G.time
+	local savedIsShiftKeyDown = _G.IsShiftKeyDown
+	local savedIsControlKeyDown = _G.IsControlKeyDown
+	local savedIsAltKeyDown = _G.IsAltKeyDown
+	local savedCFriendList = _G.C_FriendList
+	local savedSetItemRef = _G.SetItemRef
+
+	local sentWhoQueries = {}
+	local whoToUiFlags = {}
+	local insertLinkCalls = 0
+	local setItemRefCalls = 0
+
+	_G.UIParent = {}
+	_G.InCombatLockdown = function() return false end
+	_G.issecretvalue = function() return false end
+	_G.time = function() return 1700000100 end
+	_G.IsShiftKeyDown = function() return true end
+	_G.IsControlKeyDown = function() return false end
+	_G.IsAltKeyDown = function() return false end
+	_G.C_FriendList = {
+		SetWhoToUi = function(flag) table.insert(whoToUiFlags, flag) end,
+		SendWho = function(query) table.insert(sentWhoQueries, query) end,
+	}
+	_G.SetItemRef = function() setItemRefCalls = setItemRefCalls + 1 end
+	_G.CreateFrame = function()
+		return {
+			RegisterEvent = function() end,
+			SetScript = function() end,
+		}
+	end
+
+	local ok, err = pcall(function()
+		local testNs = { UI = {} }
+		local chunk, loadErr = loadfile("Init.lua")
+		assertNotNil(chunk, loadErr)
+		chunk("OysterChat", testNs)
+
+		testNs.router = { playerRealm = "Forever" }
+		testNs.inputBar = {
+			InsertLink = function()
+				insertLinkCalls = insertLinkCalls + 1
+				return true
+			end,
+		}
+
+		local handled = testNs:HandleHyperlinkClick("player:Ferris Zeusler-Forever", "|Hplayer:Ferris Zeusler-Forever|h[Ferris Zeusler]|h", "LeftButton")
+		assertTrue(handled, "Shift+Left-Click on player link handled")
+		assertEqual(insertLinkCalls, 0, "player link is not hijacked by InsertLink")
+		assertEqual(setItemRefCalls, 0, "handled directly without falling through to SetItemRef")
+		assertEqual(#whoToUiFlags, 1)
+		assertFalse(whoToUiFlags[1], "SetWhoToUi(false) called so /who prints to chat")
+		assertEqual(#sentWhoQueries, 1)
+		assertEqual(sentWhoQueries[1], 'n-"Ferris Zeusler"')
+		assertTrue(testNs:IsSystemMirrorArmed(1700000101), "system mirror window armed for /who result")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.issecretvalue = savedIsSecret
+	_G.time = savedTime
+	_G.IsShiftKeyDown = savedIsShiftKeyDown
+	_G.IsControlKeyDown = savedIsControlKeyDown
+	_G.IsAltKeyDown = savedIsAltKeyDown
+	_G.C_FriendList = savedCFriendList
+	_G.SetItemRef = savedSetItemRef
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

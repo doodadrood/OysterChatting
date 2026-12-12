@@ -2340,7 +2340,10 @@ function ns:HandleHyperlinkClick(link, text, button)
 
 	local isShiftLink = (IsModifiedClick and IsModifiedClick("CHATLINK"))
 		or (button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown())
-	if isShiftLink and self.inputBar and self.inputBar.InsertLink then
+	local isPlayerOrInternalLink = (string.match(link, "^player:") ~= nil)
+		or (string.match(link, "^oysterchan:") ~= nil)
+		or (string.match(link, "^oysterbn:") ~= nil)
+	if isShiftLink and not isPlayerOrInternalLink and self.inputBar and self.inputBar.InsertLink then
 		local linkToInsert = (not ns.IsSecret(text) and type(text) == "string" and text ~= "") and text or link
 		if self.inputBar:InsertLink(linkToInsert, true) then
 			return true
@@ -2420,10 +2423,30 @@ function ns:HandleHyperlinkClick(link, text, button)
 
 	local rawPlayer = string.match(link, "^player:([^:]+)")
 	if rawPlayer then
+		local shiftDown = IsShiftKeyDown and IsShiftKeyDown()
+		local ctrlDown = IsControlKeyDown and IsControlKeyDown()
+		local altDown = IsAltKeyDown and IsAltKeyDown()
+		if button == "LeftButton" and shiftDown and not ctrlDown and not altDown then
+			local realm = self.router and self.router.playerRealm or ""
+			local cleanName = stripPlayerRealm(rawPlayer, realm) or rawPlayer
+			if self.ArmSystemMirrorWindow then
+				self:ArmSystemMirrorWindow(4)
+			end
+			if C_FriendList and type(C_FriendList.SetWhoToUi) == "function" then
+				pcall(C_FriendList.SetWhoToUi, false)
+			end
+			local sendWhoFn = (C_FriendList and type(C_FriendList.SendWho) == "function" and C_FriendList.SendWho)
+				or (type(SendWho) == "function" and SendWho)
+				or nil
+			if sendWhoFn and cleanName ~= "" then
+				pcall(sendWhoFn, 'n-"' .. cleanName .. '"')
+				return true
+			end
+		end
 		local modified = (IsModifiedClick and IsModifiedClick())
-			or (IsShiftKeyDown and IsShiftKeyDown())
-			or (IsControlKeyDown and IsControlKeyDown())
-			or (IsAltKeyDown and IsAltKeyDown())
+			or shiftDown
+			or ctrlDown
+			or altDown
 		if button == "LeftButton" and not modified and self.inputBar and canFocus then
 			local realm = self.router and self.router.playerRealm or ""
 			local cleanName = stripPlayerRealm(rawPlayer, realm) or rawPlayer
