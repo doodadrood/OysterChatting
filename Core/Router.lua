@@ -61,6 +61,7 @@ local ipairs = ipairs
 local tostring = tostring
 local string_sub = string.sub
 local string_lower = string.lower
+local string_upper = string.upper
 local string_find = string.find
 local string_match = string.match
 local string_gsub = string.gsub
@@ -198,6 +199,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "CHANNEL",
+			worldChannelId = nil,
 			shortName = nil,
 			cleanName = nil,
 			channelId = "WORLD",
@@ -209,6 +211,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "CHANNEL",
+			worldChannelId = nil,
 			shortName = nil,
 			cleanName = nil,
 			channelId = "WORLD",
@@ -224,6 +227,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "SERVICES",
+			worldChannelId = "WORLD:SERVICES",
 			shortName = "Services",
 			cleanName = cleanName,
 			channelId = "WORLD",
@@ -233,6 +237,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "TRADE",
+			worldChannelId = "WORLD:TRADE",
 			shortName = "Trade",
 			cleanName = cleanName,
 			channelId = "WORLD",
@@ -242,6 +247,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "LFG",
+			worldChannelId = "WORLD:LFG",
 			shortName = "LFG",
 			cleanName = cleanName,
 			channelId = "WORLD",
@@ -251,6 +257,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "GENERAL",
+			worldChannelId = "WORLD:GENERAL",
 			shortName = "General",
 			cleanName = cleanName,
 			channelId = "WORLD",
@@ -261,10 +268,12 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 		or string_find(lower, "newcomer chat", 1, true)
 	then
 		local short = trim(string_match(cleanName, "^(.-)%s+%-%s+") or cleanName)
+		local suffix = base ~= "" and string_upper(base) or "OTHER"
 		return {
 			isWorld = true,
 			isCustom = false,
 			worldCategory = "WORLD_OTHER",
+			worldChannelId = "WORLD:" .. suffix,
 			shortName = short ~= "" and short or cleanName,
 			cleanName = cleanName,
 			channelId = "WORLD",
@@ -275,6 +284,7 @@ function Router.ClassifyChannel(rawName, isSecretFn)
 		isWorld = false,
 		isCustom = true,
 		worldCategory = nil,
+		worldChannelId = nil,
 		shortName = cleanName,
 		cleanName = cleanName,
 		channelId = "CUSTOM:" .. lower,
@@ -776,6 +786,7 @@ function Router:Route(event, meta)
 				includeInHome = false,
 				channelName = cls.cleanName,
 				worldCategory = cls.worldCategory,
+				worldChannelId = cls.worldChannelId,
 			}
 		end
 

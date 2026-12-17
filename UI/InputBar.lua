@@ -1734,6 +1734,7 @@ function InputBar:SyncTargetFromNativeBox(nativeBox)
 			or ("Channel " .. tostring(channelTarget))
 		local channelId = (resolved and resolved.channelId) or "WORLD"
 		local isWorldChannel = (resolved and resolved.isWorld ~= nil) and (resolved.isWorld == true) or true
+		local worldChannelId = resolved and resolved.worldChannelId or nil
 		parsed = {
 			chatType = "CHANNEL",
 			channelId = channelId,
@@ -1741,6 +1742,7 @@ function InputBar:SyncTargetFromNativeBox(nativeBox)
 			bnetID = nil,
 			label = label,
 			isWorldChannel = isWorldChannel,
+			worldChannelId = worldChannelId,
 			isReply = false,
 		}
 	elseif chatType == "WHISPER" then
@@ -2128,6 +2130,23 @@ function InputBar:SetTargetFromView(channelId, dmInfo)
 		self.lastSocialTarget = { chatType = "SAY", label = "Say" }
 	elseif string.sub(self.currentViewId, 1, 7) == "CUSTOM:" then
 		local info = self.addon and self.addon.GetCustomChannelInfo and self.addon:GetCustomChannelInfo(self.currentViewId) or nil
+		if info and type(info.index) == "number" and info.index > 0 then
+			self.target = {
+				chatType = "CHANNEL",
+				target = info.index,
+				label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+			}
+		else
+			local social = self.lastSocialTarget
+			self.target = {
+				chatType = social.chatType,
+				target = nil,
+				bnetID = nil,
+				label = social.label,
+			}
+		end
+	elseif string.sub(self.currentViewId, 1, 6) == "WORLD:" then
+		local info = self.addon and self.addon.GetWorldChannelInfo and self.addon:GetWorldChannelInfo(self.currentViewId) or nil
 		if info and type(info.index) == "number" and info.index > 0 then
 			self.target = {
 				chatType = "CHANNEL",

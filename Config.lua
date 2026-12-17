@@ -1648,17 +1648,34 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 		end
 	end
 
+	local availWorld = (addon.GetAvailableWorldChannels and addon:GetAvailableWorldChannels()) or {}
+	if checkedSet["WORLD"] == true and #availWorld > 0 then
+		checkedSet["WORLD"] = nil
+		for _, ch in ipairs(availWorld) do
+			if ch and ch.id then
+				checkedSet[ch.id] = true
+			end
+		end
+	end
+
 	local options = {
 		{ key = "GUILD", label = "Guild & Officer" },
 		{ key = "PARTY", label = "Party" },
 		{ key = "RAID", label = "Raid & Instance" },
 		{ key = "SAY", label = "Say" },
 		{ key = "YELL", label = "Yell" },
-		{ key = "WORLD", label = "World / Trade" },
 	}
 	local seenKeys = {}
 	for _, opt in ipairs(options) do
 		seenKeys[opt.key] = true
+	end
+
+	for _, ch in ipairs(availWorld) do
+		if ch and ch.id and not seenKeys[ch.id] then
+			seenKeys[ch.id] = true
+			local prefix = ch.index and ("#" .. tostring(ch.index) .. " ") or "# "
+			table_insert(options, { key = ch.id, label = prefix .. (ch.name or ch.id) })
+		end
 	end
 
 	if addon.GetAvailableCustomChannels then
@@ -1674,8 +1691,18 @@ function Config:ShowGroupPopup(groupId, preselectChannelId)
 	for k, v in pairs(checkedSet) do
 		if v and not seenKeys[k] then
 			seenKeys[k] = true
-			local display = string_match(k, "^CUSTOM:(.+)$") or k
-			table_insert(options, { key = k, label = "# " .. display })
+			if k == "WORLD" then
+				table_insert(options, { key = k, label = "World / Trade" })
+			else
+				local worldSuffix = string_match(k, "^WORLD:(.+)$")
+				if worldSuffix then
+					local display = (addon.FormatWorldChannelKey and addon.FormatWorldChannelKey(k)) or worldSuffix
+					table_insert(options, { key = k, label = "# " .. display })
+				else
+					local display = string_match(k, "^CUSTOM:(.+)$") or k
+					table_insert(options, { key = k, label = "# " .. display })
+				end
+			end
 		end
 	end
 

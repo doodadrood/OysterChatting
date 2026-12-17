@@ -2289,6 +2289,7 @@ runTest("Init + MainFrame: custom groupings, hidden channels, right-click menu, 
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetColorTexture = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -2539,6 +2540,7 @@ runTest("UI/Sidebar + Config: dynamic custom/group rows, right-click menu, Group
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -3114,6 +3116,7 @@ runTest("Sidebar + MainFrame + Init: protects unread/pinned DMs forever, persist
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -3870,6 +3873,7 @@ runTest("SlashParser + InputBar + Init: slash commands auto-switch views in & ou
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -4040,6 +4044,7 @@ runTest("MainFrame + Sidebar + Init: 3-state sidebar (< / > / v), compact DM lab
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -4460,6 +4465,7 @@ runTest("UI/InputBar + Init + Sidebar: Friends right-click BNet Whisper resolves
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -4733,6 +4739,7 @@ runTest("Router + Init + Sidebar + InputBar: routes whisper errors & AFK/DND int
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -5008,6 +5015,7 @@ runTest("History + Init: clicking [Show Message] (censoredmessage:<lineID>) unce
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -5333,6 +5341,7 @@ runTest("Router + SlashParser + Config + Init + InputBar: full player, NPC, and 
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -5610,6 +5619,7 @@ runTest("Sidebar + Init: aggregate views clear covered channel unreads and skip 
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -5837,6 +5847,7 @@ runTest("InputBar + Sidebar + Init: clickable grouping target dropdown and colla
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -5994,15 +6005,18 @@ runTest("InputBar + Sidebar + Init: clickable grouping target dropdown and colla
 		assertTrue(testNs.db.profile.collapsedGroups["HOME"] == true, "collapsed state saved in DB")
 		assertEqual(testNs.sidebar.channelRows[1].collapseIndicator:GetText(), "+", "collapsed Home shows '+' corner indicator")
 
-		-- Verify sidebar hides GUILD, PARTY_RAID, SAY_YELL, and Home-included WarlockRaiders, keeping HOME + RaidOps
+		-- Verify sidebar hides Home-owned GUILD, SAY_YELL, and Home-included WarlockRaiders while keeping HOME + RaidOps (and RaidOps-owned PARTY_RAID)
 		local visibleSidebarIds = {}
+		local visibleDefsById = {}
 		for _, def in ipairs(testNs:GetSidebarChannels()) do
 			visibleSidebarIds[def.id] = true
+			visibleDefsById[def.id] = def
 		end
 		assertTrue(visibleSidebarIds["HOME"] == true, "HOME remains visible when collapsed")
 		assertTrue(visibleSidebarIds[raidGroup.id] == true, "custom group remains visible when HOME collapsed")
 		assertNil(visibleSidebarIds["GUILD"], "GUILD hidden while HOME collapsed")
-		assertNil(visibleSidebarIds["PARTY_RAID"], "PARTY_RAID hidden while HOME collapsed")
+		assertTrue(visibleSidebarIds["PARTY_RAID"] == true, "PARTY_RAID remains visible under expanded RaidOps")
+		assertEqual(visibleDefsById["PARTY_RAID"].parentGroupId, raidGroup.id, "PARTY_RAID belongs to RaidOps section")
 		assertNil(visibleSidebarIds["SAY_YELL"], "SAY_YELL hidden while HOME collapsed")
 		assertNil(visibleSidebarIds["CUSTOM:warlockraiders"], "Home-included custom channel hidden while HOME collapsed")
 
@@ -6193,6 +6207,7 @@ runTest("Sidebar + Init: collapsed grouping bubbles up unreads, pre-existing unr
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -6462,6 +6477,7 @@ runTest("Init: FormatEntry and volatile secret history preserve timestamps, tags
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -6792,6 +6808,7 @@ runTest("Init + SlashParser + InputBar: BG/lockdown hands off to native chat and
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -7226,6 +7243,7 @@ runTest("Init + InputBar: docks native ChatFrame1EditBox onto InputBar.bar and r
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -7510,6 +7528,7 @@ runTest("Router + Init: mirrors /who, /roll, and /played CHAT_MSG_SYSTEM results
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
 				SetDesaturated = function() end,
+				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
 						SetLooping = function() end,
@@ -7772,6 +7791,7 @@ runTest("UI/UtilityFrame + Init: Combat tab hooks ChatFrame2, records PLAYER_DEA
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -8108,6 +8128,7 @@ runTest("Init + InputBar: native ChatFrame1EditBox slash commands sync OysterCha
 				SetTexCoord = function() end,
 				SetBlendMode = function() end,
 				SetVertexColor = function() end,
+				SetDesaturated = function() end,
 				SetDesaturated = function() end,
 				CreateAnimationGroup = function()
 					return {
@@ -14917,6 +14938,397 @@ runTest("Init: Shift+Left-Click on player hyperlink runs /who instead of InsertL
 	_G.IsAltKeyDown = savedIsAltKeyDown
 	_G.C_FriendList = savedCFriendList
 	_G.SetItemRef = savedSetItemRef
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+runTest("Router + Config + Init + Sidebar + InputBar: individual World channel groupings and sectioned alphabetized sidebar", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedGetChanList = _G.GetChannelList
+	local savedGetChanName = _G.GetChannelName
+	local savedSlashCmdList = _G.SlashCmdList
+	local savedSlashOyster = _G.SLASH_OYSTERCHAT1
+	local savedDefaultChat = _G.DEFAULT_CHAT_FRAME
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	-- 1. Router.ClassifyChannel & Router:Route assign worldChannelId while preserving channelId == "WORLD"
+	local r = Router.New()
+	local clsGen = Router.ClassifyChannel("1. General - Stormwind City")
+	assertTrue(clsGen.isWorld)
+	assertEqual(clsGen.channelId, "WORLD")
+	assertEqual(clsGen.worldChannelId, "WORLD:GENERAL")
+
+	local clsTrade = Router.ClassifyChannel("2. Trade - City")
+	assertEqual(clsTrade.channelId, "WORLD")
+	assertEqual(clsTrade.worldChannelId, "WORLD:TRADE")
+
+	local clsServices = Router.ClassifyChannel("4. Trade (Services) - City")
+	assertEqual(clsServices.channelId, "WORLD")
+	assertEqual(clsServices.worldChannelId, "WORLD:SERVICES")
+
+	local clsLfg = Router.ClassifyChannel("5. LookingForGroup")
+	assertEqual(clsLfg.channelId, "WORLD")
+	assertEqual(clsLfg.worldChannelId, "WORLD:LFG")
+
+	local clsLocalDef = Router.ClassifyChannel("3. LocalDefense - Elwynn Forest")
+	assertEqual(clsLocalDef.channelId, "WORLD")
+	assertEqual(clsLocalDef.worldChannelId, "WORLD:LOCALDEFENSE")
+
+	local routeTrade = r:Route("CHAT_MSG_CHANNEL", { channelName = "2. Trade - City" })
+	assertEqual(routeTrade.kind, "WORLD")
+	assertEqual(routeTrade.channelId, "WORLD")
+	assertEqual(routeTrade.worldChannelId, "WORLD:TRADE")
+
+	local function makeSectionWidget(wType, name)
+		local scripts = {}
+		local w = {
+			wType = wType,
+			name = name,
+			shown = true,
+			checked = false,
+			text = "",
+			focused = false,
+			points = {},
+			registeredClicks = {},
+		}
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint(...) table.insert(self.points, { ... }) end
+		function w:ClearAllPoints() self.points = {} end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks(...) self.registeredClicks = { ... } end
+		function w:RegisterEvent() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetTextInsets() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetJustifyH() end
+		function w:SetSpacing() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:SetInsertMode() end
+		function w:Clear() end
+		function w:AddMessage() end
+		function w:AddHistoryLine() end
+		function w:ScrollToBottom() end
+		function w:AtBottom() return true end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetChecked(v) self.checked = v and true or false end
+		function w:GetChecked() return self.checked end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:GetCursorPosition() return #self.text end
+		function w:SetCursorPosition() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(self) self.shown = true end,
+				Hide = function(self) self.shown = false end,
+				IsShown = function(self) return self.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return {
+								SetFromAlpha = function() end,
+								SetToAlpha = function() end,
+								SetDuration = function() end,
+								SetSmoothing = function() end,
+							}
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true, points = {} }
+			function fs:SetPoint(...) table.insert(self.points, { ... }) end
+			function fs:ClearAllPoints() self.points = {} end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.ChatFontNormal = {}
+	_G.DEFAULT_CHAT_FRAME = { AddMessage = function() end }
+	_G.SlashCmdList = {}
+	_G.SLASH_OYSTERCHAT1 = nil
+	_G.time = function() return 8000 end
+	_G.OysterChatDB = nil
+	_G.GetChannelList = function()
+		return
+			1, "General - Stormwind City", false,
+			2, "Trade - City", false,
+			4, "Trade (Services) - City", false,
+			5, "ThiccFishing", false,
+			7, "OysterClub", false
+	end
+	_G.GetChannelName = function(n)
+		if n == 1 then return 1, "General - Stormwind City" end
+		if n == 2 then return 2, "Trade - City" end
+		if n == 4 then return 4, "Trade (Services) - City" end
+		if n == 5 then return 5, "ThiccFishing" end
+		if n == 7 then return 7, "OysterClub" end
+		return 0, nil
+	end
+	_G.CreateFrame = function(wType, name)
+		return makeSectionWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+			UI = {},
+		}
+		for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Config.lua", "Init.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs.Config:RegisterSlashCommands(testNs)
+		testNs:RefreshJoinedChannels()
+
+		-- 2. GroupPopup lists individual World channels (#1 General, #2 Trade, #4 Services) and no bundled WORLD checkbox
+		testNs:OpenGroupPopup(nil)
+		local gp = testNs.Config.groupPopup
+		assertNotNil(gp)
+		local popupKeys = {}
+		local popupLabels = {}
+		for _, cb in ipairs(gp.channelCheckPool) do
+			if cb:IsShown() and cb.channelKey then
+				popupKeys[cb.channelKey] = true
+				popupLabels[cb.channelKey] = cb.labelText:GetText()
+			end
+		end
+		assertNil(popupKeys["WORLD"], "bundled WORLD checkbox removed from GroupPopup")
+		assertEqual(popupLabels["WORLD:GENERAL"], "#1 General")
+		assertEqual(popupLabels["WORLD:TRADE"], "#2 Trade")
+		assertEqual(popupLabels["WORLD:SERVICES"], "#4 Services")
+		assertEqual(popupLabels["CUSTOM:thiccfishing"], "#5 ThiccFishing")
+		assertEqual(popupLabels["CUSTOM:oysterclub"], "#7 OysterClub")
+		gp:Hide()
+
+		-- Legacy { WORLD = true } group migrates to checked individual joined World channels on edit
+		local legacyGroup = testNs:SaveCustomGroup(nil, "LegacyWorld", { WORLD = true })
+		testNs:OpenGroupPopup(legacyGroup.id)
+		local legacyChecked = {}
+		for _, cb in ipairs(gp.channelCheckPool) do
+			if cb:IsShown() and cb.channelKey and cb:GetChecked() then
+				legacyChecked[cb.channelKey] = true
+			end
+		end
+		assertNil(legacyChecked["WORLD"], "legacy WORLD key migrated when editing")
+		assertTrue(legacyChecked["WORLD:GENERAL"] == true)
+		assertTrue(legacyChecked["WORLD:TRADE"] == true)
+		assertTrue(legacyChecked["WORLD:SERVICES"] == true)
+		gp.saveBtn:GetScript("OnClick")(gp.saveBtn)
+		assertNil(legacyGroup.channels["WORLD"], "saving edited legacy group replaces WORLD with individual world channels")
+		assertTrue(legacyGroup.channels["WORLD:TRADE"] == true)
+		testNs:DeleteCustomGroup(legacyGroup.id)
+
+		-- 3. Individual World channel grouping filters messages, supports direct WORLD:TRADE view, and targets Channel 2
+		local tradeGrp = testNs:SaveCustomGroup(nil, "Market", {
+			["WORLD:TRADE"] = true,
+		})
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "WTS [Flask]", "Merchant", nil, "2. Trade - City", nil, nil, nil, 2)
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "LFG Deadmines", "Noob", nil, "1. General - Stormwind City", nil, nil, nil, 1)
+		testNs:HandleChatEvent("CHAT_MSG_CHANNEL", "WTS Boost", "Booster", nil, "4. Trade (Services) - City", nil, nil, nil, 4)
+
+		testNs:SelectChannel(tradeGrp.id)
+		local grpEntries = testNs:GetCurrentViewEntries()
+		assertEqual(#grpEntries, 1, "Market group only includes Trade, excluding General and Services")
+		assertEqual(grpEntries[1].text, "WTS [Flask]")
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 2, "Market group defaults send target to Trade channel 2")
+
+		testNs:ToggleChannelInGroup(tradeGrp.id, "CUSTOM:thiccfishing")
+		local sendTargets = testNs:GetSendTargetsForView(tradeGrp.id)
+		local hasTradeTarget, hasFishTarget = false, false
+		for _, opt in ipairs(sendTargets) do
+			if opt.chatType == "CHANNEL" and opt.target == 2 and opt.label == "Channel 2 (Trade)" then
+				hasTradeTarget = true
+			elseif opt.chatType == "CHANNEL" and opt.target == 5 then
+				hasFishTarget = true
+			end
+		end
+		assertTrue(hasTradeTarget, "group send dropdown includes Channel 2 (Trade)")
+		assertTrue(hasFishTarget, "group send dropdown includes Channel 5 (ThiccFishing)")
+
+		testNs:SelectChannel("WORLD:TRADE")
+		local directTradeEntries, directTradeTitle = testNs:GetCurrentViewEntries()
+		assertEqual(#directTradeEntries, 1, "WORLD:TRADE has its own isolated history")
+		assertEqual(directTradeEntries[1].text, "WTS [Flask]")
+		assertEqual(directTradeTitle, "#2 Trade")
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 2)
+
+		-- 4. Second Channel Grouping: each grouping forms its own section with alphabetized child channels underneath
+		local socialGrp = testNs:SaveCustomGroup(nil, "GuildHangout", {
+			["CUSTOM:oysterclub"] = true,
+			GUILD = true,
+			["WORLD:GENERAL"] = true,
+		})
+
+		local defs = testNs:GetSidebarChannels()
+		local actualIds = {}
+		local defByIndex = {}
+		for i, d in ipairs(defs) do
+			actualIds[i] = d.id
+			defByIndex[i] = d
+		end
+		-- Expected order:
+		-- HOME -> (alphabetical remaining Home channels: Loot & System, Party / Raid, Say / Yell)
+		-- GROUP:Market -> (alphabetical: ThiccFishing, Trade)
+		-- GROUP:GuildHangout -> (alphabetical: General, Guild, OysterClub)
+		local expectedOrder = {
+			"HOME",
+			"UTILITY",
+			"PARTY_RAID",
+			"SAY_YELL",
+			tradeGrp.id,
+			"CUSTOM:thiccfishing",
+			"WORLD:TRADE",
+			socialGrp.id,
+			"WORLD:GENERAL",
+			"GUILD",
+			"CUSTOM:oysterclub",
+		}
+		assertEqual(#actualIds, #expectedOrder, "sidebar contains Home + 2 custom group sections without duplicating claimed channels")
+		for i, expId in ipairs(expectedOrder) do
+			assertEqual(actualIds[i], expId, "sidebar order mismatch at index " .. tostring(i))
+		end
+		assertEqual(defByIndex[6].parentGroupId, tradeGrp.id)
+		assertEqual(defByIndex[7].parentGroupId, tradeGrp.id)
+		assertEqual(defByIndex[9].parentGroupId, socialGrp.id)
+		assertEqual(defByIndex[10].parentGroupId, socialGrp.id)
+		assertEqual(defByIndex[11].parentGroupId, socialGrp.id)
+
+		-- Verify Sidebar:Refresh() indents child rows (LEFT offset 14) vs section headers (LEFT offset 6)
+		local headerRow = testNs.sidebar.channelRows[1]
+		local childRow = testNs.sidebar.channelRows[2]
+		assertEqual(headerRow.label.points[1][4], 6, "section header uses base left offset 6")
+		assertEqual(childRow.label.points[1][4], 14, "child channel row indented to left offset 14")
+
+		-- Collapsing Market hides only Market's children; deleting GuildHangout returns Guild and Oyster - General back under Home alphabetically
+		testNs:SetGroupCollapsed(tradeGrp.id, true)
+		local collapsedIds = {}
+		for _, d in ipairs(testNs:GetSidebarChannels()) do
+			table.insert(collapsedIds, d.id)
+		end
+		assertEqual(collapsedIds[5], tradeGrp.id)
+		assertEqual(collapsedIds[6], socialGrp.id, "collapsing Market hides only Market's children")
+
+		testNs:DeleteCustomGroup(socialGrp.id)
+		local afterDeleteIds = {}
+		for _, d in ipairs(testNs:GetSidebarChannels()) do
+			table.insert(afterDeleteIds, d.id)
+		end
+		-- Expected after deleting GuildHangout:
+		-- HOME -> Guild, Loot & System, OysterClub, Party / Raid, Say / Yell -> Market (collapsed)
+		local expectedAfterDelete = {
+			"HOME",
+			"GUILD",
+			"UTILITY",
+			"CUSTOM:oysterclub",
+			"PARTY_RAID",
+			"SAY_YELL",
+			tradeGrp.id,
+		}
+		assertEqual(#afterDeleteIds, #expectedAfterDelete, "deleting group restores Home channels alphabetically under Home")
+		for i, expId in ipairs(expectedAfterDelete) do
+			assertEqual(afterDeleteIds[i], expId, "post-delete sidebar order mismatch at index " .. tostring(i))
+		end
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.GetChannelList = savedGetChanList
+	_G.GetChannelName = savedGetChanName
+	_G.SlashCmdList = savedSlashCmdList
+	_G.SLASH_OYSTERCHAT1 = savedSlashOyster
+	_G.DEFAULT_CHAT_FRAME = savedDefaultChat
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
 
 	if not ok then
 		error(err, 2)

@@ -479,7 +479,7 @@ function Sidebar:AcquireChannelRow(index)
 		if GameTooltip and GameTooltip.SetOwner and btn.channelDef then
 			local def = btn.channelDef
 			local title = def.label or def.id or "Channel"
-			if def.kind == "CUSTOM" and def.channelIndex then
+			if (def.kind == "CUSTOM" or def.kind == "WORLD_CHANNEL") and def.channelIndex then
 				title = "#" .. tostring(def.channelIndex) .. " " .. title
 			end
 			GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
@@ -845,7 +845,7 @@ local function formatChannelRowText(def, addon, compact)
 			return def.prefix or "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:16:16|t"
 		elseif def.kind == "GROUP" then
 			return "|cffd4af37+|r"
-		elseif def.kind == "CUSTOM" and def.channelIndex then
+		elseif (def.kind == "CUSTOM" or def.kind == "WORLD_CHANNEL") and def.channelIndex then
 			return "#" .. tostring(def.channelIndex)
 		end
 		return def.prefix or "#"
@@ -859,7 +859,7 @@ local function formatChannelRowText(def, addon, compact)
 			return iconTag .. " " .. (def.label or "Group")
 		end
 		return "|cffd4af37+|r " .. (def.label or "Group")
-	elseif def.kind == "CUSTOM" then
+	elseif def.kind == "CUSTOM" or def.kind == "WORLD_CHANNEL" then
 		if def.hasCustomIcon and iconTag and iconTag ~= "" then
 			return iconTag .. " " .. (def.label or def.id)
 		end
@@ -907,6 +907,7 @@ function Sidebar:Refresh()
 
 	local prevChannelRow = nil
 	local channelCount = 0
+	local extraSectionGaps = 0
 	for _, def in ipairs(defs) do
 		channelCount = channelCount + 1
 		local row = self:AcquireChannelRow(channelCount)
@@ -944,7 +945,8 @@ function Sidebar:Refresh()
 				end
 			end
 		else
-			row.label:SetPoint("LEFT", row, "LEFT", 6, 0)
+			local leftIndent = (def.parentGroupId ~= nil) and 14 or 6
+			row.label:SetPoint("LEFT", row, "LEFT", leftIndent, 0)
 			row.label:SetPoint("RIGHT", row, "RIGHT", isGrouping and -38 or -28, 0)
 			if row.label.SetJustifyH then
 				row.label:SetJustifyH("LEFT")
@@ -976,7 +978,11 @@ function Sidebar:Refresh()
 
 		row:ClearAllPoints()
 		if prevChannelRow then
-			row:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 0, -2)
+			local rowGap = (def.kind == "GROUP") and -6 or -2
+			if def.kind == "GROUP" then
+				extraSectionGaps = extraSectionGaps + 1
+			end
+			row:SetPoint("TOPLEFT", prevChannelRow, "BOTTOMLEFT", 0, rowGap)
 		else
 			row:SetPoint("TOPLEFT", self.scrollChild, "TOPLEFT", 0, -2)
 		end
@@ -999,6 +1005,9 @@ function Sidebar:Refresh()
 		elseif def.kind == "CUSTOM" then
 			row.bg:SetColorTexture(0, 0, 0, 0)
 			row.label:SetTextColor(0.92, 0.78, 0.78)
+		elseif def.kind == "WORLD_CHANNEL" then
+			row.bg:SetColorTexture(0, 0, 0, 0)
+			row.label:SetTextColor(0.90, 0.84, 0.70)
 		elseif def.kind == "GROUP" then
 			row.bg:SetColorTexture(0, 0, 0, 0)
 			row.label:SetTextColor(0.95, 0.88, 0.65)
@@ -1189,7 +1198,7 @@ function Sidebar:Refresh()
 	end
 
 	if self.scrollChild then
-		local channelsHeight = (channelCount > 0) and (channelCount * chStep + 4) or 4
+		local channelsHeight = (channelCount > 0) and (channelCount * chStep + 4 + extraSectionGaps * 4) or 4
 		local dmSectionHeight = 10 + 16 + ((visibleCount > 0) and (visibleCount * dmStep + 8) or 20)
 		local totalHeight = math.max(120, channelsHeight + dmSectionHeight)
 		self.scrollChild:SetHeight(totalHeight)

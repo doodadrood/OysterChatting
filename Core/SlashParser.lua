@@ -163,6 +163,7 @@ local function parseImpl(text, context, isSecretFn)
 		local label = "Channel " .. numStr
 		local channelId = "WORLD"
 		local isWorldChannel = true
+		local worldChannelId = nil
 		local channelName = nil
 
 		if type(context) == "table" and type(context.resolveChannel) == "function" then
@@ -182,6 +183,9 @@ local function parseImpl(text, context, isSecretFn)
 				if not checkSecret(isSecretFn, resolved.isWorld) and resolved.isWorld ~= nil then
 					isWorldChannel = (resolved.isWorld == true)
 				end
+				if not checkSecret(isSecretFn, resolved.worldChannelId) and type(resolved.worldChannelId) == "string" and resolved.worldChannelId ~= "" then
+					worldChannelId = resolved.worldChannelId
+				end
 			end
 		end
 
@@ -194,6 +198,7 @@ local function parseImpl(text, context, isSecretFn)
 			label = label,
 			channelName = channelName,
 			isWorldChannel = isWorldChannel,
+			worldChannelId = worldChannelId,
 			remainder = afterNum,
 			isReply = false,
 		}

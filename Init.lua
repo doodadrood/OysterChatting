@@ -326,8 +326,37 @@ ns.DEFAULT_CHANNEL_ICONS = {
 	SAY_YELL = "Interface\\Icons\\INV_Misc_Note_01",
 	GROUP = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3",
 	CUSTOM = "Interface\\Icons\\INV_Misc_GroupLooking",
+	WORLD = "Interface\\Icons\\INV_Misc_GroupLooking",
 	UTILITY = "Interface\\Icons\\INV_Misc_Coin_02",
 }
+
+local WORLD_KEY_LABELS = {
+	["WORLD:GENERAL"] = "General",
+	["WORLD:TRADE"] = "Trade",
+	["WORLD:SERVICES"] = "Services",
+	["WORLD:LFG"] = "LFG",
+	["WORLD:LOCALDEFENSE"] = "LocalDefense",
+	["WORLD:WORLDDEFENSE"] = "WorldDefense",
+	["WORLD:GUILDRECRUITMENT"] = "GuildRecruitment",
+	["WORLD:NEWCOMER CHAT"] = "Newcomer Chat",
+}
+
+function ns.FormatWorldChannelKey(key)
+	if ns.IsSecret(key) or type(key) ~= "string" or key == "" then
+		return ""
+	end
+	local known = WORLD_KEY_LABELS[key]
+	if known then
+		return known
+	end
+	local suffix = string.match(key, "^WORLD:(.+)$")
+	if not suffix then
+		return key
+	end
+	return (string.gsub(string.lower(suffix), "(%a)([%w']*)", function(first, rest)
+		return string.upper(first) .. rest
+	end))
+end
 
 --- Format an icon texture path as a WoW inline |T...|t escape tag.
 function ns.FormatIconTag(texture, size)
@@ -361,6 +390,12 @@ function ns:GetChannelIcon(channelId)
 			return saved
 		end
 		return ns.DEFAULT_CHANNEL_ICONS.CUSTOM
+	elseif string.sub(channelId, 1, 6) == "WORLD:" then
+		local saved = self.db and self.db.profile and self.db.profile.channelIcons and self.db.profile.channelIcons[channelId]
+		if not ns.IsSecret(saved) and type(saved) == "string" and saved ~= "" then
+			return saved
+		end
+		return ns.DEFAULT_CHANNEL_ICONS.WORLD or ns.DEFAULT_CHANNEL_ICONS.CUSTOM
 	end
 	local saved = self.db and self.db.profile and self.db.profile.channelIcons and self.db.profile.channelIcons[channelId]
 	if not ns.IsSecret(saved) and type(saved) == "string" and saved ~= "" then
@@ -1258,10 +1293,13 @@ local function getGroupChannelIds(group)
 			table.insert(ids, k)
 		end
 	end
+	local hasAllWorld = (group.channels["WORLD"] == true)
 	local extras = {}
 	for k, v in pairs(group.channels) do
 		if v and not seen[k] and type(k) == "string" then
-			table.insert(extras, k)
+			if not (hasAllWorld and string.sub(k, 1, 6) == "WORLD:") then
+				table.insert(extras, k)
+			end
 		end
 	end
 	table.sort(extras)
@@ -1294,6 +1332,9 @@ local function formatChannelKeyShort(addon, key)
 	elseif type(key) == "string" and string.sub(key, 1, 7) == "CUSTOM:" then
 		local info = addon and addon.GetCustomChannelInfo and addon:GetCustomChannelInfo(key) or nil
 		return (info and info.name) or string.sub(key, 8)
+	elseif type(key) == "string" and string.sub(key, 1, 6) == "WORLD:" then
+		local info = addon and addon.GetWorldChannelInfo and addon:GetWorldChannelInfo(key) or nil
+		return (info and info.name) or ns.FormatWorldChannelKey(key)
 	end
 	return tostring(key)
 end
@@ -1342,6 +1383,12 @@ function ns:GetPaneTitle(channelId)
 			return "#" .. tostring(info.index) .. " " .. (info.name or channelId)
 		end
 		return "# " .. ((info and info.name) or string.sub(channelId, 8))
+	elseif type(channelId) == "string" and string.sub(channelId, 1, 6) == "WORLD:" then
+		local info = self:GetWorldChannelInfo(channelId)
+		if info and info.index then
+			return "#" .. tostring(info.index) .. " " .. (info.name or ns.FormatWorldChannelKey(channelId))
+		end
+		return "# " .. ((info and info.name) or ns.FormatWorldChannelKey(channelId))
 	elseif type(channelId) == "string" and string.sub(channelId, 1, 6) == "GROUP:" then
 		local grp = self:GetCustomGroup(channelId)
 		if grp then
@@ -1540,6 +1587,13 @@ function ns:SelectChannel(channelId)
 				self.inputBar:SetTargetFromView(collapsedParent)
 			elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
 				local info = self:GetCustomChannelInfo(channelId)
+				if info and type(info.index) == "number" and info.index > 0 then
+					self.inputBar:SetTarget("CHANNEL", info.index, nil, "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")", false)
+				else
+					self.inputBar:SetTargetFromView(collapsedParent)
+				end
+			elseif type(channelId) == "string" and string.sub(channelId, 1, 6) == "WORLD:" then
+				local info = self:GetWorldChannelInfo(channelId)
 				if info and type(info.index) == "number" and info.index > 0 then
 					self.inputBar:SetTarget("CHANNEL", info.index, nil, "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")", false)
 				else
@@ -2364,9 +2418,13 @@ function ns:HandleHyperlinkClick(link, text, button)
 						or ("Channel " .. num .. " (" .. chanLabel .. ")")
 					if resolved then
 						if resolved.isWorld then
-							local collapsedWorld = self:ResolveCollapsedGroupForChannel("WORLD")
+							local worldId = resolved.worldChannelId
+							local collapsedWorld = (worldId and self:ResolveCollapsedGroupForChannel(worldId))
+								or self:ResolveCollapsedGroupForChannel("WORLD")
 							if collapsedWorld then
 								self:SwitchViewOnly(collapsedWorld)
+							elseif worldId and self:IsWorldChannelInAnyVisibleGroup(worldId) then
+								self:SelectChannel(worldId)
 							elseif not self.worldDrawerOpen then
 								self:SetWorldDrawerOpen(true)
 							end
@@ -3345,6 +3403,8 @@ function ns:RefreshJoinedChannels()
 	local byIndex = {}
 	local customOrder = {}
 	local customMap = {}
+	local worldOrder = {}
+	local worldMap = {}
 
 	if GetChannelList then
 		local ok, raw = pcall(function()
@@ -3367,6 +3427,7 @@ function ns:RefreshJoinedChannels()
 						shortName = displayShort,
 						isWorld = cls.isWorld == true,
 						channelId = cls.channelId,
+						worldChannelId = cls.worldChannelId,
 					}
 					if cls.isCustom and cls.channelId and not customMap[cls.channelId] then
 						table.insert(customOrder, cls.channelId)
@@ -3375,6 +3436,16 @@ function ns:RefreshJoinedChannels()
 							index = idx,
 							name = displayName,
 							rawName = name,
+						}
+					elseif cls.isWorld and cls.worldChannelId and not worldMap[cls.worldChannelId] then
+						table.insert(worldOrder, cls.worldChannelId)
+						worldMap[cls.worldChannelId] = {
+							id = cls.worldChannelId,
+							index = idx,
+							name = displayShort,
+							fullName = displayName,
+							rawName = name,
+							worldCategory = cls.worldCategory,
 						}
 					end
 				end
@@ -3385,6 +3456,8 @@ function ns:RefreshJoinedChannels()
 	self.joinedChannelsByIndex = byIndex
 	self.customChannelsOrder = customOrder
 	self.customChannelsMap = customMap
+	self.worldChannelsOrder = worldOrder
+	self.worldChannelsMap = worldMap
 
 	if self.router and self.router.SetKnownCustomChannels then
 		self.router:SetKnownCustomChannels(customOrder)
@@ -3422,6 +3495,7 @@ function ns:ResolveChannelNumber(num)
 		shortName = cls.shortName or cls.cleanName or rawName,
 		isWorld = cls.isWorld == true,
 		channelId = cls.channelId,
+		worldChannelId = cls.worldChannelId,
 	}
 end
 
@@ -3447,6 +3521,44 @@ function ns:GetAvailableCustomChannels()
 		end
 	end
 	return out
+end
+
+function ns:GetWorldChannelInfo(worldId)
+	if ns.IsSecret(worldId) or type(worldId) ~= "string" then
+		return nil
+	end
+	if self.worldChannelsMap and self.worldChannelsMap[worldId] then
+		return self.worldChannelsMap[worldId]
+	end
+	return nil
+end
+
+function ns:GetAvailableWorldChannels()
+	local out = {}
+	if not self.worldChannelsOrder or not self.worldChannelsMap then
+		return out
+	end
+	for _, wid in ipairs(self.worldChannelsOrder) do
+		local info = self.worldChannelsMap[wid]
+		if info then
+			table.insert(out, info)
+		end
+	end
+	return out
+end
+
+function ns:IsWorldChannelInAnyVisibleGroup(worldId)
+	if ns.IsSecret(worldId) or type(worldId) ~= "string" or worldId == "" then
+		return false
+	end
+	for _, grp in ipairs(self:GetCustomGroups()) do
+		if grp and grp.id and not self:IsChannelHidden(grp.id) and type(grp.channels) == "table" then
+			if grp.channels[worldId] == true or grp.channels["WORLD"] == true then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 function ns:IsGuildNotificationsInGuildChat()
@@ -3673,6 +3785,9 @@ function ns:SetAutoIncludeCustomChannelsInHome(enabled)
 	if (self.selectedView or "HOME") == "HOME" and not self.worldDrawerOpen then
 		self:RenderActiveView()
 	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
 end
 
 function ns:IsCustomChannelInHome(customId)
@@ -3698,7 +3813,7 @@ function ns:SetCustomChannelInHome(customId, enabled)
 		self:ClearUnreadsForView("HOME")
 		self:RenderActiveView()
 	end
-	if self.sidebar and self.sidebar.Refresh and self:IsGroupCollapsed("HOME") then
+	if self.sidebar and self.sidebar.Refresh then
 		self.sidebar:Refresh()
 	end
 end
@@ -3959,6 +4074,9 @@ function ns:ToggleChannelInGroup(groupId, channelId)
 	else
 		grp.channels[channelId] = true
 	end
+	if self.sidebar and self.sidebar.Refresh then
+		self.sidebar:Refresh()
+	end
 	if self.selectedView == groupId then
 		self:RenderActiveView()
 	end
@@ -3983,6 +4101,18 @@ function ns:GetDefaultSendTargetForGroup(groupId)
 	for _, cid in ipairs(self.customChannelsOrder or {}) do
 		if ch[cid] then
 			local info = self:GetCustomChannelInfo(cid)
+			if info and info.index then
+				return {
+					chatType = "CHANNEL",
+					target = info.index,
+					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+				}
+			end
+		end
+	end
+	for _, wid in ipairs(self.worldChannelsOrder or {}) do
+		if ch[wid] or ch.WORLD then
+			local info = self:GetWorldChannelInfo(wid)
 			if info and info.index then
 				return {
 					chatType = "CHANNEL",
@@ -4025,7 +4155,7 @@ local function channelIdToSidebarId(channelId)
 		return "SAY_YELL"
 	elseif channelId == "UTILITY" then
 		return "UTILITY"
-	elseif type(channelId) == "string" and string.sub(channelId, 1, 7) == "CUSTOM:" then
+	elseif type(channelId) == "string" and (string.sub(channelId, 1, 7) == "CUSTOM:" or string.sub(channelId, 1, 6) == "WORLD:") then
 		return channelId
 	end
 	return nil
@@ -4074,6 +4204,13 @@ function ns:GetGroupingMemberChannels(groupId)
 					members[ch] = true
 				end
 			end
+			if grp.channels.WORLD == true then
+				for _, info in ipairs(self:GetAvailableWorldChannels()) do
+					if info and info.id then
+						members[info.id] = true
+					end
+				end
+			end
 		end
 	end
 	return members
@@ -4106,19 +4243,22 @@ function ns:ResolveCollapsedGroupForChannel(channelId)
 	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
 		return nil
 	end
+	local isWorldKey = (string.sub(channelId, 1, 6) == "WORLD:")
 	local cur = self.selectedView
 	if (cur == "HOME" or (type(cur) == "string" and string.sub(cur, 1, 6) == "GROUP:"))
 		and self:IsGroupCollapsed(cur)
-		and self:GetGroupingMemberChannels(cur)[channelId] == true
 	then
-		return cur
+		local curMembers = self:GetGroupingMemberChannels(cur)
+		if curMembers[channelId] == true or (isWorldKey and curMembers["WORLD"] == true) then
+			return cur
+		end
 	end
 	if self:IsGroupCollapsed("HOME") and self:GetGroupingMemberChannels("HOME")[channelId] == true then
 		return "HOME"
 	end
 	for _, grp in ipairs(self:GetCustomGroups()) do
 		if grp and grp.id and not self:IsChannelHidden(grp.id) and self:IsGroupCollapsed(grp.id) then
-			if type(grp.channels) == "table" and grp.channels[channelId] == true then
+			if type(grp.channels) == "table" and (grp.channels[channelId] == true or (isWorldKey and grp.channels["WORLD"] == true)) then
 				return grp.id
 			end
 		end
@@ -4135,7 +4275,7 @@ function ns:ResolveCollapsedGroupForSidebarId(sidebarId)
 		return self:ResolveCollapsedGroupForChannel("SAY") or self:ResolveCollapsedGroupForChannel("YELL")
 	elseif sidebarId == "UTILITY" then
 		return self:ResolveCollapsedGroupForChannel("UTILITY")
-	elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 7) == "CUSTOM:" then
+	elseif type(sidebarId) == "string" and (string.sub(sidebarId, 1, 7) == "CUSTOM:" or string.sub(sidebarId, 1, 6) == "WORLD:") then
 		return self:ResolveCollapsedGroupForChannel(sidebarId)
 	end
 	return nil
@@ -4305,6 +4445,26 @@ function ns:GetSendTargetsForView(viewId)
 					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
 				})
 			end
+		elseif type(ch) == "string" and string.sub(ch, 1, 6) == "WORLD:" then
+			local info = self:GetWorldChannelInfo(ch)
+			if info and type(info.index) == "number" and info.index > 0 then
+				table.insert(out, {
+					chatType = "CHANNEL",
+					target = info.index,
+					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+				})
+			end
+		elseif ch == "WORLD" then
+			for _, wid in ipairs(self.worldChannelsOrder or {}) do
+				local info = self:GetWorldChannelInfo(wid)
+				if info and type(info.index) == "number" and info.index > 0 then
+					table.insert(out, {
+						chatType = "CHANNEL",
+						target = info.index,
+						label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+					})
+				end
+			end
 		end
 	end
 
@@ -4334,8 +4494,55 @@ function ns:GetSendTargetsForView(viewId)
 	return out
 end
 
+local function sortSidebarChannelDefs(defs)
+	table.sort(defs, function(a, b)
+		local la = string.lower((a and (a.label or a.id)) or "")
+		local lb = string.lower((b and (b.label or b.id)) or "")
+		if la ~= lb then
+			return la < lb
+		end
+		return tostring((a and a.id) or "") < tostring((b and b.id) or "")
+	end)
+end
+
 function ns:GetSidebarChannels()
 	local collapsedHidden = self:GetCollapsedHiddenSidebarIds()
+	local availCustom = self:GetAvailableCustomChannels()
+	local availWorld = self:GetAvailableWorldChannels()
+	local splitUtility = self:IsSplitUtilityWindow()
+
+	local visibleGroups = {}
+	local claimedByCustomGroup = {}
+	for _, grp in ipairs(self:GetCustomGroups()) do
+		if grp and grp.id and not self:IsChannelHidden(grp.id) then
+			table.insert(visibleGroups, grp)
+			if type(grp.channels) == "table" then
+				if grp.channels.GUILD then
+					claimedByCustomGroup["GUILD"] = true
+				end
+				if grp.channels.PARTY or grp.channels.RAID or grp.channels.PARTY_RAID then
+					claimedByCustomGroup["PARTY_RAID"] = true
+				end
+				if grp.channels.SAY or grp.channels.YELL or grp.channels.SAY_YELL then
+					claimedByCustomGroup["SAY_YELL"] = true
+				end
+				if grp.channels.UTILITY and not splitUtility then
+					claimedByCustomGroup["UTILITY"] = true
+				end
+				for _, info in ipairs(availCustom) do
+					if info and info.id and grp.channels[info.id] then
+						claimedByCustomGroup[info.id] = true
+					end
+				end
+				for _, info in ipairs(availWorld) do
+					if info and info.id and (grp.channels[info.id] or grp.channels.WORLD) then
+						claimedByCustomGroup[info.id] = true
+					end
+				end
+			end
+		end
+	end
+
 	local list = {
 		{
 			id = "HOME",
@@ -4347,48 +4554,158 @@ function ns:GetSidebarChannels()
 			isCollapsed = self:IsGroupCollapsed("HOME"),
 		},
 	}
+
 	local builtins = {
 		{ id = "GUILD", kind = "STATIC", prefix = "#", label = "Guild" },
 		{ id = "PARTY_RAID", kind = "STATIC", prefix = "#", label = "Party / Raid" },
 		{ id = "SAY_YELL", kind = "STATIC", prefix = "#", label = "Say / Yell" },
 	}
-	if not self:IsSplitUtilityWindow() then
+	if not splitUtility then
 		table.insert(builtins, { id = "UTILITY", kind = "STATIC", prefix = "#", label = "Loot & System" })
 	end
-	for _, def in ipairs(builtins) do
-		if not self:IsChannelHidden(def.id) and not collapsedHidden[def.id] then
-			def.icon = self:GetChannelIcon(def.id)
-			def.hasCustomIcon = self:HasCustomChannelIcon(def.id)
-			table.insert(list, def)
+
+	if not self:IsGroupCollapsed("HOME") then
+		local homeChildren = {}
+		for _, def in ipairs(builtins) do
+			if not self:IsChannelHidden(def.id) and not collapsedHidden[def.id] and not claimedByCustomGroup[def.id] then
+				table.insert(homeChildren, {
+					id = def.id,
+					kind = def.kind,
+					prefix = def.prefix,
+					label = def.label,
+					icon = self:GetChannelIcon(def.id),
+					hasCustomIcon = self:HasCustomChannelIcon(def.id),
+					parentGroupId = "HOME",
+				})
+			end
+		end
+		for _, info in ipairs(availCustom) do
+			if info and info.id
+				and self:IsCustomChannelInHome(info.id)
+				and not self:IsChannelHidden(info.id)
+				and not collapsedHidden[info.id]
+				and not claimedByCustomGroup[info.id]
+			then
+				table.insert(homeChildren, {
+					id = info.id,
+					kind = "CUSTOM",
+					prefix = "#",
+					label = info.name or info.id,
+					channelIndex = info.index,
+					rawName = info.rawName,
+					isInHome = true,
+					icon = self:GetChannelIcon(info.id),
+					hasCustomIcon = self:HasCustomChannelIcon(info.id),
+					parentGroupId = "HOME",
+				})
+			end
+		end
+		sortSidebarChannelDefs(homeChildren)
+		for _, child in ipairs(homeChildren) do
+			table.insert(list, child)
 		end
 	end
-	for _, grp in ipairs(self:GetCustomGroups()) do
-		if grp and grp.id and not self:IsChannelHidden(grp.id) then
-			table.insert(list, {
-				id = grp.id,
-				kind = "GROUP",
-				prefix = "+",
-				label = grp.name or grp.id,
-				icon = self:GetChannelIcon(grp.id),
-				hasCustomIcon = self:HasCustomChannelIcon(grp.id),
-				isCollapsed = self:IsGroupCollapsed(grp.id),
-			})
+
+	for _, grp in ipairs(visibleGroups) do
+		local grpCollapsed = self:IsGroupCollapsed(grp.id)
+		table.insert(list, {
+			id = grp.id,
+			kind = "GROUP",
+			prefix = "+",
+			label = grp.name or grp.id,
+			icon = self:GetChannelIcon(grp.id),
+			hasCustomIcon = self:HasCustomChannelIcon(grp.id),
+			isCollapsed = grpCollapsed,
+		})
+		if not grpCollapsed and type(grp.channels) == "table" then
+			local grpChildren = {}
+			local seenInGroup = {}
+			local function addBuiltinIfMember(sid, label, matches)
+				if matches and not seenInGroup[sid] and not self:IsChannelHidden(sid) then
+					seenInGroup[sid] = true
+					table.insert(grpChildren, {
+						id = sid,
+						kind = "STATIC",
+						prefix = "#",
+						label = label,
+						icon = self:GetChannelIcon(sid),
+						hasCustomIcon = self:HasCustomChannelIcon(sid),
+						parentGroupId = grp.id,
+					})
+				end
+			end
+			addBuiltinIfMember("GUILD", "Guild", grp.channels.GUILD == true)
+			addBuiltinIfMember("PARTY_RAID", "Party / Raid", grp.channels.PARTY == true or grp.channels.RAID == true or grp.channels.PARTY_RAID == true)
+			addBuiltinIfMember("SAY_YELL", "Say / Yell", grp.channels.SAY == true or grp.channels.YELL == true or grp.channels.SAY_YELL == true)
+			if not splitUtility then
+				addBuiltinIfMember("UTILITY", "Loot & System", grp.channels.UTILITY == true)
+			end
+			for _, info in ipairs(availCustom) do
+				if info and info.id and grp.channels[info.id] == true and not seenInGroup[info.id] and not self:IsChannelHidden(info.id) then
+					seenInGroup[info.id] = true
+					table.insert(grpChildren, {
+						id = info.id,
+						kind = "CUSTOM",
+						prefix = "#",
+						label = info.name or info.id,
+						channelIndex = info.index,
+						rawName = info.rawName,
+						isInHome = self:IsCustomChannelInHome(info.id),
+						icon = self:GetChannelIcon(info.id),
+						hasCustomIcon = self:HasCustomChannelIcon(info.id),
+						parentGroupId = grp.id,
+					})
+				end
+			end
+			for _, info in ipairs(availWorld) do
+				if info and info.id and (grp.channels[info.id] == true or grp.channels.WORLD == true)
+					and not seenInGroup[info.id] and not self:IsChannelHidden(info.id)
+				then
+					seenInGroup[info.id] = true
+					table.insert(grpChildren, {
+						id = info.id,
+						kind = "WORLD_CHANNEL",
+						prefix = "#",
+						label = info.name or info.id,
+						channelIndex = info.index,
+						rawName = info.rawName,
+						icon = self:GetChannelIcon(info.id),
+						hasCustomIcon = self:HasCustomChannelIcon(info.id),
+						parentGroupId = grp.id,
+					})
+				end
+			end
+			sortSidebarChannelDefs(grpChildren)
+			for _, child in ipairs(grpChildren) do
+				table.insert(list, child)
+			end
 		end
 	end
-	for _, info in ipairs(self:GetAvailableCustomChannels()) do
-		if info and info.id and not self:IsChannelHidden(info.id) and not collapsedHidden[info.id] then
-			table.insert(list, {
+
+	local ungroupedCustom = {}
+	for _, info in ipairs(availCustom) do
+		if info and info.id
+			and not self:IsCustomChannelInHome(info.id)
+			and not claimedByCustomGroup[info.id]
+			and not self:IsChannelHidden(info.id)
+			and not collapsedHidden[info.id]
+		then
+			table.insert(ungroupedCustom, {
 				id = info.id,
 				kind = "CUSTOM",
 				prefix = "#",
 				label = info.name or info.id,
 				channelIndex = info.index,
 				rawName = info.rawName,
-				isInHome = self:IsCustomChannelInHome(info.id),
+				isInHome = false,
 				icon = self:GetChannelIcon(info.id),
 				hasCustomIcon = self:HasCustomChannelIcon(info.id),
 			})
 		end
+	end
+	sortSidebarChannelDefs(ungroupedCustom)
+	for _, child in ipairs(ungroupedCustom) do
+		table.insert(list, child)
 	end
 	return list
 end
@@ -4496,6 +4813,19 @@ function ns:BuildChannelContextMenuItems(channelDef)
 				end,
 			})
 		end
+	elseif kind == "WORLD_CHANNEL" then
+		local title = def.channelIndex and ("#" .. tostring(def.channelIndex) .. " " .. (def.label or id)) or (def.label or id)
+		table.insert(items, { text = title, isTitle = true })
+		for _, grp in ipairs(self:GetCustomGroups()) do
+			local inGrp = type(grp.channels) == "table" and grp.channels[id] == true
+			table.insert(items, {
+				text = "Group: " .. (grp.name or grp.id),
+				checked = inGrp,
+				onClick = function()
+					self:ToggleChannelInGroup(grp.id, id)
+				end,
+			})
+		end
 	elseif kind == "GROUP" then
 		table.insert(items, { text = def.label or "Channel Grouping", isTitle = true })
 		table.insert(items, {
@@ -4520,7 +4850,7 @@ function ns:BuildChannelContextMenuItems(channelDef)
 		table.insert(items, { text = "Channels", isTitle = true })
 	end
 
-	if kind == "HOME" or kind == "STATIC" or kind == "GROUP" or kind == "CUSTOM" then
+	if kind == "HOME" or kind == "STATIC" or kind == "GROUP" or kind == "CUSTOM" or kind == "WORLD_CHANNEL" then
 		table.insert(items, {
 			text = "Change Icon...",
 			onClick = function()
@@ -4620,9 +4950,13 @@ function ns:OnSlashTargetApplied(parsed)
 		end
 	elseif parsed.chatType == "CHANNEL" then
 		if parsed.isWorldChannel or parsed.channelId == "WORLD" then
-			local collapsedWorld = self:ResolveCollapsedGroupForChannel("WORLD")
+			local worldId = parsed.worldChannelId
+			local collapsedWorld = (worldId and self:ResolveCollapsedGroupForChannel(worldId))
+				or self:ResolveCollapsedGroupForChannel("WORLD")
 			if collapsedWorld then
 				self:SwitchViewOnly(collapsedWorld)
+			elseif worldId and self:IsWorldChannelInAnyVisibleGroup(worldId) then
+				self:SwitchViewOnly(worldId)
 			elseif not self.worldDrawerOpen then
 				self:SetWorldDrawerOpen(true)
 			end
@@ -4690,9 +5024,14 @@ function ns:IsViewShowingRoute(selectedView, route)
 		return route.sidebarId == "PARTY_RAID"
 	elseif selectedView == "SAY_YELL" then
 		return route.sidebarId == "SAY_YELL"
+	elseif type(selectedView) == "string" and string.sub(selectedView, 1, 6) == "WORLD:" then
+		return route.worldChannelId == selectedView
 	elseif type(selectedView) == "string" and string.sub(selectedView, 1, 6) == "GROUP:" then
 		local grp = self:GetCustomGroup(selectedView)
-		return grp and type(grp.channels) == "table" and grp.channels[route.channelId] == true
+		return grp and type(grp.channels) == "table" and (
+			grp.channels[route.channelId] == true
+			or (route.worldChannelId ~= nil and grp.channels[route.worldChannelId] == true)
+		)
 	end
 	return selectedView == route.channelId
 end
@@ -4781,7 +5120,7 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 				local removedAny = false
 				local remaining = 0
 				for ch, chCount in pairs(byChan) do
-					if visibleChannels[ch] then
+					if visibleChannels[ch] or (visibleChannels["WORLD"] == true and type(ch) == "string" and string.sub(ch, 1, 6) == "WORLD:") then
 						byChan[ch] = nil
 						if type(mentionByChan) == "table" then
 							mentionByChan[ch] = nil
@@ -4819,6 +5158,8 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 					covered = true
 				elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 7) == "CUSTOM:" and visibleChannels[sidebarId] == true then
 					covered = true
+				elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 6) == "WORLD:" and (visibleChannels[sidebarId] == true or visibleChannels["WORLD"] == true) then
+					covered = true
 				elseif type(sidebarId) == "string" and string.sub(sidebarId, 1, 6) == "GROUP:" then
 					local grp = self:GetCustomGroup(sidebarId)
 					if grp and type(grp.channels) == "table" then
@@ -4827,7 +5168,9 @@ function ns:ClearUnreadsForChannels(visibleChannels, activeViewId)
 						for ch, enabled in pairs(grp.channels) do
 							if enabled then
 								hasAny = true
-								if not visibleChannels[ch] then
+								local isCovered = visibleChannels[ch] == true
+									or (visibleChannels["WORLD"] == true and type(ch) == "string" and string.sub(ch, 1, 6) == "WORLD:")
+								if not isCovered then
 									allVisible = false
 									break
 								end
@@ -4870,9 +5213,13 @@ function ns:IncrementGroupUnreads(route, isAlreadyVisible, isMention)
 	end
 	local allowSelected = (self.worldDrawerOpen == true)
 	for _, grp in ipairs(self:GetCustomGroups()) do
-		if grp and grp.id and type(grp.channels) == "table" and grp.channels[route.channelId] == true then
-			if (self.selectedView ~= grp.id) or self.worldDrawerOpen then
-				self:RecordSidebarUnread(grp.id, route.channelId, allowSelected, isMention)
+		if grp and grp.id and type(grp.channels) == "table" then
+			local matchesWorld = (route.worldChannelId ~= nil and grp.channels[route.worldChannelId] == true)
+			if grp.channels[route.channelId] == true or matchesWorld then
+				if (self.selectedView ~= grp.id) or self.worldDrawerOpen then
+					local breakdownKey = matchesWorld and route.worldChannelId or route.channelId
+					self:RecordSidebarUnread(grp.id, breakdownKey, allowSelected, isMention)
+				end
 			end
 		end
 	end
@@ -7068,9 +7415,9 @@ function ns:HandleChatEvent(event, ...)
 	end
 
 	if route.kind == "WORLD" then
-		local showInGroupView = (not self.worldDrawerOpen)
+		local showInMainView = (not self.worldDrawerOpen)
 			and type(self.selectedView) == "string"
-			and string.sub(self.selectedView, 1, 6) == "GROUP:"
+			and (string.sub(self.selectedView, 1, 6) == "GROUP:" or string.sub(self.selectedView, 1, 6) == "WORLD:")
 			and self:IsViewShowingRoute(self.selectedView, route)
 
 		if hasSecret then
@@ -7087,12 +7434,20 @@ function ns:HandleChatEvent(event, ...)
 				classFile = authorClassFile,
 			}) or text
 			self:AddVolatileSecretMessage("WORLD", now, formatted, color)
+			if route.worldChannelId then
+				self:AddVolatileSecretMessage(route.worldChannelId, now, formatted, color)
+			end
 			if self.worldDrawerOpen and self.messagePane and (self.messagePane:GetWorldSearchQuery() == "") then
 				self.messagePane:AddWorldMessage(formatted, color.r, color.g, color.b)
-			elseif showInGroupView and self.messagePane then
+			elseif showInMainView and self.messagePane then
 				self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
 			end
-			self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInGroupView)
+			if not self.worldDrawerOpen and not showInMainView and route.worldChannelId
+				and self:IsWorldChannelInAnyVisibleGroup(route.worldChannelId)
+			then
+				self:RecordSidebarUnread(route.worldChannelId, route.worldChannelId, false)
+			end
+			self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInMainView)
 			return
 		end
 
@@ -7111,6 +7466,9 @@ function ns:HandleChatEvent(event, ...)
 		}
 		if self.history then
 			self.history:Add("WORLD", entry)
+			if route.worldChannelId then
+				self.history:Add(route.worldChannelId, entry)
+			end
 		end
 
 		if self.worldDrawerOpen and self.messagePane then
@@ -7133,7 +7491,7 @@ function ns:HandleChatEvent(event, ...)
 				end
 			end
 		else
-			if showInGroupView and self.messagePane then
+			if showInMainView and self.messagePane then
 				local formatted = ns.FormatEntry(entry)
 				if formatted then
 					self.messagePane:AddMessage(formatted, color.r, color.g, color.b)
@@ -7151,7 +7509,12 @@ function ns:HandleChatEvent(event, ...)
 				end
 			end
 		end
-		self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInGroupView)
+		if not self.worldDrawerOpen and not showInMainView and route.worldChannelId
+			and self:IsWorldChannelInAnyVisibleGroup(route.worldChannelId)
+		then
+			self:RecordSidebarUnread(route.worldChannelId, route.worldChannelId, false)
+		end
+		self:IncrementGroupUnreads(route, (self.worldDrawerOpen == true) or showInMainView)
 		return
 	end
 
