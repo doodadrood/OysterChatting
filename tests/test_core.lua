@@ -7606,6 +7606,12 @@ runTest("Router + Init: mirrors /who, /roll, and /played CHAT_MSG_SYSTEM results
 		assertTrue(Router.IsMainChatSystemNotice("42 players total", _G.issecretvalue), "matches /who plural total")
 		assertTrue(Router.IsMainChatSystemNotice("Pulleda Hammy rolls 99 (1-100)", _G.issecretvalue), "matches /roll")
 		assertTrue(Router.IsMainChatSystemNotice("Total time played: 12 days, 3 hours, 4 minutes, 5 seconds", _G.issecretvalue), "matches /played total")
+		assertTrue(Router.IsMainChatSystemNotice("A buyer has been found for your auction of Linen Cloth.", _G.issecretvalue), "matches auction sold")
+		assertTrue(Router.IsMainChatSystemNotice("You won an auction for [Linen Cloth]", _G.issecretvalue), "matches auction won")
+		assertTrue(Router.IsMainChatSystemNotice("You have been outbid on [Linen Cloth].", _G.issecretvalue), "matches auction outbid")
+		assertTrue(Router.IsMainChatSystemNotice("Your auction of Linen Cloth has expired.", _G.issecretvalue), "matches auction expired")
+		assertTrue(Router.IsMainChatSystemNotice("Your auction of Linen Cloth has been cancelled by the seller.", _G.issecretvalue), "matches auction cancelled")
+		assertTrue(Router.IsMainChatSystemNotice("Verkauft: Linen Cloth.", _G.issecretvalue, { auctionSold = "Verkauft: %s." }), "matches localized auctionSold format")
 		assertFalse(Router.IsMainChatSystemNotice("You receive loot: [Linen Cloth].", _G.issecretvalue), "ignores unrelated system text")
 		assertFalse(Router.IsMainChatSystemNotice(secretStr, _G.issecretvalue), "secret system text returns false safely")
 
@@ -7667,6 +7673,25 @@ runTest("Router + Init: mirrors /who, /roll, and /played CHAT_MSG_SYSTEM results
 		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", secretPlayed)
 		assertEqual(#scrollFrame.messages, mainCountBefore + 2, "armed by RequestTimePlayed mirrors secret /played to Main Chat")
 		assertEqual(scrollFrame.messages[#scrollFrame.messages], secretPlayed)
+
+		-- Auction House notices mirror to Main Chat in Split Utility mode and when viewing another channel (e.g. GUILD), without duplicating when showUtilityInMain is active
+		local preAhMain = #scrollFrame.messages
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Linen Cloth.")
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "You won an auction for [Linen Cloth]")
+		assertEqual(#scrollFrame.messages, preAhMain + 2, "auction sold & won mirror to Main Chat in Split Utility mode")
+		assertTrue(string.find(scrollFrame.messages[preAhMain + 1], "buyer has been found", 1, true) ~= nil)
+		assertTrue(string.find(scrollFrame.messages[preAhMain + 2], "won an auction", 1, true) ~= nil)
+
+		testNs:SetSplitUtilityWindow(false)
+		testNs:SelectChannel("GUILD")
+		local preGuildAhMain = #scrollFrame.messages
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "You won an auction for [Runecloth]")
+		assertEqual(#scrollFrame.messages, preGuildAhMain + 1, "auction won mirrors when viewing GUILD")
+
+		testNs:SelectChannel("HOME")
+		local preHomeAhMain = #scrollFrame.messages
+		testNs:HandleChatEvent("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Runecloth.")
+		assertEqual(#scrollFrame.messages, preHomeAhMain + 1, "auction sold appears once (no duplicate) when Utility is already shown in HOME")
 	end)
 
 	_G.CreateFrame = savedCreateFrame

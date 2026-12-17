@@ -412,7 +412,7 @@ function Router.ExtractWhisperError(text, playerRealm, isSecretFn, formats)
 	return nil, nil
 end
 
---- Detect interactive system chat lines (/who results, /roll, /played) that should also echo into the main chat pane.
+--- Detect interactive/important system chat lines (/who results, /roll, /played, Auction House notices) that should also echo into the main chat pane.
 function Router.IsMainChatSystemNotice(text, isSecretFn, formats)
 	if checkSecret(isSecretFn, text) or type(text) ~= "string" or text == "" then
 		return false
@@ -454,6 +454,26 @@ function Router.IsMainChatSystemNotice(text, isSecretFn, formats)
 		or matchesGlobalFmt(formats.timePlayedLevel, "TIME_PLAYED_LEVEL")
 		or string_match(text, "^Total time played:")
 		or string_match(text, "^Time played this level:")
+	then
+		return true
+	end
+
+	if matchesGlobalFmt(formats.auctionSold, "ERR_AUCTION_SOLD_S")
+		or matchesGlobalFmt(formats.auctionWon, "ERR_AUCTION_WON_S")
+		or matchesGlobalFmt(formats.auctionOutbid, "ERR_AUCTION_OUTBID_S")
+		or matchesGlobalFmt(formats.auctionExpired, "ERR_AUCTION_EXPIRED_S")
+		or matchesGlobalFmt(formats.auctionRemovedBySeller, "ERR_AUCTION_REMOVED_S")
+		or matchesGlobalFmt(formats.auctionStarted, "ERR_AUCTION_STARTED")
+		or matchesGlobalFmt(formats.auctionRemoved, "ERR_AUCTION_REMOVED")
+		or matchesGlobalFmt(formats.auctionBidPlaced, "ERR_AUCTION_BID_PLACED")
+		or string_match(text, "^A buyer has been found for your auction of .+")
+		or string_match(text, "^You won an auction for .+")
+		or string_match(text, "^You have been outbid on .+")
+		or string_match(text, "^Your auction of .+ has expired%.?$")
+		or string_match(text, "^Your auction of .+ has been cancelled")
+		or string_match(text, "^Auction created%.?$")
+		or string_match(text, "^Auction cancelled%.?$")
+		or string_match(text, "^Bid accepted%.?$")
 	then
 		return true
 	end
