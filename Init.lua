@@ -4494,6 +4494,104 @@ function ns:GetSendTargetsForView(viewId)
 	return out
 end
 
+function ns:FindParentGroupForSidebarId(sidebarId)
+	if ns.IsSecret(sidebarId) or type(sidebarId) ~= "string" or sidebarId == "" then
+		return nil
+	end
+	local splitUtility = self:IsSplitUtilityWindow()
+	local isWorldKey = (string.sub(sidebarId, 1, 6) == "WORLD:")
+	for _, grp in ipairs(self:GetCustomGroups()) do
+		if grp and grp.id and not self:IsChannelHidden(grp.id) and type(grp.channels) == "table" then
+			local ch = grp.channels
+			if sidebarId == "GUILD" and ch.GUILD == true then
+				return grp.id
+			elseif sidebarId == "PARTY_RAID" and (ch.PARTY == true or ch.RAID == true or ch.PARTY_RAID == true) then
+				return grp.id
+			elseif sidebarId == "SAY_YELL" and (ch.SAY == true or ch.YELL == true or ch.SAY_YELL == true) then
+				return grp.id
+			elseif sidebarId == "UTILITY" and not splitUtility and ch.UTILITY == true then
+				return grp.id
+			elseif ch[sidebarId] == true then
+				return grp.id
+			elseif isWorldKey and ch.WORLD == true then
+				return grp.id
+			end
+		end
+	end
+	return nil
+end
+
+function ns:GetTabCycleDMTargets()
+	local out = {}
+	if not self.sidebar or type(self.sidebar.dmOrder) ~= "table" or type(self.sidebar.activeDMs) ~= "table" then
+		return out
+	end
+	for _, cid in ipairs(self.sidebar.dmOrder) do
+		if type(cid) == "string" and cid ~= "WHISPER:SECRET" and cid ~= "BN:SECRET" then
+			local dm = self.sidebar.activeDMs[cid]
+			if dm then
+				if string.sub(cid, 1, 8) == "WHISPER:" then
+					local display = dm.displayName or string.sub(cid, 9)
+					table.insert(out, {
+						channelId = cid,
+						chatType = "WHISPER",
+						target = display,
+						label = display,
+					})
+				elseif string.sub(cid, 1, 3) == "BN:" then
+					local bnetID = dm.bnetID or tonumber(string.sub(cid, 4)) or string.sub(cid, 4)
+					local display = dm.displayName or tostring(bnetID)
+					table.insert(out, {
+						channelId = cid,
+						chatType = "BN_WHISPER",
+						bnetID = bnetID,
+						target = display,
+						label = display .. " (BN)",
+					})
+				end
+			end
+		end
+	end
+	return out
+end
+
+function ns:GetTabCycleTargets(viewId)
+	if self.worldDrawerOpen then
+		local out = {}
+		for _, wid in ipairs(self.worldChannelsOrder or {}) do
+			local info = self:GetWorldChannelInfo(wid)
+			if info and type(info.index) == "number" and info.index > 0 then
+				table.insert(out, {
+					chatType = "CHANNEL",
+					target = info.index,
+					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+				})
+			end
+		end
+		return out
+	end
+
+	local targetView = viewId or self.selectedView or "HOME"
+	if targetView == "HOME" or targetView == "UTILITY" then
+		return self:GetSendTargetsForView("HOME")
+	elseif type(targetView) == "string" and string.sub(targetView, 1, 6) == "GROUP:" then
+		return self:GetSendTargetsForView(targetView)
+	end
+
+	local parentGroup = self:FindParentGroupForSidebarId(targetView)
+	if parentGroup then
+		return self:GetSendTargetsForView(parentGroup)
+	end
+
+	if targetView == "GUILD" or targetView == "PARTY_RAID" or targetView == "SAY_YELL"
+		or (type(targetView) == "string" and string.sub(targetView, 1, 7) == "CUSTOM:" and self:IsCustomChannelInHome(targetView))
+	then
+		return self:GetSendTargetsForView("HOME")
+	end
+
+	return {}
+end
+
 local function sortSidebarChannelDefs(defs)
 	table.sort(defs, function(a, b)
 		local la = string.lower((a and (a.label or a.id)) or "")

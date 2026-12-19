@@ -515,26 +515,28 @@ function InputBar:Create(parent, addon)
 	end)
 
 	editBox:SetScript("OnTabPressed", function()
-		if not self.autoCompleteVisible or #self.autoCompleteMatches == 0 then
+		if self.autoCompleteVisible and #self.autoCompleteMatches > 0 then
+			if #self.autoCompleteMatches == 1 then
+				self:CommitAutoCompleteCandidate(self.autoCompleteMatches[1])
+				return
+			end
+			local reverse = IsShiftKeyDown and IsShiftKeyDown()
+			if reverse then
+				self.autoCompleteIndex = self.autoCompleteIndex - 1
+				if self.autoCompleteIndex < 1 then
+					self.autoCompleteIndex = #self.autoCompleteMatches
+				end
+			else
+				self.autoCompleteIndex = self.autoCompleteIndex + 1
+				if self.autoCompleteIndex > #self.autoCompleteMatches then
+					self.autoCompleteIndex = 1
+				end
+			end
+			self:RefreshAutoCompleteHighlight()
 			return
 		end
-		if #self.autoCompleteMatches == 1 then
-			self:CommitAutoCompleteCandidate(self.autoCompleteMatches[1])
-			return
-		end
-		local reverse = IsShiftKeyDown and IsShiftKeyDown()
-		if reverse then
-			self.autoCompleteIndex = self.autoCompleteIndex - 1
-			if self.autoCompleteIndex < 1 then
-				self.autoCompleteIndex = #self.autoCompleteMatches
-			end
-		else
-			self.autoCompleteIndex = self.autoCompleteIndex + 1
-			if self.autoCompleteIndex > #self.autoCompleteMatches then
-				self.autoCompleteIndex = 1
-			end
-		end
-		self:RefreshAutoCompleteHighlight()
+		local reverse = IsShiftKeyDown and IsShiftKeyDown() and true or false
+		self:CycleTarget(reverse)
 	end)
 
 	editBox:SetScript("OnKeyDown", function(_, key)
@@ -2014,6 +2016,115 @@ function InputBar:SyncNativeBoxTargetForLockdown(target)
 	-- Zero-taint policy: never write chatType/stickyType/tellTarget attributes on ChatFrame1EditBox,
 	-- so Blizzard's ReplyTell and UpdateHeader remain untainted during and after BGs.
 	return false
+end
+
+function InputBar:CycleTarget(reverse)
+	self:HideTargetDropdown()
+	local cur = self.target
+	if not cur then
+		return false
+	end
+
+	local isSecret = self.addon and self.addon.IsSecret
+	local function safeEqStrCI(a, b)
+		if isSecret and (isSecret(a) or isSecret(b)) then
+			return false
+		end
+		if type(a) ~= "string" or type(b) ~= "string" then
+			return false
+		end
+		return string.lower(a) == string.lower(b)
+	end
+
+	if cur.chatType == "WHISPER" or cur.chatType == "BN_WHISPER" then
+		local opts = self.addon and self.addon.GetTabCycleDMTargets and self.addon:GetTabCycleDMTargets() or {}
+		if #opts == 0 then
+			return false
+		end
+		local curIdx = nil
+		for i, opt in ipairs(opts) do
+			if opt.chatType == cur.chatType then
+				if opt.chatType == "BN_WHISPER" then
+					if (opt.bnetID ~= nil and cur.bnetID ~= nil and opt.bnetID == cur.bnetID)
+						or safeEqStrCI(opt.label, cur.label)
+					then
+						curIdx = i
+						break
+					end
+				elseif safeEqStrCI(opt.target, cur.target) then
+					curIdx = i
+					break
+				end
+			end
+		end
+		if #opts == 1 and curIdx == 1 then
+			return false
+		end
+		local nextIdx
+		if not curIdx then
+			nextIdx = reverse and #opts or 1
+		elseif reverse then
+			nextIdx = curIdx - 1
+			if nextIdx < 1 then
+				nextIdx = #opts
+			end
+		else
+			nextIdx = curIdx + 1
+			if nextIdx > #opts then
+				nextIdx = 1
+			end
+		end
+		local nextOpt = opts[nextIdx]
+		self:SetTarget(nextOpt.chatType, nextOpt.target, nextOpt.bnetID, nextOpt.label, false)
+		if nextOpt.channelId and self.addon and self.addon.SwitchViewOnly then
+			self.addon:SwitchViewOnly(nextOpt.channelId)
+			self:UpdatePill()
+		end
+		return true
+	end
+
+	if cur.chatType == "REPLY" then
+		return false
+	end
+
+	local opts = self.addon and self.addon.GetTabCycleTargets and self.addon:GetTabCycleTargets(self.currentViewId) or {}
+	if #opts == 0 then
+		return false
+	end
+	local curIdx = nil
+	for i, opt in ipairs(opts) do
+		if opt.chatType == cur.chatType then
+			if opt.chatType == "CHANNEL" then
+				if opt.target == cur.target then
+					curIdx = i
+					break
+				end
+			else
+				curIdx = i
+				break
+			end
+		end
+	end
+	if #opts == 1 and curIdx == 1 then
+		return false
+	end
+	local nextIdx
+	if not curIdx then
+		nextIdx = reverse and #opts or 1
+	elseif reverse then
+		nextIdx = curIdx - 1
+		if nextIdx < 1 then
+			nextIdx = #opts
+		end
+	else
+		nextIdx = curIdx + 1
+		if nextIdx > #opts then
+			nextIdx = 1
+		end
+	end
+	local nextOpt = opts[nextIdx]
+	self:SetTarget(nextOpt.chatType, nextOpt.target, nextOpt.bnetID, nextOpt.label, false)
+	return true
 end
 
 function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)

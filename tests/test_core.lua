@@ -15359,6 +15359,310 @@ runTest("Router + Config + Init + Sidebar + InputBar: individual World channel g
 		error(err, 2)
 	end
 end)
+runTest("UI/InputBar + Init: Tab/Shift+Tab cycles open DMs and grouping channels without clearing typed text", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedInCombat = _G.InCombatLockdown
+	local savedIsInGuild = _G.IsInGuild
+	local savedIsSecret = _G.issecretvalue
+	local savedIsShift = _G.IsShiftKeyDown
+	local savedChatFont = _G.ChatFontNormal
+	local savedGetChanList = _G.GetChannelList
+	local savedGetChanName = _G.GetChannelName
+	local savedTime = _G.time
+	local savedDB = _G.OysterChatDB
+
+	local shiftDown = false
+	local function makeTabWidget(wType, name)
+		local scripts = {}
+		local w = {
+			wType = wType,
+			name = name,
+			shown = true,
+			checked = false,
+			text = "",
+			focused = false,
+			points = {},
+			registeredClicks = {},
+		}
+		function w:SetAllPoints() end
+		function w:SetSize() end
+		function w:SetWidth() end
+		function w:SetHeight() end
+		function w:SetPoint(...) table.insert(self.points, { ... }) end
+		function w:ClearAllPoints() self.points = {} end
+		function w:SetMovable() end
+		function w:SetResizable() end
+		function w:SetClampedToScreen() end
+		function w:SetFrameStrata() end
+		function w:SetFrameLevel() end
+		function w:SetToplevel() end
+		function w:SetResizeBounds() end
+		function w:SetNormalTexture() end
+		function w:SetHighlightTexture() end
+		function w:SetPushedTexture() end
+		function w:SetBackdrop() end
+		function w:SetBackdropColor() end
+		function w:SetBackdropBorderColor() end
+		function w:EnableMouse() end
+		function w:EnableMouseWheel() end
+		function w:RegisterForDrag() end
+		function w:RegisterForClicks(...) self.registeredClicks = { ... } end
+		function w:RegisterEvent() end
+		function w:SetAutoFocus() end
+		function w:SetFontObject() end
+		function w:SetHistoryLines() end
+		function w:SetTextInsets() end
+		function w:SetMaxLetters() end
+		function w:SetCountInvisibleLetters() end
+		function w:SetAltArrowKeyMode() end
+		function w:SetJustifyH() end
+		function w:SetSpacing() end
+		function w:SetFading() end
+		function w:SetMaxLines() end
+		function w:SetIndentedWordWrap() end
+		function w:SetHyperlinksEnabled() end
+		function w:SetInsertMode() end
+		function w:Clear() end
+		function w:AddMessage() end
+		function w:AddHistoryLine() end
+		function w:ScrollToBottom() end
+		function w:AtBottom() return true end
+		function w:SetFocus() self.focused = true end
+		function w:ClearFocus() self.focused = false end
+		function w:HasFocus() return self.focused end
+		function w:SetScrollChild() end
+		function w:GetVerticalScrollRange() return 0 end
+		function w:SetVerticalScroll() end
+		function w:SetChecked(v) self.checked = v and true or false end
+		function w:GetChecked() return self.checked end
+		function w:SetText(t) self.text = t end
+		function w:GetText() return self.text end
+		function w:SetTextColor() end
+		function w:GetCursorPosition() return #self.text end
+		function w:SetCursorPosition() end
+		function w:Show() self.shown = true end
+		function w:Hide() self.shown = false end
+		function w:IsShown() return self.shown end
+		function w:IsMouseOver() return false end
+		function w:SetScript(ev, fn) scripts[ev] = fn end
+		function w:GetScript(ev) return scripts[ev] end
+		function w:CreateTexture()
+			return {
+				shown = true,
+				Show = function(s) s.shown = true end,
+				Hide = function(s) s.shown = false end,
+				IsShown = function(s) return s.shown end,
+				ClearAllPoints = function() end,
+				SetAllPoints = function() end,
+				SetPoint = function() end,
+				SetSize = function() end,
+				SetWidth = function() end,
+				SetHeight = function() end,
+				SetColorTexture = function() end,
+				SetTexture = function() end,
+				SetTexCoord = function() end,
+				SetBlendMode = function() end,
+				SetVertexColor = function() end,
+				SetDesaturated = function() end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						IsPlaying = function() return false end,
+						Play = function() end,
+						Stop = function() end,
+						CreateAnimation = function()
+							return { SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end }
+						end,
+					}
+				end,
+			}
+		end
+		function w:CreateFontString()
+			local fs = { text = "", shown = true, points = {} }
+			function fs:SetPoint(...) table.insert(self.points, { ... }) end
+			function fs:ClearAllPoints() self.points = {} end
+			function fs:SetJustifyH() end
+			function fs:SetWordWrap() end
+			function fs:SetTextColor() end
+			function fs:SetText(t) self.text = t end
+			function fs:GetText() return self.text end
+			function fs:GetStringWidth() return 80 end
+			function fs:Show() self.shown = true end
+			function fs:Hide() self.shown = false end
+			return fs
+		end
+		return w
+	end
+
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.IsInGuild = function() return true end
+	_G.issecretvalue = function() return false end
+	_G.IsShiftKeyDown = function() return shiftDown end
+	_G.ChatFontNormal = {}
+	_G.time = function() return 9000 end
+	_G.OysterChatDB = nil
+	_G.GetChannelList = function()
+		return 1, "General - Stormwind City", false, 2, "Trade - City", false
+	end
+	_G.GetChannelName = function(n)
+		if n == 1 then return 1, "General - Stormwind City" end
+		if n == 2 then return 2, "Trade - City" end
+		return 0, nil
+	end
+	_G.CreateFrame = function(wType, name)
+		return makeTabWidget(wType, name)
+	end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+			UI = {},
+		}
+		for _, path in ipairs({ "UI/MainFrame.lua", "UI/Sidebar.lua", "UI/MessagePane.lua", "UI/InputBar.lua", "UI/UtilityFrame.lua", "Init.lua" }) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:RefreshJoinedChannels()
+
+		local box = testNs.inputBar.editBox
+		local onTab = box:GetScript("OnTabPressed")
+
+		-- 1. Whisper / DM Tab-cycling (2 WoW whispers + 1 Battle.net whisper) preserves typed text
+		testNs.sidebar:EnsureDM("WHISPER:Alice", "Alice", false, nil, 100)
+		testNs.sidebar:EnsureDM("BN:42", "BobBN", true, 42, 200)
+		testNs.sidebar:EnsureDM("WHISPER:Cara", "Cara", false, nil, 300)
+		-- dmOrder is most-recent first: Cara, BobBN (BN), Alice
+		testNs:SelectChannel("WHISPER:Cara")
+		box:SetText("still typing this")
+		shiftDown = false
+
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "BN_WHISPER")
+		assertEqual(testNs.inputBar.target.bnetID, 42)
+		assertEqual(testNs.selectedView, "BN:42")
+		assertEqual(box:GetText(), "still typing this", "Tab keeps typed DM text")
+
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
+		assertEqual(testNs.inputBar.target.target, "Alice")
+		assertEqual(testNs.selectedView, "WHISPER:Alice")
+		assertEqual(box:GetText(), "still typing this")
+
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
+		assertEqual(testNs.inputBar.target.target, "Cara", "Tab wraps back to most recent DM")
+		assertEqual(box:GetText(), "still typing this")
+
+		shiftDown = true
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "WHISPER")
+		assertEqual(testNs.inputBar.target.target, "Alice", "Shift+Tab reverses DM cycle")
+		assertEqual(box:GetText(), "still typing this")
+		shiftDown = false
+
+		-- 2. Channel Tab-cycling in HOME child channel (PARTY_RAID) preserves typed text
+		testNs:SelectChannel("PARTY_RAID")
+		testNs.inputBar:SetTarget("PARTY", nil, nil, "Party", false)
+		box:SetText("lol that's great")
+
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "RAID")
+		assertEqual(box:GetText(), "lol that's great", "Tab keeps typed channel text")
+
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "SAY")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "YELL")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "GUILD")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "PARTY", "Tab wraps through Home channels back to Party")
+		assertEqual(box:GetText(), "lol that's great")
+
+		shiftDown = true
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "Shift+Tab reverses Home channel cycle")
+		shiftDown = false
+
+		-- 3. Custom Channel Grouping cycling (/1 General, /raid, /yell) from group view & child view
+		local opsGrp = testNs:SaveCustomGroup(nil, "Ops", {
+			["WORLD:GENERAL"] = true,
+			RAID = true,
+			YELL = true,
+		})
+		testNs:SelectChannel(opsGrp.id)
+		testNs.inputBar:SetTarget("RAID", nil, nil, "Raid", false)
+		box:SetText("pulling in 3")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "YELL")
+		assertEqual(box:GetText(), "pulling in 3")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 1)
+		assertEqual(box:GetText(), "pulling in 3")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "RAID")
+
+		testNs:SelectChannel("WORLD:GENERAL")
+		box:SetText("from child view")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "RAID", "cycling from WORLD:GENERAL uses parent Ops grouping")
+		assertEqual(box:GetText(), "from child view")
+
+		-- 4. World / Trade drawer cycles joined World channels (#1 General, #2 Trade)
+		testNs:SetWorldDrawerOpen(true)
+		testNs.inputBar:SetTarget("CHANNEL", 1, nil, "Channel 1 (General)", false)
+		box:SetText("wtb portal")
+		onTab()
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 2)
+		assertEqual(box:GetText(), "wtb portal")
+		onTab()
+		assertEqual(testNs.inputBar.target.target, 1)
+		testNs:SetWorldDrawerOpen(false)
+
+		-- 5. Whisper autocomplete still takes precedence when visible
+		testNs:SelectChannel("HOME")
+		testNs.inputBar:SetTarget("GUILD", nil, nil, "Guild", false)
+		testNs.inputBar.autoCompleteVisible = true
+		testNs.inputBar.autoCompleteMatches = {
+			{ name = "Alice", label = "Alice" },
+			{ name = "Alvin", label = "Alvin" },
+		}
+		testNs.inputBar.autoCompleteIndex = 1
+		testNs.inputBar.RefreshAutoCompleteHighlight = function() end
+		onTab()
+		assertEqual(testNs.inputBar.autoCompleteIndex, 2, "autocomplete advances index instead of cycling target")
+		assertEqual(testNs.inputBar.target.chatType, "GUILD", "target unchanged while autocomplete is open")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.InCombatLockdown = savedInCombat
+	_G.IsInGuild = savedIsInGuild
+	_G.issecretvalue = savedIsSecret
+	_G.IsShiftKeyDown = savedIsShift
+	_G.ChatFontNormal = savedChatFont
+	_G.GetChannelList = savedGetChanList
+	_G.GetChannelName = savedGetChanName
+	_G.time = savedTime
+	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
