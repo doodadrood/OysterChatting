@@ -354,7 +354,7 @@ function InputBar:Create(parent, addon)
 	end)
 	pill:SetScript("OnEnter", function(btn)
 		local targets = addon and addon.GetSendTargetsForView and addon:GetSendTargetsForView(self.currentViewId)
-		local hasTargets = type(targets) == "table" and #targets >= 2
+		local hasTargets = self:HasSelectableTargets(targets)
 		if (hasTargets or self.inChatLockdown) and GameTooltip and GameTooltip.SetOwner then
 			GameTooltip:SetOwner(btn, "ANCHOR_TOPLEFT")
 			if hasTargets then
@@ -1814,7 +1814,7 @@ function InputBar:SyncTargetFromNativeBox(nativeBox)
 			label = parsed.label or parsed.chatType,
 		}
 	end
-	if type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+	if not (self.addon and self.addon.worldDrawerOpen) and type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
 		self.lastGroupTargets = self.lastGroupTargets or {}
 		self.lastGroupTargets[self.currentViewId] = {
 			chatType = self.target.chatType,
@@ -2146,7 +2146,7 @@ function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
 			label = label or chatType,
 		}
 	end
-	if type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+	if not (self.addon and self.addon.worldDrawerOpen) and type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
 		self.lastGroupTargets = self.lastGroupTargets or {}
 		self.lastGroupTargets[self.currentViewId] = {
 			chatType = self.target.chatType,
@@ -2189,7 +2189,7 @@ function InputBar:ApplyParsedTarget(parsed)
 			label = parsed.label or parsed.chatType,
 		}
 	end
-	if type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
+	if not (self.addon and self.addon.worldDrawerOpen) and type(self.currentViewId) == "string" and string.sub(self.currentViewId, 1, 6) == "GROUP:" then
 		self.lastGroupTargets = self.lastGroupTargets or {}
 		self.lastGroupTargets[self.currentViewId] = {
 			chatType = self.target.chatType,
@@ -2790,13 +2790,26 @@ function InputBar:HideTargetDropdown()
 	end
 end
 
+function InputBar:HasSelectableTargets(targets)
+	if type(targets) ~= "table" or #targets == 0 then
+		return false
+	end
+	if #targets >= 2 then
+		return true
+	end
+	local opt = targets[1]
+	local cur = self.target or {}
+	local isSame = (opt.chatType == cur.chatType) and (opt.chatType ~= "CHANNEL" or opt.target == cur.target)
+	return not isSame
+end
+
 function InputBar:ToggleTargetDropdown()
 	if self.targetDropdownVisible then
 		self:HideTargetDropdown()
 		return
 	end
 	local targets = self.addon and self.addon.GetSendTargetsForView and self.addon:GetSendTargetsForView(self.currentViewId)
-	if type(targets) ~= "table" or #targets < 2 then
+	if not self:HasSelectableTargets(targets) then
 		if self.editBox and self.editBox.SetFocus then
 			self.editBox:SetFocus()
 		end

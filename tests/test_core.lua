@@ -15645,6 +15645,73 @@ runTest("UI/InputBar + Init: Tab/Shift+Tab cycles open DMs and grouping channels
 		onTab()
 		assertEqual(testNs.inputBar.autoCompleteIndex, 2, "autocomplete advances index instead of cycling target")
 		assertEqual(testNs.inputBar.target.chatType, "GUILD", "target unchanged while autocomplete is open")
+		testNs.inputBar.autoCompleteVisible = false
+
+		-- 6. World / Trade drawer pill dropdown lists joined World channels and selects Trade/General
+		testNs:SelectChannel(opsGrp.id)
+		testNs.inputBar:SetTarget("RAID", nil, nil, "Raid", false)
+		testNs:SetWorldDrawerOpen(true)
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Raid] >", "pill updates immediately when opening World / Trade drawer")
+
+		testNs.inputBar.pill:GetScript("OnClick")(testNs.inputBar.pill, "LeftButton")
+		assertTrue(testNs.inputBar.targetDropdownVisible, "clicking pill in World / Trade opens channel dropdown")
+		local worldOpts = {}
+		local tradeRow = nil
+		for _, r in ipairs(testNs.inputBar.targetDropdownRows) do
+			if r:IsShown() and r.targetOpt then
+				table.insert(worldOpts, r.targetOpt.label)
+				if r.targetOpt.chatType == "CHANNEL" and r.targetOpt.target == 2 then
+					tradeRow = r
+				end
+			end
+		end
+		assertEqual(#worldOpts, 2, "World / Trade dropdown lists General and Trade")
+		assertNotNil(tradeRow, "Trade option present in World / Trade dropdown")
+
+		tradeRow:GetScript("OnClick")(tradeRow, "LeftButton")
+		assertFalse(testNs.inputBar.targetDropdownVisible, "selecting Trade closes dropdown")
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 2)
+		assertEqual(testNs.inputBar.pillText:GetText(), "[Channel 2 (Trade)] >")
+		assertTrue(box:HasFocus(), "editBox focused after selecting Trade")
+
+		-- Selecting a World channel does not overwrite underlying custom group's remembered target
+		testNs:SetWorldDrawerOpen(false)
+		testNs:SelectChannel(opsGrp.id)
+		assertEqual(testNs.inputBar.target.chatType, "RAID", "custom group kept its Raid target")
+
+		-- Single joined World channel (e.g. only General outside a city):
+		-- clicking [Guild] still opens dropdown so user can switch to General;
+		-- clicking [Channel 1 (General)] focuses editBox directly.
+		_G.GetChannelList = function()
+			return 1, "General - Elwynn Forest", false
+		end
+		_G.GetChannelName = function(n)
+			if n == 1 then return 1, "General - Elwynn Forest" end
+			return 0, nil
+		end
+		testNs:RefreshJoinedChannels()
+		testNs:SelectChannel("HOME")
+		testNs.inputBar:SetTarget("GUILD", nil, nil, "Guild", false)
+		testNs:SetWorldDrawerOpen(true)
+		box:ClearFocus()
+		testNs.inputBar.pill:GetScript("OnClick")(testNs.inputBar.pill, "LeftButton")
+		assertTrue(testNs.inputBar.targetDropdownVisible, "single World channel still opens dropdown when current target differs")
+		local genRow = testNs.inputBar.targetDropdownRows[1]
+		assertNotNil(genRow and genRow.targetOpt)
+		assertEqual(genRow.targetOpt.target, 1)
+		genRow:GetScript("OnClick")(genRow, "LeftButton")
+		assertEqual(testNs.inputBar.target.chatType, "CHANNEL")
+		assertEqual(testNs.inputBar.target.target, 1)
+
+		box:ClearFocus()
+		testNs.inputBar.pill:GetScript("OnClick")(testNs.inputBar.pill, "LeftButton")
+		assertFalse(testNs.inputBar.targetDropdownVisible, "single World channel skips dropdown when already active")
+		assertTrue(box:HasFocus(), "clicking already-active single World channel focuses editBox")
+
+		-- Closing World / Trade drawer hides any open dropdown
+		testNs:SetWorldDrawerOpen(false)
+		assertFalse(testNs.inputBar.targetDropdownVisible)
 	end)
 
 	_G.CreateFrame = savedCreateFrame

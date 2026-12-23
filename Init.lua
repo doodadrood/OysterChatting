@@ -2795,6 +2795,9 @@ end
 
 function ns:SetWorldDrawerOpen(isOpen, skipClearUnreads)
 	self.worldDrawerOpen = isOpen and true or false
+	if self.inputBar and self.inputBar.HideTargetDropdown then
+		self.inputBar:HideTargetDropdown()
+	end
 	if ns.UI.MainFrame and ns.UI.MainFrame.SetWorldDrawerOpen then
 		ns.UI.MainFrame:SetWorldDrawerOpen(self.worldDrawerOpen)
 	end
@@ -2823,6 +2826,9 @@ function ns:SetWorldDrawerOpen(isOpen, skipClearUnreads)
 		if not skipClearUnreads and not self.combatDrawerOpen then
 			self:ClearUnreadsForView(self.selectedView or "HOME")
 		end
+	end
+	if self.inputBar and self.inputBar.UpdatePill then
+		self.inputBar:UpdatePill()
 	end
 end
 
@@ -4418,7 +4424,18 @@ end
 
 function ns:GetSendTargetsForView(viewId)
 	if self.worldDrawerOpen then
-		return {}
+		local out = {}
+		for _, wid in ipairs(self.worldChannelsOrder or {}) do
+			local info = self:GetWorldChannelInfo(wid)
+			if info and type(info.index) == "number" and info.index > 0 then
+				table.insert(out, {
+					chatType = "CHANNEL",
+					target = info.index,
+					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
+				})
+			end
+		end
+		return out
 	end
 	local targetView = viewId or self.selectedView or "HOME"
 	local out = {}
@@ -4557,18 +4574,7 @@ end
 
 function ns:GetTabCycleTargets(viewId)
 	if self.worldDrawerOpen then
-		local out = {}
-		for _, wid in ipairs(self.worldChannelsOrder or {}) do
-			local info = self:GetWorldChannelInfo(wid)
-			if info and type(info.index) == "number" and info.index > 0 then
-				table.insert(out, {
-					chatType = "CHANNEL",
-					target = info.index,
-					label = "Channel " .. info.index .. " (" .. (info.name or info.index) .. ")",
-				})
-			end
-		end
-		return out
+		return self:GetSendTargetsForView(viewId)
 	end
 
 	local targetView = viewId or self.selectedView or "HOME"
