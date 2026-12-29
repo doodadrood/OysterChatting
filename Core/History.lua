@@ -57,6 +57,26 @@ local function copyColor(isSecretFn, color)
 	return { r = r, g = g, b = b }
 end
 
+local function copyReactions(isSecretFn, reactions)
+	if reactions == nil or checkSecret(isSecretFn, reactions) or type(reactions) ~= "table" then
+		return nil
+	end
+	local copy = nil
+	for k, v in pairs(reactions) do
+		if not checkSecret(isSecretFn, k)
+			and not checkSecret(isSecretFn, v)
+			and type(k) == "string"
+			and k ~= ""
+			and type(v) == "string"
+			and v ~= ""
+		then
+			copy = copy or {}
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
 local function copyRecord(record)
 	if type(record) ~= "table" then
 		return nil
@@ -75,6 +95,7 @@ local function copyRecord(record)
 		lineID = record.lineID,
 		isCensored = record.isCensored,
 		clubMsgKey = record.clubMsgKey,
+		rxKey = record.rxKey,
 	}
 	if type(record.color) == "table" then
 		copy.color = {
@@ -82,6 +103,16 @@ local function copyRecord(record)
 			g = record.color.g,
 			b = record.color.b,
 		}
+	end
+	if type(record.reactions) == "table" then
+		local rCopy = nil
+		for k, v in pairs(record.reactions) do
+			if type(k) == "string" and k ~= "" and type(v) == "string" and v ~= "" then
+				rCopy = rCopy or {}
+				rCopy[k] = v
+			end
+		end
+		copy.reactions = rCopy
 	end
 	return copy
 end
@@ -139,6 +170,8 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 	local lineID = entry.lineID
 	local isCensored = entry.isCensored
 	local clubMsgKey = entry.clubMsgKey
+	local rxKey = entry.rxKey
+	local rawReactions = entry.reactions
 
 	if checkSecret(isSecretFn, text)
 		or checkSecret(isSecretFn, author)
@@ -153,6 +186,7 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 		or checkSecret(isSecretFn, lineID)
 		or checkSecret(isSecretFn, isCensored)
 		or checkSecret(isSecretFn, clubMsgKey)
+		or checkSecret(isSecretFn, rxKey)
 	then
 		return nil
 	end
@@ -190,6 +224,9 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 	if clubMsgKey ~= nil and type(clubMsgKey) ~= "string" then
 		return nil
 	end
+	if rxKey ~= nil and type(rxKey) ~= "string" then
+		return nil
+	end
 
 	local colorCopy = nil
 	if rawColor ~= nil then
@@ -201,6 +238,8 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 			return nil
 		end
 	end
+
+	local reactionsCopy = copyReactions(isSecretFn, rawReactions)
 
 	return {
 		ts = ts,
@@ -217,6 +256,8 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 		lineID = lineID,
 		isCensored = isCensored or nil,
 		clubMsgKey = clubMsgKey,
+		rxKey = rxKey,
+		reactions = reactionsCopy,
 	}
 end
 
@@ -684,6 +725,124 @@ function History:UpdateTextByLineID(lineID, newText)
 	end
 
 	return updatedCount, changedChannels
+end
+
+--- Find the most recent stored record matching rxKey in channelId.
+--- Prefers exact targetTs match when provided.
+function History:FindEntryByRxKey(channelId, rxKey, targetTs)
+	if not isValidChannelId(self.isSecretFn, channelId)
+		or checkSecret(self.isSecretFn, rxKey)
+		or type(rxKey) ~= "string"
+		or rxKey == ""
+		or checkSecret(self.isSecretFn, targetTs)
+	then
+		return nil
+	end
+	local list = self.storage[channelId]
+	if type(list) ~= "table" then
+		return nil
+	end
+	local hasTs = (type(targetTs) == "number" and targetTs > 0)
+	local fallback = nil
+	for i = #list, 1, -1 do
+		local rec = list[i]
+		if type(rec) == "table" and rec.rxKey == rxKey then
+			if hasTs and rec.ts == targetTs then
+				return copyRecord(rec)
+			end
+			if not fallback then
+				fallback = rec
+			end
+		end
+	end
+	return fallback and copyRecord(fallback) or nil
+end
+
+--- Set or clear a single user's reaction on the matching message across candidate channelIds.
+--- Enforces one reaction per reactorName per message.
+--- Returns matchedChannelId, recordCopy (or nil).
+function History:SetReaction(channelIds, rxKey, reactorName, reactionId, targetTs)
+	if type(channelIds) ~= "table"
+		or checkSecret(self.isSecretFn, rxKey)
+		or type(rxKey) ~= "string"
+		or rxKey == ""
+		or checkSecret(self.isSecretFn, reactorName)
+		or type(reactorName) ~= "string"
+		or reactorName == ""
+		or checkSecret(self.isSecretFn, reactionId)
+		or (reactionId ~= nil and (type(reactionId) ~= "string" or reactionId == ""))
+		or checkSecret(self.isSecretFn, targetTs)
+	then
+		return nil, nil
+	end
+
+	local hasTs = (type(targetTs) == "number" and targetTs > 0)
+	local matchedChannel = nil
+	local matchedRec = nil
+
+	-- First pass: exact (rxKey, ts) match if targetTs is supplied.
+	if hasTs then
+		for _, channelId in ipairs(channelIds) do
+			if isValidChannelId(self.isSecretFn, channelId) then
+				local list = self.storage[channelId]
+				if type(list) == "table" then
+					for i = #list, 1, -1 do
+						local rec = list[i]
+						if type(rec) == "table" and rec.rxKey == rxKey and rec.ts == targetTs then
+							matchedChannel = channelId
+							matchedRec = rec
+							break
+						end
+					end
+				end
+			end
+			if matchedRec then
+				break
+			end
+		end
+	end
+
+	-- Second pass: newest rxKey match across candidate channels.
+	if not matchedRec then
+		for _, channelId in ipairs(channelIds) do
+			if isValidChannelId(self.isSecretFn, channelId) then
+				local list = self.storage[channelId]
+				if type(list) == "table" then
+					for i = #list, 1, -1 do
+						local rec = list[i]
+						if type(rec) == "table" and rec.rxKey == rxKey then
+							matchedChannel = channelId
+							matchedRec = rec
+							break
+						end
+					end
+				end
+			end
+			if matchedRec then
+				break
+			end
+		end
+	end
+
+	if not matchedRec then
+		return nil, nil
+	end
+
+	if reactionId == nil then
+		if type(matchedRec.reactions) == "table" then
+			matchedRec.reactions[reactorName] = nil
+			if next(matchedRec.reactions) == nil then
+				matchedRec.reactions = nil
+			end
+		end
+	else
+		if type(matchedRec.reactions) ~= "table" then
+			matchedRec.reactions = {}
+		end
+		matchedRec.reactions[reactorName] = reactionId
+	end
+
+	return matchedChannel, copyRecord(matchedRec)
 end
 
 ns.History = History

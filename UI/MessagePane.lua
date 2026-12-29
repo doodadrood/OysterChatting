@@ -22,6 +22,16 @@ local function configureScrollFrame(scrollFrame, addon)
 			end
 		end
 	end)
+	scrollFrame:SetScript("OnHyperlinkEnter", function(self, link, text)
+		if addon and addon.HandleHyperlinkEnter then
+			addon:HandleHyperlinkEnter(self, link, text)
+		end
+	end)
+	scrollFrame:SetScript("OnHyperlinkLeave", function(self, link, text)
+		if addon and addon.HandleHyperlinkLeave then
+			addon:HandleHyperlinkLeave(self, link, text)
+		end
+	end)
 	scrollFrame:EnableMouseWheel(true)
 	scrollFrame:SetScript("OnMouseWheel", function(self, delta)
 		if IsShiftKeyDown and IsShiftKeyDown() then

@@ -9,6 +9,7 @@
 ## X-Curse-Project-ID: 1848432
 
 Core/History.lua
+Core/Reactions.lua
 Core/Router.lua
 Core/ChannelOrganizer.lua
 Core/SlashParser.lua
@@ -17,6 +18,7 @@ Core/AutoComplete.lua
 UI/MainFrame.lua
 UI/Sidebar.lua
 UI/MessagePane.lua
+UI/ReactionPicker.lua
 UI/InputBar.lua
 UI/UtilityFrame.lua
 UI/Toast.lua

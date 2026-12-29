@@ -930,6 +930,15 @@ local RAID_ICON_TAGS = {
 	rt8 = 8, skull = 8,
 }
 
+local REACTION_BRACE_ICONS = {
+	thumbsup = 456032,
+	thumbsdown = 456031,
+	stronk = 236314,
+	confused = 575588,
+	bomb = 133715,
+	rip = 237272,
+}
+
 local EASTER_EGG_BRACE_ICONS = {
 	oyster = "Interface\\Icons\\INV_Misc_Shell_03",
 	clam = "Interface\\Icons\\INV_Misc_Shell_03",
@@ -950,7 +959,7 @@ local EASTER_EGG_BRACE_ICONS = {
 	rez = "Interface\\Icons\\Spell_Holy_Resurrection",
 	res = "Interface\\Icons\\Spell_Holy_Resurrection",
 	wipe = "Interface\\Icons\\Ability_Rogue_FeignDeath",
-	rip = "Interface\\Icons\\Ability_Rogue_FeignDeath",
+	dead = "Interface\\Icons\\Ability_Rogue_FeignDeath",
 	cheers = "Interface\\Icons\\INV_Drink_05",
 	beer = "Interface\\Icons\\INV_Drink_05",
 	drink = "Interface\\Icons\\INV_Drink_05",
@@ -978,6 +987,9 @@ local EASTER_EGG_WORD_ICONS = {
 }
 
 local function formatInlineChatIcon(texture)
+	if type(texture) == "number" then
+		return "|T" .. tostring(texture) .. ":0:0:0:0:64:64:4:60:4:60|t"
+	end
 	if string.find(texture, "UI-RaidTargetingIcon", 1, true) then
 		return "|T" .. texture .. ":0|t"
 	end
@@ -1003,6 +1015,10 @@ local function replaceIconsInPlainSegment(seg, enableEasterEggs)
 		local rtIdx = RAID_ICON_TAGS[key]
 		if rtIdx then
 			return formatInlineChatIcon("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. tostring(rtIdx))
+		end
+		local rxTex = REACTION_BRACE_ICONS[key]
+		if rxTex then
+			return formatInlineChatIcon(rxTex)
 		end
 		if enableEasterEggs then
 			local eggTex = EASTER_EGG_BRACE_ICONS[key]
@@ -1077,6 +1093,120 @@ function ns.ReplaceChatIcons(text, enableEasterEggs)
 		end
 	end
 	return table.concat(parts)
+end
+
+local function stripLocalRealmSuffix(name, realm)
+	if ns.IsSecret(name) or type(name) ~= "string" or name == "" then
+		return nil
+	end
+	if type(realm) == "string" and realm ~= "" then
+		local suffix = "-" .. realm
+		if #name > #suffix and string.sub(name, -#suffix) == suffix then
+			return string.sub(name, 1, #name - #suffix)
+		end
+	end
+	return name
+end
+
+local function hasSpace(str)
+	return type(str) == "string" and string.find(str, " ", 1, true) ~= nil
+end
+
+local function getLocalPlayerShortName(addon)
+	local realm = addon and addon.router and addon.router.playerRealm or ""
+	if addon and not ns.IsSecret(addon.cachedLocalPlayerFullName) and hasSpace(addon.cachedLocalPlayerFullName) then
+		return addon.cachedLocalPlayerFullName
+	end
+
+	local fallback = nil
+	local function tryCandidate(raw)
+		local clean = stripLocalRealmSuffix(raw, realm)
+		if not clean or clean == "" then
+			return nil
+		end
+		if hasSpace(clean) then
+			if addon then
+				addon.cachedLocalPlayerFullName = clean
+			end
+			return clean
+		end
+		if not fallback then
+			fallback = clean
+		end
+		return nil
+	end
+
+	if type(UnitGUID) == "function" and type(GetPlayerInfoByGUID) == "function" then
+		local okGuid, pGuid = pcall(UnitGUID, "player")
+		if okGuid and not ns.IsSecret(pGuid) and type(pGuid) == "string" and pGuid ~= "" then
+			local okInfo, _, _, _, _, _, infoName = pcall(GetPlayerInfoByGUID, pGuid)
+			if okInfo then
+				local resolved = tryCandidate(infoName)
+				if resolved then
+					return resolved
+				end
+			end
+		end
+	end
+
+	if type(GetUnitName) == "function" then
+		local okGu, guName = pcall(GetUnitName, "player", false)
+		if okGu then
+			local resolved = tryCandidate(guName)
+			if resolved then
+				return resolved
+			end
+		end
+	end
+
+	if type(UnitFullName) == "function" then
+		local okFn, fnName = pcall(UnitFullName, "player")
+		if okFn then
+			local resolved = tryCandidate(fnName)
+			if resolved then
+				return resolved
+			end
+		end
+	end
+
+	if type(UnitName) == "function" then
+		local okUn, uName = pcall(UnitName, "player")
+		if okUn then
+			local resolved = tryCandidate(uName)
+			if resolved then
+				return resolved
+			end
+		end
+	end
+
+	return fallback
+end
+
+local function formatReactionLinkParts(entry, tsStr, displayText)
+	if not ns.Reactions
+		or ns.IsSecret(entry.rxKey)
+		or type(entry.rxKey) ~= "string"
+		or entry.rxKey == ""
+		or ns.IsSecret(entry.channelId)
+		or type(entry.channelId) ~= "string"
+		or entry.channelId == ""
+	then
+		return tsStr, displayText, ""
+	end
+	local tsVal = (not ns.IsSecret(entry.ts) and type(entry.ts) == "number") and entry.ts or 0
+	local tsLinkData = "oysterts:" .. entry.rxKey .. "~" .. tostring(tsVal) .. "~" .. entry.channelId
+	local msgLinkData = "oystermsg:" .. entry.rxKey .. "~" .. tostring(tsVal) .. "~" .. entry.channelId
+	local wrappedTs = tsStr
+	if tsStr ~= "" then
+		local trimmedTs, trail = string.match(tsStr, "^(.-)(%s*)$")
+		wrappedTs = "|H" .. tsLinkData .. "|h" .. (trimmedTs or tsStr) .. "|h" .. (trail or "")
+	end
+	local wrappedText = ns.Reactions.WrapPlainSegments(displayText, msgLinkData, ns.IsSecret)
+	local badges = ""
+	if type(entry.reactions) == "table" then
+		badges = ns.Reactions.FormatBadges(entry.reactions, entry.channelId, entry.rxKey, tsVal, getLocalPlayerShortName(ns), ns.IsSecret)
+	end
+	return wrappedTs, wrappedText, badges
 end
 
 function ns.FormatEntry(entry)
@@ -1206,18 +1336,21 @@ function ns.FormatEntry(entry)
 	end
 
 	local displayText = ns.ReplaceChatIcons(entry.text, ns:IsChatIconEasterEggsEnabled())
+	local rxBadges = ""
+	tsStr, displayText, rxBadges = formatReactionLinkParts(entry, tsStr, displayText)
+	prefix = tsStr .. tagStr
 
 	if entry.event == "CHAT_MSG_TEXT_EMOTE" then
-		return prefix .. displayText
+		return prefix .. displayText .. rxBadges
 	elseif entry.event == "CHAT_MSG_MONSTER_EMOTE" or entry.event == "CHAT_MSG_RAID_BOSS_EMOTE" then
 		local body = formatMonsterEmoteText(displayText, author)
-		return prefix .. body
+		return prefix .. body .. rxBadges
 	elseif entry.event == "CHAT_MSG_EMOTE" then
 		if type(author) == "string" and author ~= "" then
 			local authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
-			return prefix .. authorDisplay .. " " .. displayText
+			return prefix .. authorDisplay .. " " .. displayText .. rxBadges
 		end
-		return prefix .. displayText
+		return prefix .. displayText .. rxBadges
 	end
 	if type(author) == "string" and author ~= "" then
 		local authorDisplay
@@ -1230,9 +1363,9 @@ function ns.FormatEntry(entry)
 		else
 			authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 		end
-		return prefix .. authorDisplay .. ": " .. displayText
+		return prefix .. authorDisplay .. ": " .. displayText .. rxBadges
 	end
-	return prefix .. displayText
+	return prefix .. displayText .. rxBadges
 end
 
 function ns:GetDMAutoDismissSeconds()
@@ -1564,7 +1697,12 @@ function ns:RenderActiveView()
 
 	entries = self:MergeWithVolatileClubHistory(entries, channelIds, limit)
 	entries = self:MergeWithVolatileSecrets(entries, channelIds, limit)
+	local sf = self.messagePane.GetScrollFrame and self.messagePane:GetScrollFrame() or nil
+	local prevOffset = (sf and sf.GetScrollOffset) and sf:GetScrollOffset() or 0
 	self.messagePane:RenderHistory(entries, ns.FormatEntry)
+	if prevOffset and prevOffset > 0 and sf and sf.SetScrollOffset then
+		sf:SetScrollOffset(prevOffset)
+	end
 end
 
 function ns:SelectChannel(channelId)
@@ -2378,9 +2516,393 @@ function ns:UncensorChatLineByID(lineID)
 	return false
 end
 
+function ns:IsChannelVisibleInSelectedView(channelId)
+	if ns.IsSecret(channelId) or type(channelId) ~= "string" or channelId == "" then
+		return false
+	end
+	local viewId = self.selectedView or "HOME"
+	if viewId == "HOME" then
+		local list = self:GetActiveHomeChannelIds()
+		for i = 1, #list do
+			if list[i] == channelId then
+				return true
+			end
+		end
+		return false
+	elseif viewId == "PARTY_RAID" then
+		return channelId == "PARTY" or channelId == "RAID"
+	elseif viewId == "SAY_YELL" then
+		return channelId == "SAY" or channelId == "YELL"
+	elseif type(viewId) == "string" and string.sub(viewId, 1, 6) == "GROUP:" then
+		local grp = self:GetCustomGroup(viewId)
+		return grp and type(grp.channels) == "table" and grp.channels[channelId] == true
+	end
+	return viewId == channelId
+end
+
+function ns:OpenReactionPickerForMessage(channelId, rxKey, ts)
+	if not self.history or not ns.UI or not ns.UI.ReactionPicker or not ns.UI.ReactionPicker.ShowForMessage then
+		return false
+	end
+	if ns.IsSecret(channelId) or ns.IsSecret(rxKey) or type(channelId) ~= "string" or type(rxKey) ~= "string" then
+		return false
+	end
+	local entry = self.history:FindEntryByRxKey(channelId, rxKey, ts)
+	if not entry then
+		return false
+	end
+	local selfShort = getLocalPlayerShortName(self)
+	local activeId = nil
+	if selfShort and type(entry.reactions) == "table" then
+		activeId = entry.reactions[selfShort]
+	end
+	return ns.UI.ReactionPicker:ShowForMessage({
+		channelId = channelId,
+		rxKey = rxKey,
+		ts = entry.ts or ts,
+		activeReactionId = activeId,
+		onSelect = function(reactionId)
+			self:ToggleReaction(channelId, rxKey, entry.ts or ts, reactionId)
+		end,
+	})
+end
+
+function ns:SendReactionWire(rxKey, reactionId, entry, selfName)
+	if not ns.Reactions then
+		return false
+	end
+	local payload = ns.Reactions.EncodePayload(rxKey, reactionId, ns.IsSecret, selfName)
+	if not payload then
+		return false
+	end
+	local transport = ns.Reactions.GetTransportForRxKey(rxKey, ns.IsSecret)
+	if not transport then
+		return false
+	end
+
+	if transport == "BN" then
+		local bnetID = entry and entry.bnetID
+		if ns.IsSecret(bnetID) or bnetID == nil then
+			return false
+		end
+		local gameAccountID = nil
+		if C_BattleNet and type(C_BattleNet.GetAccountInfoByID) == "function" then
+			local okInfo, info = pcall(C_BattleNet.GetAccountInfoByID, bnetID)
+			if okInfo and type(info) == "table" and not ns.IsSecret(info.gameAccountInfo) and type(info.gameAccountInfo) == "table" then
+				local gid = info.gameAccountInfo.gameAccountID
+				if not ns.IsSecret(gid) and gid ~= nil then
+					gameAccountID = gid
+				end
+			end
+		end
+		if gameAccountID == nil then
+			return false
+		end
+		if type(BNSendGameData) == "function" then
+			local ok = pcall(BNSendGameData, gameAccountID, ns.Reactions.PREFIX, payload)
+			return ok
+		elseif C_BattleNet and type(C_BattleNet.SendGameData) == "function" then
+			local ok = pcall(C_BattleNet.SendGameData, gameAccountID, ns.Reactions.PREFIX, payload)
+			return ok
+		end
+		return false
+	end
+
+	local sendFn = (C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function" and C_ChatInfo.SendAddonMessage)
+		or (type(SendAddonMessage) == "function" and SendAddonMessage)
+		or nil
+	if not sendFn then
+		return false
+	end
+
+	if transport == "WHISPER" then
+		local target = entry and entry.author
+		if ns.IsSecret(target) or type(target) ~= "string" or target == "" then
+			return false
+		end
+		local ok = pcall(sendFn, ns.Reactions.PREFIX, payload, "WHISPER", target)
+		return ok
+	end
+
+	local ok = pcall(sendFn, ns.Reactions.PREFIX, payload, transport)
+	return ok
+end
+
+function ns:ToggleReaction(channelId, rxKey, ts, reactionId)
+	if not self.history or not ns.Reactions then
+		return false
+	end
+	if ns.IsSecret(channelId) or ns.IsSecret(rxKey) or ns.IsSecret(reactionId) then
+		return false
+	end
+	if not ns.Reactions.GetIconInfo(reactionId) then
+		return false
+	end
+	local entry = self.history:FindEntryByRxKey(channelId, rxKey, ts)
+	if not entry then
+		return false
+	end
+	local selfShort = getLocalPlayerShortName(self)
+	if not selfShort then
+		return false
+	end
+
+	local current = (type(entry.reactions) == "table") and entry.reactions[selfShort] or nil
+	local newId
+	if current == reactionId then
+		newId = nil
+	else
+		newId = reactionId
+	end
+	local matchedChannel = self.history:SetReaction({ channelId }, rxKey, selfShort, newId, entry.ts or ts)
+	if not matchedChannel then
+		return false
+	end
+	if self:IsChannelVisibleInSelectedView(matchedChannel) then
+		self:RenderActiveView()
+	end
+	self:SendReactionWire(rxKey, newId, entry, selfShort)
+	return true
+end
+
+function ns:HandleAddonMessage(prefix, payload, distribution, sender)
+	if not ns.Reactions or not self.history then
+		return false
+	end
+	if ns.IsSecret(prefix) or ns.IsSecret(payload) or ns.IsSecret(distribution) or ns.IsSecret(sender) then
+		return false
+	end
+	if prefix ~= ns.Reactions.PREFIX or type(payload) ~= "string" or type(distribution) ~= "string" then
+		return false
+	end
+	local rxKey, reactionId, wireSenderName = ns.Reactions.DecodePayload(payload, ns.IsSecret)
+	if not rxKey then
+		return false
+	end
+	local realm = self.router and self.router.playerRealm or ""
+	local senderClean = nil
+	if type(sender) == "string" and sender ~= "" then
+		senderClean = stripPlayerRealm(sender, realm)
+		if senderClean and string.find(senderClean, "-", 1, true) then
+			senderClean = string.match(senderClean, "^([^%-]+)") or senderClean
+		end
+	end
+	local cleanHasSpace = hasSpace(senderClean)
+	local wireHasSpace = hasSpace(wireSenderName)
+	local reactorName
+	if cleanHasSpace then
+		-- Authoritative WoW sender has full Firstname Lastname.
+		reactorName = senderClean
+	elseif wireHasSpace then
+		reactorName = wireSenderName
+	else
+		reactorName = (senderClean and senderClean ~= "") and senderClean or wireSenderName
+	end
+	if not reactorName or reactorName == "" then
+		return false
+	end
+
+	-- If this is our own echo revealing our full Forever name, cache it and clean any stale first-word key.
+	local staleLocalKey = nil
+	if cleanHasSpace and not hasSpace(self.cachedLocalPlayerFullName) and type(UnitName) == "function" then
+		local okUn, rawSelf = pcall(UnitName, "player")
+		if okUn and not ns.IsSecret(rawSelf) and type(rawSelf) == "string" and rawSelf ~= "" and not hasSpace(rawSelf) then
+			local firstWord = string.match(senderClean, "^(%S+)")
+			if firstWord and string.lower(firstWord) == string.lower(rawSelf) then
+				self.cachedLocalPlayerFullName = senderClean
+				staleLocalKey = rawSelf
+			end
+		end
+	end
+
+	local candidates = nil
+	if distribution == "GUILD" or distribution == "OFFICER" then
+		candidates = { "GUILD" }
+	elseif distribution == "PARTY" then
+		candidates = { "PARTY" }
+	elseif distribution == "RAID" or distribution == "INSTANCE_CHAT" then
+		candidates = { "RAID" }
+	elseif distribution == "WHISPER" then
+		candidates = {}
+		if wireSenderName and wireSenderName ~= "" then
+			table.insert(candidates, "DM:W:" .. string.lower(wireSenderName))
+		end
+		if senderClean and senderClean ~= "" then
+			local cid = "DM:W:" .. string.lower(senderClean)
+			if candidates[1] ~= cid then
+				table.insert(candidates, cid)
+			end
+		end
+		if #candidates == 0 then
+			return false
+		end
+	else
+		return false
+	end
+
+	if staleLocalKey then
+		self.history:SetReaction(candidates, rxKey, staleLocalKey, nil)
+	end
+	local matchedChannel = self.history:SetReaction(candidates, rxKey, reactorName, reactionId)
+	if matchedChannel and self:IsChannelVisibleInSelectedView(matchedChannel) then
+		self:RenderActiveView()
+	end
+	return matchedChannel ~= nil
+end
+
+function ns:HandleBNAddonMessage(prefix, payload, distribution, bnetGameAccountID)
+	if not ns.Reactions or not self.history then
+		return false
+	end
+	if ns.IsSecret(prefix) or ns.IsSecret(payload) or ns.IsSecret(bnetGameAccountID) then
+		return false
+	end
+	if prefix ~= ns.Reactions.PREFIX or type(payload) ~= "string" or bnetGameAccountID == nil then
+		return false
+	end
+	local rxKey, reactionId, wireSenderName = ns.Reactions.DecodePayload(payload, ns.IsSecret)
+	if not rxKey then
+		return false
+	end
+
+	local bnetAccountID = nil
+	local reactorName = (wireSenderName and wireSenderName ~= "") and wireSenderName or nil
+	if C_BattleNet and type(C_BattleNet.GetGameAccountInfoByID) == "function" then
+		local okG, gInfo = pcall(C_BattleNet.GetGameAccountInfoByID, bnetGameAccountID)
+		if okG and type(gInfo) == "table" then
+			if not ns.IsSecret(gInfo.characterName) and type(gInfo.characterName) == "string" and gInfo.characterName ~= "" then
+				reactorName = gInfo.characterName
+			end
+		end
+	end
+	if C_BattleNet and type(C_BattleNet.GetNumFriends) == "function" and type(C_BattleNet.GetFriendAccountInfo) == "function" then
+		local okN, numFriends = pcall(C_BattleNet.GetNumFriends)
+		if okN and not ns.IsSecret(numFriends) and type(numFriends) == "number" then
+			for i = 1, numFriends do
+				local okF, info = pcall(C_BattleNet.GetFriendAccountInfo, i)
+				if okF and type(info) == "table" and not ns.IsSecret(info.gameAccountInfo) and type(info.gameAccountInfo) == "table" then
+					if info.gameAccountInfo.gameAccountID == bnetGameAccountID then
+						if not ns.IsSecret(info.bnetAccountID) and info.bnetAccountID ~= nil then
+							bnetAccountID = info.bnetAccountID
+						end
+						if not reactorName and not ns.IsSecret(info.gameAccountInfo.characterName)
+							and type(info.gameAccountInfo.characterName) == "string"
+							and info.gameAccountInfo.characterName ~= ""
+						then
+							reactorName = info.gameAccountInfo.characterName
+						end
+						if not reactorName and not ns.IsSecret(info.accountName) and type(info.accountName) == "string" and info.accountName ~= "" then
+							reactorName = info.accountName
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+
+	local candidates = {}
+	if bnetAccountID ~= nil then
+		table.insert(candidates, "DM:BN:" .. tostring(bnetAccountID))
+	else
+		local allChans = self.history:GetChannels()
+		for i = 1, #allChans do
+			local cid = allChans[i]
+			if string.sub(cid, 1, 6) == "DM:BN:" then
+				table.insert(candidates, cid)
+			end
+		end
+	end
+	if #candidates == 0 then
+		return false
+	end
+	if not reactorName or reactorName == "" then
+		reactorName = "Friend"
+	end
+
+	local matchedChannel = self.history:SetReaction(candidates, rxKey, reactorName, reactionId)
+	if matchedChannel and self:IsChannelVisibleInSelectedView(matchedChannel) then
+		self:RenderActiveView()
+	end
+	return matchedChannel ~= nil
+end
+
+function ns:HandleHyperlinkEnter(frame, link, text)
+	if ns.IsSecret(link) or type(link) ~= "string" or not GameTooltip or not self.history or not ns.Reactions then
+		return false
+	end
+	local rxKey, tsStr, reactionId, channelId = string.match(link, "^oysterrx:([^~]+)~(%d+)~([^~]+)~(.+)$")
+	if not rxKey or not reactionId or not channelId then
+		return false
+	end
+	local info = ns.Reactions.GetIconInfo(reactionId)
+	if not info then
+		return false
+	end
+	local entry = self.history:FindEntryByRxKey(channelId, rxKey, tonumber(tsStr))
+	local reactors = {}
+	if entry and type(entry.reactions) == "table" then
+		for name, rxId in pairs(entry.reactions) do
+			if rxId == reactionId and type(name) == "string" then
+				table.insert(reactors, name)
+			end
+		end
+		table.sort(reactors)
+	end
+	self.reactionTooltipActive = true
+	GameTooltip:SetOwner(frame or UIParent, "ANCHOR_CURSOR")
+	GameTooltip:AddLine(ns.Reactions.FormatIcon(reactionId, 16) .. " " .. info.label, 1, 0.85, 0.25)
+	if #reactors > 0 then
+		GameTooltip:AddLine(table.concat(reactors, ", "), 0.92, 0.94, 0.98, true)
+	end
+	GameTooltip:AddLine("Click to toggle reaction", 0.65, 0.70, 0.78)
+	GameTooltip:Show()
+	return true
+end
+
+function ns:HandleHyperlinkLeave()
+	if self.reactionTooltipActive and GameTooltip then
+		self.reactionTooltipActive = false
+		GameTooltip:Hide()
+	end
+end
+
 function ns:HandleHyperlinkClick(link, text, button)
 	if ns.IsSecret(link) or type(link) ~= "string" then
 		return false
+	end
+
+	local rxTsKey, rxTsStr, rxTsChan = string.match(link, "^oysterts:([^~]+)~(%d+)~(.+)$")
+	if rxTsKey and rxTsChan then
+		if button == "RightButton" then
+			self:OpenReactionPickerForMessage(rxTsChan, rxTsKey, tonumber(rxTsStr))
+		end
+		return true
+	end
+
+	local rxMsgKey, rxMsgStr, rxMsgChan = string.match(link, "^oystermsg:([^~]+)~(%d+)~(.+)$")
+	if rxMsgKey and rxMsgChan then
+		if button == "LeftButton" then
+			local now = (type(GetTime) == "function" and GetTime()) or 0
+			local clickId = rxMsgChan .. "~" .. rxMsgKey .. "~" .. (rxMsgStr or "0")
+			if self.lastMsgClickId == clickId and self.lastMsgClickTime and (now - self.lastMsgClickTime) <= 0.40 then
+				self.lastMsgClickId = nil
+				self.lastMsgClickTime = nil
+				self:OpenReactionPickerForMessage(rxMsgChan, rxMsgKey, tonumber(rxMsgStr))
+			else
+				self.lastMsgClickId = clickId
+				self.lastMsgClickTime = now
+			end
+		end
+		return true
+	end
+
+	local rxBadgeKey, rxBadgeTsStr, rxBadgeId, rxBadgeChan = string.match(link, "^oysterrx:([^~]+)~(%d+)~([^~]+)~(.+)$")
+	if rxBadgeKey and rxBadgeId and rxBadgeChan then
+		if button == "LeftButton" then
+			self:ToggleReaction(rxBadgeChan, rxBadgeKey, tonumber(rxBadgeTsStr), rxBadgeId)
+		end
+		return true
 	end
 
 	local censoredLineStr = string.match(link, "^censoredmessage:(%d+)")
@@ -2397,6 +2919,9 @@ function ns:HandleHyperlinkClick(link, text, button)
 	local isPlayerOrInternalLink = (string.match(link, "^player:") ~= nil)
 		or (string.match(link, "^oysterchan:") ~= nil)
 		or (string.match(link, "^oysterbn:") ~= nil)
+		or (string.match(link, "^oysterts:") ~= nil)
+		or (string.match(link, "^oystermsg:") ~= nil)
+		or (string.match(link, "^oysterrx:") ~= nil)
 	if isShiftLink and not isPlayerOrInternalLink and self.inputBar and self.inputBar.InsertLink then
 		local linkToInsert = (not ns.IsSecret(text) and type(text) == "string" and text ~= "") and text or link
 		if self.inputBar:InsertLink(linkToInsert, true) then
@@ -6234,6 +6759,11 @@ function ns:InitializeDB()
 		enabled = self.db.profile.keywordWatchEnabled,
 		isSecretFn = ns.IsSecret,
 	})
+	if ns.Reactions and C_ChatInfo and type(C_ChatInfo.RegisterAddonMessagePrefix) == "function" then
+		pcall(C_ChatInfo.RegisterAddonMessagePrefix, ns.Reactions.PREFIX)
+	elseif ns.Reactions and type(RegisterAddonMessagePrefix) == "function" then
+		pcall(RegisterAddonMessagePrefix, ns.Reactions.PREFIX)
+	end
 end
 
 function ns:InitializeUI()
@@ -7398,6 +7928,15 @@ function ns:HandleChatEvent(event, ...)
 		displayAuthor = playerName
 	end
 
+	if not ns.IsSecret(guid) and type(guid) == "string" and guid ~= "" and type(UnitGUID) == "function" then
+		local okPg, playerGuid = pcall(UnitGUID, "player")
+		if okPg and not ns.IsSecret(playerGuid) and guid == playerGuid
+			and not ns.IsSecret(displayAuthor) and hasSpace(displayAuthor)
+		then
+			self.cachedLocalPlayerFullName = displayAuthor
+		end
+	end
+
 	local authorClassFile = nil
 	if not route.isGuildSystemNotice and not route.isNpcEmote and event ~= "CHAT_MSG_TEXT_EMOTE" then
 		local lookupAuthor = (not ns.IsSecret(displayAuthor) and type(displayAuthor) == "string" and displayAuthor ~= "") and displayAuthor
@@ -7707,6 +8246,11 @@ function ns:HandleChatEvent(event, ...)
 		end
 	end
 
+	local rxKey = nil
+	if ns.Reactions and not route.isGuildSystemNotice and not route.isStatusReply and not route.isNpcEmote then
+		rxKey = ns.Reactions.ComputeMsgKey(event, entryAuthor, entryText, ns.IsSecret)
+	end
+
 	local entry = {
 		ts = now,
 		author = entryAuthor,
@@ -7714,6 +8258,7 @@ function ns:HandleChatEvent(event, ...)
 		event = event,
 		color = color,
 		bnetID = (not ns.IsSecret(bnSenderID)) and bnSenderID or nil,
+		channelId = route.channelId,
 		channelName = route.channelName,
 		channelIndex = (not ns.IsSecret(channelIndex) and type(channelIndex) == "number") and channelIndex or nil,
 		sourceChannel = route.sourceChannel or route.worldCategory,
@@ -7721,6 +8266,7 @@ function ns:HandleChatEvent(event, ...)
 		lineID = isCensored and safeLineID or nil,
 		isCensored = isCensored or nil,
 		isMention = isMentionMatch or nil,
+		rxKey = rxKey,
 	}
 	if self.history then
 		self.history:Add(route.channelId, entry)
@@ -7821,6 +8367,8 @@ pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_LOGOUT")
 pcall(eventFrame.RegisterEvent, eventFrame, "INITIAL_CLUBS_LOADED")
 pcall(eventFrame.RegisterEvent, eventFrame, "CLUB_STREAMS_LOADED")
 pcall(eventFrame.RegisterEvent, eventFrame, "CLUB_MESSAGE_HISTORY_RECEIVED")
+pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_ADDON")
+pcall(eventFrame.RegisterEvent, eventFrame, "BN_CHAT_MSG_ADDON")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -7921,6 +8469,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		ns:HandleUnitCombatEvent(...)
 	elseif event == "WHO_LIST_UPDATE" then
 		ns:ArmSystemMirrorWindow(4)
+	elseif event == "CHAT_MSG_ADDON" then
+		ns:HandleAddonMessage(...)
+	elseif event == "BN_CHAT_MSG_ADDON" then
+		ns:HandleBNAddonMessage(...)
 	elseif event == "TIME_PLAYED_MSG" then
 		ns:ArmSystemMirrorWindow(4)
 		ns:HandleTimePlayedMsg(...)

@@ -258,6 +258,9 @@ function InputBar:Create(parent, addon)
 	self.autoCompleteRows = {}
 	self.targetDropdownVisible = false
 	self.targetDropdownRows = {}
+	self.emoteTrayVisible = false
+	self.blizzardEmoteButtons = {}
+	self.oysterEmoteButtons = {}
 
 	local defaultSocial = (IsInGuild and IsInGuild()) and "GUILD" or "SAY"
 	local defaultLabel = (defaultSocial == "GUILD") and "Guild" or "Say"
@@ -325,8 +328,75 @@ function InputBar:Create(parent, addon)
 	focusOutline:Hide()
 	self.focusOutline = focusOutline
 
+	local emoteBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+	emoteBtn:SetSize(20, 20)
+	emoteBtn:SetPoint("RIGHT", bar, "RIGHT", -4, 0)
+	if emoteBtn.EnableMouse then
+		emoteBtn:EnableMouse(true)
+	end
+	if emoteBtn.RegisterForClicks then
+		emoteBtn:RegisterForClicks("LeftButtonUp")
+	end
+	if emoteBtn.SetBackdrop then
+		emoteBtn:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 8,
+			edgeSize = 8,
+			insets = { left = 2, right = 2, top = 2, bottom = 2 },
+		})
+		emoteBtn:SetBackdropColor(0.10, 0.10, 0.14, 0.85)
+		emoteBtn:SetBackdropBorderColor(0.55, 0.45, 0.22, 0.75)
+	end
+	local emoteIcon = emoteBtn.CreateTexture and emoteBtn:CreateTexture(nil, "ARTWORK") or nil
+	if emoteIcon then
+		if emoteIcon.SetSize then
+			emoteIcon:SetSize(14, 14)
+		end
+		if emoteIcon.SetPoint then
+			emoteIcon:SetPoint("CENTER", 0, 0)
+		end
+		if emoteIcon.SetTexture then
+			emoteIcon:SetTexture(237555)
+		end
+		if emoteIcon.SetTexCoord then
+			emoteIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		end
+	end
+	emoteBtn.icon = emoteIcon
+	emoteBtn:SetScript("OnClick", function()
+		self:ToggleEmoteTray()
+	end)
+	emoteBtn:SetScript("OnEnter", function(btn)
+		if btn.SetBackdropColor then
+			btn:SetBackdropColor(0.18, 0.18, 0.24, 0.95)
+		end
+		if btn.SetBackdropBorderColor then
+			btn:SetBackdropBorderColor(0.95, 0.78, 0.30, 0.95)
+		end
+		if GameTooltip then
+			GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+			GameTooltip:AddLine("Insert Emote", 1, 0.85, 0.25)
+			GameTooltip:AddLine("Click to insert a Blizzard or OysterChat icon.", 0.78, 0.82, 0.88, true)
+			GameTooltip:Show()
+		end
+	end)
+	emoteBtn:SetScript("OnLeave", function(btn)
+		if btn.SetBackdropColor then
+			btn:SetBackdropColor(0.10, 0.10, 0.14, 0.85)
+		end
+		if btn.SetBackdropBorderColor then
+			btn:SetBackdropBorderColor(0.55, 0.45, 0.22, 0.75)
+		end
+		if GameTooltip then
+			GameTooltip:Hide()
+		end
+	end)
+	self.emoteBtn = emoteBtn
+
 	local typingBadge = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	typingBadge:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
+	typingBadge:SetPoint("RIGHT", emoteBtn, "LEFT", -5, 0)
 	typingBadge:SetJustifyH("RIGHT")
 	if typingBadge.Hide then
 		typingBadge:Hide()
@@ -394,7 +464,7 @@ function InputBar:Create(parent, addon)
 	end
 	editBox:SetAltArrowKeyMode(false)
 	editBox:SetPoint("LEFT", pillText, "RIGHT", 6, 0)
-	editBox:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
+	editBox:SetPoint("RIGHT", emoteBtn, "LEFT", -4, 0)
 	editBox:SetHeight(20)
 	self.editBox = editBox
 
@@ -2489,6 +2559,8 @@ function InputBar:UpdatePill()
 		self.editBox:SetPoint("LEFT", self.pillText, "RIGHT", 6, 0)
 		if badgeShown and self.typingBadge then
 			self.editBox:SetPoint("RIGHT", self.typingBadge, "LEFT", -6, 0)
+		elseif self.emoteBtn then
+			self.editBox:SetPoint("RIGHT", self.emoteBtn, "LEFT", -4, 0)
 		else
 			self.editBox:SetPoint("RIGHT", self.bar, "RIGHT", -6, 0)
 		end
@@ -3206,6 +3278,292 @@ function InputBar:ArmSecureSlashPrompt(text)
 				self:DismissSecureSlashPrompt()
 			end
 		end)
+	end
+	return true
+end
+
+function InputBar:EnsureEmoteTray()
+	if self.emoteTray then
+		return self.emoteTray
+	end
+	if not CreateFrame then
+		return nil
+	end
+
+	local COLS = 8
+	local BTN_SIZE = 26
+	local BTN_GAP = 3
+	local PAD_X = 8
+	local PAD_Y = 8
+	local HEADER_H = 16
+	local gridW = (COLS * BTN_SIZE) + ((COLS - 1) * BTN_GAP)
+	local trayW = gridW + (PAD_X * 2) + 8
+	local scrollViewH = (3 * BTN_SIZE) + (2 * BTN_GAP)
+	local trayH = PAD_Y + HEADER_H + 3 + BTN_SIZE + 8 + 1 + 6 + HEADER_H + 3 + scrollViewH + PAD_Y
+
+	local tray = CreateFrame("Frame", "OysterChatEmoteTray", UIParent or self.bar, "BackdropTemplate")
+	tray:SetSize(trayW, trayH)
+	tray:SetFrameStrata("DIALOG")
+	tray:SetFrameLevel(100)
+	if tray.SetClampedToScreen then
+		tray:SetClampedToScreen(true)
+	end
+	if tray.EnableMouse then
+		tray:EnableMouse(true)
+	end
+	if tray.SetBackdrop then
+		tray:SetBackdrop({
+			bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true,
+			tileSize = 12,
+			edgeSize = 12,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		tray:SetBackdropColor(0.06, 0.06, 0.09, 0.96)
+		tray:SetBackdropBorderColor(0.78, 0.64, 0.28, 0.95)
+	end
+	tray:Hide()
+
+	if type(UISpecialFrames) == "table" then
+		local exists = false
+		for i = 1, #UISpecialFrames do
+			if UISpecialFrames[i] == "OysterChatEmoteTray" then
+				exists = true
+				break
+			end
+		end
+		if not exists then
+			table.insert(UISpecialFrames, "OysterChatEmoteTray")
+		end
+	end
+
+	local function createEmoteIconButton(parent, item, cropIcon)
+		local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+		btn:SetSize(BTN_SIZE, BTN_SIZE)
+		if btn.RegisterForClicks then
+			btn:RegisterForClicks("LeftButtonUp")
+		end
+		if btn.SetBackdrop then
+			btn:SetBackdrop({
+				bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+				edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+				tile = true,
+				tileSize = 8,
+				edgeSize = 8,
+				insets = { left = 2, right = 2, top = 2, bottom = 2 },
+			})
+			btn:SetBackdropColor(0.12, 0.12, 0.16, 0.90)
+			btn:SetBackdropBorderColor(0.35, 0.35, 0.42, 0.65)
+		end
+		local tex = btn:CreateTexture(nil, "ARTWORK")
+		tex:SetSize(20, 20)
+		tex:SetPoint("CENTER", 0, 0)
+		tex:SetTexture(item.icon)
+		if cropIcon and tex.SetTexCoord then
+			tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		end
+		btn.icon = tex
+		btn.emoteTag = item.tag
+		btn.emoteLabel = item.label
+
+		btn:SetScript("OnClick", function(b)
+			self:HideEmoteTray()
+			self:InsertEmoteTag(b.emoteTag)
+		end)
+		btn:SetScript("OnEnter", function(b)
+			if b.SetBackdropColor then
+				b:SetBackdropColor(0.22, 0.20, 0.12, 0.98)
+			end
+			if b.SetBackdropBorderColor then
+				b:SetBackdropBorderColor(0.95, 0.78, 0.32, 1.0)
+			end
+			if GameTooltip then
+				GameTooltip:SetOwner(b, "ANCHOR_TOP")
+				GameTooltip:AddLine(b.emoteLabel or b.emoteTag, 1, 0.85, 0.25)
+				GameTooltip:AddLine("{" .. b.emoteTag .. "}", 0.72, 0.76, 0.84)
+				GameTooltip:Show()
+			end
+		end)
+		btn:SetScript("OnLeave", function(b)
+			if b.SetBackdropColor then
+				b:SetBackdropColor(0.12, 0.12, 0.16, 0.90)
+			end
+			if b.SetBackdropBorderColor then
+				b:SetBackdropBorderColor(0.35, 0.35, 0.42, 0.65)
+			end
+			if GameTooltip then
+				GameTooltip:Hide()
+			end
+		end)
+		return btn
+	end
+
+	-- Section 1: Default Blizzard Emotes
+	local blizzHeader = tray:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	blizzHeader:SetPoint("TOPLEFT", tray, "TOPLEFT", PAD_X, -PAD_Y)
+	blizzHeader:SetText("Default Blizzard Emotes")
+	blizzHeader:SetTextColor(0.95, 0.84, 0.50)
+
+	local blizzY = -(PAD_Y + HEADER_H + 3)
+	local blizzList = (ns.Reactions and ns.Reactions.BLIZZARD_EMOTES) or {}
+	self.blizzardEmoteButtons = {}
+	for i = 1, #blizzList do
+		local btn = createEmoteIconButton(tray, blizzList[i], false)
+		btn:SetPoint("TOPLEFT", tray, "TOPLEFT", PAD_X + (i - 1) * (BTN_SIZE + BTN_GAP), blizzY)
+		self.blizzardEmoteButtons[i] = btn
+	end
+
+	-- Divider
+	local dividerY = blizzY - BTN_SIZE - 8
+	local divider = tray:CreateTexture(nil, "ARTWORK")
+	divider:SetHeight(1)
+	divider:SetPoint("TOPLEFT", tray, "TOPLEFT", PAD_X, dividerY)
+	divider:SetPoint("TOPRIGHT", tray, "TOPRIGHT", -PAD_X, dividerY)
+	divider:SetColorTexture(0.55, 0.45, 0.22, 0.55)
+
+	-- Section 2: OysterChat Emotes (scrollable grid)
+	local oysterHeaderY = dividerY - 7
+	local oysterHeader = tray:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	oysterHeader:SetPoint("TOPLEFT", tray, "TOPLEFT", PAD_X, oysterHeaderY)
+	oysterHeader:SetText("OysterChat Emotes")
+	oysterHeader:SetTextColor(0.95, 0.84, 0.50)
+
+	local scrollTopY = oysterHeaderY - HEADER_H - 3
+	local scrollFrame = CreateFrame("ScrollFrame", nil, tray)
+	scrollFrame:SetPoint("TOPLEFT", tray, "TOPLEFT", PAD_X, scrollTopY)
+	scrollFrame:SetSize(gridW + 4, scrollViewH)
+	if scrollFrame.EnableMouseWheel then
+		scrollFrame:EnableMouseWheel(true)
+	end
+
+	local oysterList = (ns.Reactions and ns.Reactions.OYSTER_EMOTES) or {}
+	local totalRows = math.max(1, math.ceil(#oysterList / COLS))
+	local contentH = (totalRows * BTN_SIZE) + (math.max(0, totalRows - 1) * BTN_GAP)
+
+	local content = CreateFrame("Frame", nil, scrollFrame)
+	content:SetSize(gridW, contentH)
+	if scrollFrame.SetScrollChild then
+		scrollFrame:SetScrollChild(content)
+	end
+
+	self.oysterEmoteButtons = {}
+	for i = 1, #oysterList do
+		local idx = i - 1
+		local col = idx % COLS
+		local row = math.floor(idx / COLS)
+		local btn = createEmoteIconButton(content, oysterList[i], true)
+		btn:SetPoint("TOPLEFT", content, "TOPLEFT", col * (BTN_SIZE + BTN_GAP), -(row * (BTN_SIZE + BTN_GAP)))
+		self.oysterEmoteButtons[i] = btn
+	end
+
+	local maxScroll = math.max(0, contentH - scrollViewH)
+	if scrollFrame.SetScript then
+		scrollFrame:SetScript("OnMouseWheel", function(sf, delta)
+			local cur = (sf.GetVerticalScroll and sf:GetVerticalScroll()) or 0
+			local step = BTN_SIZE + BTN_GAP
+			local nextVal = cur - (delta * step)
+			if nextVal < 0 then
+				nextVal = 0
+			elseif nextVal > maxScroll then
+				nextVal = maxScroll
+			end
+			if sf.SetVerticalScroll then
+				sf:SetVerticalScroll(nextVal)
+			end
+		end)
+	end
+	self.emoteScrollFrame = scrollFrame
+	self.emoteScrollMax = maxScroll
+
+	if tray.RegisterEvent and tray.SetScript then
+		tray:SetScript("OnShow", function(f)
+			self.emoteTrayVisible = true
+			pcall(f.RegisterEvent, f, "GLOBAL_MOUSE_DOWN")
+		end)
+		tray:SetScript("OnHide", function(f)
+			self.emoteTrayVisible = false
+			pcall(f.UnregisterEvent, f, "GLOBAL_MOUSE_DOWN")
+			if GameTooltip and GameTooltip.Hide then
+				GameTooltip:Hide()
+			end
+		end)
+		tray:SetScript("OnEvent", function(f, event)
+			if event == "GLOBAL_MOUSE_DOWN" and f:IsShown() then
+				local overTray = f.IsMouseOver and f:IsMouseOver()
+				local overBtn = self.emoteBtn and self.emoteBtn.IsMouseOver and self.emoteBtn:IsMouseOver()
+				if not overTray and not overBtn then
+					self:HideEmoteTray()
+				end
+			end
+		end)
+	end
+
+	self.emoteTray = tray
+	return tray
+end
+
+function InputBar:HideEmoteTray()
+	self.emoteTrayVisible = false
+	if self.emoteTray then
+		self.emoteTray:Hide()
+	end
+end
+
+function InputBar:ToggleEmoteTray()
+	if self.emoteTrayVisible then
+		self:HideEmoteTray()
+		return false
+	end
+	self:HideTargetDropdown()
+	self:HideAutoComplete()
+	local tray = self:EnsureEmoteTray()
+	if not tray then
+		return false
+	end
+	if self.emoteScrollFrame and self.emoteScrollFrame.SetVerticalScroll then
+		self.emoteScrollFrame:SetVerticalScroll(0)
+	end
+	if self.emoteBtn and tray.ClearAllPoints and tray.SetPoint then
+		tray:ClearAllPoints()
+		tray:SetPoint("BOTTOMRIGHT", self.emoteBtn, "TOPRIGHT", 0, 4)
+	end
+	tray:Show()
+	self.emoteTrayVisible = true
+	return true
+end
+
+function InputBar:InsertEmoteTag(tag)
+	if not self.editBox or (self.addon and self.addon.IsSecret and self.addon.IsSecret(tag)) then
+		return false
+	end
+	if type(tag) ~= "string" or tag == "" then
+		return false
+	end
+	local token = "{" .. tag .. "} "
+	local rawText = self.editBox.GetText and self.editBox:GetText() or ""
+	if self.addon and self.addon.IsSecret and self.addon.IsSecret(rawText) then
+		return false
+	end
+	local currentText = (type(rawText) == "string") and rawText or ""
+	local cursor = (self.editBox.GetCursorPosition and self.editBox:GetCursorPosition()) or #currentText
+	if type(cursor) ~= "number" or cursor < 0 then
+		cursor = #currentText
+	elseif cursor > #currentText then
+		cursor = #currentText
+	end
+	local prefix = string.sub(currentText, 1, cursor)
+	local suffix = string.sub(currentText, cursor + 1)
+	local newText = prefix .. token .. suffix
+	local newCursor = #prefix + #token
+	self:SetEditBoxText(newText, newCursor)
+	self.lastUserText = newText
+	self.lastUserCursor = newCursor
+	if self.editBox.SetFocus then
+		self.editBox:SetFocus()
+	end
+	if self.editBox.SetCursorPosition then
+		self.editBox:SetCursorPosition(newCursor)
 	end
 	return true
 end

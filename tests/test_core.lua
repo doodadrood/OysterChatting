@@ -57,6 +57,7 @@ local function loadCoreModules()
 	local ns = {}
 	local files = {
 		"Core/History.lua",
+		"Core/Reactions.lua",
 		"Core/Router.lua",
 		"Core/ChannelOrganizer.lua",
 		"Core/SlashParser.lua",
@@ -15725,6 +15726,645 @@ runTest("UI/InputBar + Init: Tab/Shift+Tab cycles open DMs and grouping channels
 	_G.GetChannelName = savedGetChanName
 	_G.time = savedTime
 	_G.OysterChatDB = savedDB
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+runTest("Reactions: icons, labels, ComputeMsgKey, WrapPlainSegments, Encode/Decode, and secret guards", function()
+	local ns, leaked = loadCoreModules()
+	assertEqual(#leaked, 0, "global leak check")
+	local R = ns.Reactions
+	assertNotNil(R, "ns.Reactions loaded")
+	assertEqual(R.PREFIX, "OYSTER_RX")
+	assertEqual(#R.LIST, 6)
+
+	local expected = {
+		{ id = "up", icon = 456032, label = "Thumbs Up" },
+		{ id = "down", icon = 456031, label = "Thumbs Down" },
+		{ id = "stronk", icon = 236314, label = "Stronk" },
+		{ id = "confused", icon = 575588, label = "Confused" },
+		{ id = "bomb", icon = 133715, label = "Bomb" },
+		{ id = "rip", icon = 237272, label = "RIP" },
+	}
+	for i, exp in ipairs(expected) do
+		assertEqual(R.LIST[i].id, exp.id)
+		assertEqual(R.LIST[i].icon, exp.icon)
+		assertEqual(R.LIST[i].label, exp.label)
+		assertEqual(R.FormatIcon(exp.id, 14), string.format("|T%d:14:14:0:0:64:64:5:59:5:59|t", exp.icon))
+	end
+
+	local secretFn = function(v)
+		return v == "__SECRET__"
+	end
+
+	-- Mention-highlighted text hashes identically to plain text
+	local kPlain = R.ComputeMsgKey("CHAT_MSG_GUILD", "Thrall-RealmA", "hey Hammy nice pull!", secretFn)
+	local kHighlight = R.ComputeMsgKey("CHAT_MSG_GUILD", "Thrall", "  hey |cffffd200Hammy|r nice pull!  ", secretFn)
+	assertNotNil(kPlain)
+	assertEqual(kPlain, kHighlight, "mention highlight & realm suffix normalize identically")
+	assertEqual(string.sub(kPlain, 1, 2), "G:")
+
+	-- 1-on-1 Whisper & BNet symmetry
+	local kWIn = R.ComputeMsgKey("CHAT_MSG_WHISPER", "Jaina", "need port?", secretFn)
+	local kWOut = R.ComputeMsgKey("CHAT_MSG_WHISPER_INFORM", "Thrall", "need port?", secretFn)
+	assertEqual(kWIn, kWOut, "whisper in/out rxKey symmetry")
+	assertEqual(string.sub(kWIn, 1, 2), "W:")
+
+	local kBIn = R.ComputeMsgKey("CHAT_MSG_BN_WHISPER", "FriendA", "ready?", secretFn)
+	local kBOut = R.ComputeMsgKey("CHAT_MSG_BN_WHISPER_INFORM", "FriendB", "ready?", secretFn)
+	assertEqual(kBIn, kBOut, "bnet whisper in/out rxKey symmetry")
+	assertEqual(string.sub(kBIn, 1, 2), "B:")
+
+	-- Secret values rejected
+	assertNil(R.ComputeMsgKey("__SECRET__", "Thrall", "hi", secretFn))
+	assertNil(R.ComputeMsgKey("CHAT_MSG_GUILD", "__SECRET__", "hi", secretFn))
+	assertNil(R.ComputeMsgKey("CHAT_MSG_GUILD", "Thrall", "__SECRET__", secretFn))
+
+	-- Encode / Decode (3-part legacy + 4-part with senderName)
+	local encodedAdd = R.EncodePayload(kPlain, "stronk", secretFn)
+	assertEqual(encodedAdd, "R1|" .. kPlain .. "|stronk")
+	local dKey, dId, dSender = R.DecodePayload(encodedAdd, secretFn)
+	assertEqual(dKey, kPlain)
+	assertEqual(dId, "stronk")
+	assertNil(dSender)
+
+	local encodedFull = R.EncodePayload(kPlain, "stronk", secretFn, "Pulleda Hammy")
+	assertEqual(encodedFull, "R1|" .. kPlain .. "|stronk|Pulleda Hammy")
+	local fKey, fId, fSender = R.DecodePayload(encodedFull, secretFn)
+	assertEqual(fKey, kPlain)
+	assertEqual(fId, "stronk")
+	assertEqual(fSender, "Pulleda Hammy")
+
+	local encodedRem = R.EncodePayload(kPlain, nil, secretFn, "Pulleda Hammy")
+	assertEqual(encodedRem, "R1|" .. kPlain .. "|0|Pulleda Hammy")
+	local rKey, rId, rSender = R.DecodePayload(encodedRem, secretFn)
+	assertEqual(rKey, kPlain)
+	assertNil(rId)
+	assertEqual(rSender, "Pulleda Hammy")
+
+	local encodedSanitized = R.EncodePayload(kPlain, "up", secretFn, "  Evil|~Name\n  ")
+	assertEqual(encodedSanitized, "R1|" .. kPlain .. "|up|EvilName")
+
+	assertNil(R.DecodePayload("BAD|PAYLOAD", secretFn))
+	assertNil(R.DecodePayload("R1|" .. kPlain .. "|invalid", secretFn))
+	assertNil(R.DecodePayload("__SECRET__", secretFn))
+
+	-- WrapPlainSegments must never nest existing |H...|h...|h hyperlinks
+	local mixed = "check |Hitem:19019:0:0|h[Thunderfury]|h and |Hplayer:Thrall|h[Thrall]|h now!"
+	local wrapped = R.WrapPlainSegments(mixed, "oystermsg:" .. kPlain .. "~100~GUILD", secretFn)
+	assertTrue(wrapped:find("|Hoystermsg:" .. kPlain .. "~100~GUILD|hcheck |h", 1, true) ~= nil, "wraps leading plain segment")
+	assertTrue(wrapped:find("|Hitem:19019:0:0|h[Thunderfury]|h", 1, true) ~= nil, "preserves item link verbatim")
+	assertTrue(wrapped:find("|Hoystermsg:" .. kPlain .. "~100~GUILD|h and |h", 1, true) ~= nil, "wraps middle plain segment")
+	assertTrue(wrapped:find("|Hplayer:Thrall|h[Thrall]|h", 1, true) ~= nil, "preserves player link verbatim")
+	assertTrue(wrapped:find("|Hoystermsg:" .. kPlain .. "~100~GUILD|h now!|h", 1, true) ~= nil, "wraps trailing plain segment")
+	-- Ensure no nested |H inside |H...|h
+	local depth = 0
+	local pos = 1
+	while pos <= #wrapped do
+		local hs = wrapped:find("|H", pos, true)
+		local hc = wrapped:find("|h", pos, true)
+		if hs and (not hc or hs < hc) then
+			depth = depth + 1
+			assertEqual(depth, 1, "hyperlinks must never nest")
+			pos = hs + 2
+		elseif hc then
+			-- skip middle |h and closing |h by toggling cleanly via pattern
+			break
+		else
+			break
+		end
+	end
+
+	-- FormatBadges preserves canonical order, highlights self, and uses '~' delimiter
+	local badges = R.FormatBadges({ Alice = "rip", Bob = "up", Me = "up" }, "DM:W:thrall", kWIn, 1234, "Me", secretFn)
+	local idxUp = badges:find("oysterrx:" .. kWIn .. "~1234~up~DM:W:thrall", 1, true)
+	local idxRip = badges:find("oysterrx:" .. kWIn .. "~1234~rip~DM:W:thrall", 1, true)
+	assertNotNil(idxUp, "up badge present with colon channelId intact")
+	assertNotNil(idxRip, "rip badge present")
+	assertTrue(idxUp < idxRip, "canonical LIST order preserved")
+	assertTrue(badges:find("|cffffd200[" .. R.FormatIcon("up", 13) .. " 2]|r", 1, true) ~= nil, "self reaction highlighted gold")
+	assertTrue(badges:find("|cffb8c0cc[" .. R.FormatIcon("rip", 13) .. " 1]|r", 1, true) ~= nil, "other reaction muted")
+end)
+
+runTest("History: SetReaction enforces single reaction per user, switches, removes, copies safely, and guards secrets", function()
+	local ns = loadCoreModules()
+	local secretFn = function(v)
+		return v == "__SECRET__"
+	end
+	local hist = ns.History.New({ isSecretFn = secretFn })
+	local rxKey = ns.Reactions.ComputeMsgKey("CHAT_MSG_GUILD", "Thrall", "For the Horde!", secretFn)
+	hist:Add("GUILD", { ts = 100, author = "Thrall", text = "For the Horde!", event = "CHAT_MSG_GUILD", rxKey = rxKey })
+
+	-- Add
+	local ch, rec = hist:SetReaction({ "GUILD" }, rxKey, "Sylvanas", "up", 100)
+	assertEqual(ch, "GUILD")
+	assertEqual(rec.reactions.Sylvanas, "up")
+
+	-- Defensive copy check
+	rec.reactions.Sylvanas = "bomb"
+	local fetched = hist:FindEntryByRxKey("GUILD", rxKey, 100)
+	assertEqual(fetched.reactions.Sylvanas, "up", "FindEntryByRxKey returns defensive copy")
+
+	-- Switch (single reaction per user)
+	hist:SetReaction({ "GUILD" }, rxKey, "Sylvanas", "stronk", 100)
+	fetched = hist:FindEntryByRxKey("GUILD", rxKey, 100)
+	assertEqual(fetched.reactions.Sylvanas, "stronk")
+
+	-- Secret guards
+	assertNil(hist:SetReaction({ "GUILD" }, "__SECRET__", "Sylvanas", "up", 100))
+	assertNil(hist:SetReaction({ "GUILD" }, rxKey, "__SECRET__", "up", 100))
+	assertNil(hist:SetReaction({ "GUILD" }, rxKey, "Sylvanas", "__SECRET__", 100))
+
+	-- Remove clears table when empty
+	hist:SetReaction({ "GUILD" }, rxKey, "Sylvanas", nil, 100)
+	fetched = hist:FindEntryByRxKey("GUILD", rxKey, 100)
+	assertNil(fetched.reactions, "empty reactions table cleared to nil")
+end)
+
+runTest("Init + ReactionPicker + MessagePane: double-click, timestamp right-click, toggle wire send, incoming addon msgs, tooltip", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedGetTime = _G.GetTime
+	local savedUnitName = _G.UnitName
+	local savedGameTooltip = _G.GameTooltip
+	local savedChatInfo = _G.C_ChatInfo
+	local savedBNet = _G.C_BattleNet
+	local savedBNSend = _G.BNSendGameData
+	local savedGetCursor = _G.GetCursorPosition
+	local savedIsSecret = _G.issecretvalue
+	local savedDB = _G.OysterChatDB
+	local savedDate = _G.date
+	local savedTime = _G.time
+	local savedUISpecial = _G.UISpecialFrames
+	local savedSetItemRef = _G.SetItemRef
+
+	local ok, err = pcall(function()
+		local nowTime = 10.0
+		local sentAddon = {}
+		local sentBN = {}
+		local registeredPrefixes = {}
+		local tooltipLines = {}
+		local tooltipShown = false
+		local scrollScripts = {}
+		local createdFrames = {}
+
+		local function makeMockFrame(frameType, name)
+			local f = {
+				_type = frameType,
+				_name = name,
+				_scripts = {},
+				_shown = false,
+				_messages = {},
+				_offset = 0,
+				SetScript = function(self, s, fn)
+					self._scripts[s] = fn
+					if name == "OysterChatMessageFrame" then
+						scrollScripts[s] = fn
+					end
+				end,
+				GetScript = function(self, s) return self._scripts[s] end,
+				Show = function(self) self._shown = true; if self._scripts.OnShow then self._scripts.OnShow(self) end end,
+				Hide = function(self) self._shown = false; if self._scripts.OnHide then self._scripts.OnHide(self) end end,
+				IsShown = function(self) return self._shown end,
+				IsMouseOver = function() return false end,
+				GetEffectiveScale = function() return 1 end,
+				GetScrollOffset = function(self) return self._offset end,
+				SetScrollOffset = function(self, v) self._offset = v end,
+				Clear = function(self) self._messages = {} end,
+				AddMessage = function(self, msg) table.insert(self._messages, msg) end,
+				CreateFontString = function()
+					return setmetatable({}, { __index = function() return function() end end })
+				end,
+				CreateTexture = function()
+					return setmetatable({}, { __index = function() return function() end end })
+				end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						CreateAnimation = function()
+							return setmetatable({}, { __index = function() return function() end end })
+						end,
+						Play = function() end,
+						Stop = function() end,
+						IsPlaying = function() return false end,
+					}
+				end,
+			}
+			setmetatable(f, { __index = function() return function() end end })
+			table.insert(createdFrames, f)
+			if name then
+				_G[name] = f
+			end
+			return f
+		end
+
+		_G.CreateFrame = makeMockFrame
+		_G.UIParent = makeMockFrame("Frame", "UIParent")
+		_G.GetTime = function() return nowTime end
+		_G.GetCursorPosition = function() return 400, 300 end
+		_G.UnitName = function() return "MePlayer" end
+		_G.issecretvalue = function(v) return v == "__SECRET__" end
+		_G.date = function() return "12:00" end
+		_G.time = function() return 1700000000 end
+		_G.UISpecialFrames = {}
+		_G.SetItemRef = function() error("SetItemRef must not be called for oyster reaction links") end
+		_G.GameTooltip = {
+			SetOwner = function() tooltipLines = {} end,
+			AddLine = function(_, text) table.insert(tooltipLines, text) end,
+			Show = function() tooltipShown = true end,
+			Hide = function() tooltipShown = false end,
+			IsOwned = function() return true end,
+		}
+		_G.C_ChatInfo = {
+			RegisterAddonMessagePrefix = function(p) table.insert(registeredPrefixes, p); return true end,
+			SendAddonMessage = function(prefix, payload, dist, target)
+				table.insert(sentAddon, { prefix = prefix, payload = payload, dist = dist, target = target })
+				return 0
+			end,
+		}
+		_G.C_BattleNet = {
+			GetAccountInfoByID = function(id)
+				if id == 42 then
+					return { bnetAccountID = 42, accountName = "BNetPal", gameAccountInfo = { gameAccountID = 9001 } }
+				end
+				return nil
+			end,
+			GetNumFriends = function() return 1 end,
+			GetFriendAccountInfo = function()
+				return { bnetAccountID = 42, accountName = "BNetPal", gameAccountInfo = { gameAccountID = 9001, characterName = "PalChar" } }
+			end,
+		}
+		_G.BNSendGameData = function(gid, prefix, payload)
+			table.insert(sentBN, { gid = gid, prefix = prefix, payload = payload })
+		end
+		_G.OysterChatDB = nil
+
+		local testNs = { UI = {} }
+		for _, path in ipairs({
+			"Core/History.lua",
+			"Core/Reactions.lua",
+			"Core/Router.lua",
+			"Core/ChannelOrganizer.lua",
+			"Core/SlashParser.lua",
+			"Core/KeywordMatcher.lua",
+			"Core/AutoComplete.lua",
+			"UI/MessagePane.lua",
+			"UI/ReactionPicker.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, "failed to load " .. path .. ": " .. tostring(loadErr))
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		assertEqual(registeredPrefixes[1], "OYSTER_RX", "registers OYSTER_RX prefix")
+
+		local pane = testNs.UI.MessagePane:Create(_G.UIParent, testNs)
+		testNs.messagePane = pane
+		testNs.selectedView = "GUILD"
+		assertNotNil(scrollScripts.OnHyperlinkEnter, "MessagePane wires OnHyperlinkEnter")
+		assertNotNil(scrollScripts.OnHyperlinkLeave, "MessagePane wires OnHyperlinkLeave")
+
+		-- Seed a guild message with rxKey
+		local rxKey = testNs.Reactions.ComputeMsgKey("CHAT_MSG_GUILD", "Thrall", "gratz on loot!", _G.issecretvalue)
+		testNs.history:Add("GUILD", {
+			ts = 500,
+			author = "Thrall",
+			text = "gratz on loot!",
+			event = "CHAT_MSG_GUILD",
+			channelId = "GUILD",
+			rxKey = rxKey,
+		})
+		testNs:RenderActiveView()
+		local line = pane:GetScrollFrame()._messages[1]
+		assertTrue(line:find("|Hoysterts:" .. rxKey .. "~500~GUILD|h", 1, true) ~= nil, "timestamp link emitted")
+		assertTrue(line:find("|Hoystermsg:" .. rxKey .. "~500~GUILD|hgratz on loot!|h", 1, true) ~= nil, "message link emitted")
+
+		-- Double left-click on message opens reaction picker
+		testNs:HandleHyperlinkClick("oystermsg:" .. rxKey .. "~500~GUILD", "gratz on loot!", "LeftButton")
+		assertFalse(testNs.UI.ReactionPicker:IsShown(), "single click does not open picker")
+		nowTime = 10.25
+		testNs:HandleHyperlinkClick("oystermsg:" .. rxKey .. "~500~GUILD", "gratz on loot!", "LeftButton")
+		assertTrue(testNs.UI.ReactionPicker:IsShown(), "double click opens picker")
+		testNs.UI.ReactionPicker:Hide()
+
+		-- Right-click on timestamp opens reaction picker
+		testNs:HandleHyperlinkClick("oysterts:" .. rxKey .. "~500~GUILD", "[12:00]", "RightButton")
+		assertTrue(testNs.UI.ReactionPicker:IsShown(), "right-click timestamp opens picker")
+		testNs.UI.ReactionPicker:Hide()
+
+		-- Incoming CHAT_MSG_ADDON adds reaction and updates line + scroll offset preserved
+		pane:GetScrollFrame():SetScrollOffset(3)
+		assertTrue(testNs:HandleAddonMessage("OYSTER_RX", "R1|" .. rxKey .. "|up", "GUILD", "Sylvanas-RealmB"))
+		assertEqual(pane:GetScrollFrame():GetScrollOffset(), 3, "scroll offset preserved on re-render")
+		line = pane:GetScrollFrame()._messages[1]
+		assertTrue(line:find("oysterrx:" .. rxKey .. "~500~up~GUILD", 1, true) ~= nil, "badge rendered for incoming guild reaction")
+
+		-- Hover tooltip shows label & reactor
+		scrollScripts.OnHyperlinkEnter(pane:GetScrollFrame(), "oysterrx:" .. rxKey .. "~500~up~GUILD", "[icon 1]")
+		assertTrue(tooltipShown)
+		assertTrue(tooltipLines[1]:find("Thumbs Up", 1, true) ~= nil)
+		assertEqual(tooltipLines[2], "Sylvanas")
+		scrollScripts.OnHyperlinkLeave(pane:GetScrollFrame(), "oysterrx:" .. rxKey .. "~500~up~GUILD", "[icon 1]")
+		assertFalse(tooltipShown)
+
+		-- Clicking badge toggles local user's reaction ON and sends GUILD wire message with full name
+		testNs:HandleHyperlinkClick("oysterrx:" .. rxKey .. "~500~up~GUILD", "[icon 1]", "LeftButton")
+		assertEqual(#sentAddon, 1)
+		assertEqual(sentAddon[1].prefix, "OYSTER_RX")
+		assertEqual(sentAddon[1].dist, "GUILD")
+		assertEqual(sentAddon[1].payload, "R1|" .. rxKey .. "|up|MePlayer")
+		local rec = testNs.history:FindEntryByRxKey("GUILD", rxKey, 500)
+		assertEqual(rec.reactions.MePlayer, "up")
+		assertEqual(rec.reactions.Sylvanas, "up")
+
+		-- Clicking same badge again removes local user's reaction and sends "0"
+		testNs:HandleHyperlinkClick("oysterrx:" .. rxKey .. "~500~up~GUILD", "[icon 2]", "LeftButton")
+		assertEqual(sentAddon[2].payload, "R1|" .. rxKey .. "|0|MePlayer")
+		rec = testNs.history:FindEntryByRxKey("GUILD", rxKey, 500)
+		assertNil(rec.reactions.MePlayer)
+		assertEqual(rec.reactions.Sylvanas, "up")
+
+		-- Battle.net whisper reaction send + receive
+		local bnKey = testNs.Reactions.ComputeMsgKey("CHAT_MSG_BN_WHISPER", "BNetPal", "yo", _G.issecretvalue)
+		testNs.history:Add("DM:BN:42", {
+			ts = 600,
+			author = "BNetPal",
+			text = "yo",
+			event = "CHAT_MSG_BN_WHISPER",
+			bnetID = 42,
+			channelId = "DM:BN:42",
+			rxKey = bnKey,
+		})
+		assertTrue(testNs:ToggleReaction("DM:BN:42", bnKey, 600, "bomb"))
+		assertEqual(#sentBN, 1)
+		assertEqual(sentBN[1].gid, 9001)
+		assertEqual(sentBN[1].payload, "R1|" .. bnKey .. "|bomb|MePlayer")
+		assertTrue(testNs:HandleBNAddonMessage("OYSTER_RX", "R1|" .. bnKey .. "|rip", "WHISPER", 9001))
+		local bnRec = testNs.history:FindEntryByRxKey("DM:BN:42", bnKey, 600)
+		assertEqual(bnRec.reactions.PalChar, "rip")
+
+		-- WoW Forever regression: UnitName("player") returns only "Pulleda", while full name is "Pulleda Hammy"
+		local savedUnitGUID = _G.UnitGUID
+		local savedGetPlayerInfoByGUID = _G.GetPlayerInfoByGUID
+		local savedGetUnitName = _G.GetUnitName
+		local savedUnitFullName = _G.UnitFullName
+		_G.UnitName = function() return "Pulleda" end
+		_G.UnitGUID = function() return "Player-1234-ABCD" end
+		_G.GetPlayerInfoByGUID = function(g)
+			if g == "Player-1234-ABCD" then
+				return "Warrior", "WARRIOR", "Human", "Human", 2, "Pulleda Hammy", "Forever"
+			end
+			return nil
+		end
+		_G.GetUnitName = function() return "Pulleda" end
+		_G.UnitFullName = function() return "Pulleda", "Forever" end
+		testNs.cachedLocalPlayerFullName = nil
+
+		local fKey = testNs.Reactions.ComputeMsgKey("CHAT_MSG_GUILD", "Pulleda Hammy", "Damn that's a long flight", _G.issecretvalue)
+		testNs.history:Add("GUILD", {
+			ts = 700,
+			author = "Pulleda Hammy",
+			text = "Damn that's a long flight",
+			event = "CHAT_MSG_GUILD",
+			channelId = "GUILD",
+			rxKey = fKey,
+		})
+		local sentBefore = #sentAddon
+		assertTrue(testNs:ToggleReaction("GUILD", fKey, 700, "stronk"))
+		assertEqual(#sentAddon, sentBefore + 1)
+		assertEqual(sentAddon[#sentAddon].payload, "R1|" .. fKey .. "|stronk|Pulleda Hammy")
+
+		-- Echo with full Forever name keeps count 1 under "Pulleda Hammy"
+		assertTrue(testNs:HandleAddonMessage("OYSTER_RX", sentAddon[#sentAddon].payload, "GUILD", "Pulleda Hammy-Forever"))
+		local fRec = testNs.history:FindEntryByRxKey("GUILD", fKey, 700)
+		local reactorCount = 0
+		for _ in pairs(fRec.reactions or {}) do
+			reactorCount = reactorCount + 1
+		end
+		assertEqual(reactorCount, 1, "no duplicate entry for Pulleda Hammy")
+		assertEqual(fRec.reactions["Pulleda Hammy"], "stronk")
+		assertNil(fRec.reactions.Pulleda)
+
+		-- Second player sharing the same first name ("Pulleda Jones") stays distinct
+		assertTrue(testNs:HandleAddonMessage("OYSTER_RX", "R1|" .. fKey .. "|stronk|Pulleda Jones", "GUILD", "Pulleda Jones-Forever"))
+		fRec = testNs.history:FindEntryByRxKey("GUILD", fKey, 700)
+		reactorCount = 0
+		for _ in pairs(fRec.reactions or {}) do
+			reactorCount = reactorCount + 1
+		end
+		assertEqual(reactorCount, 2, "two players sharing first name remain distinct")
+		assertEqual(fRec.reactions["Pulleda Hammy"], "stronk")
+		assertEqual(fRec.reactions["Pulleda Jones"], "stronk")
+
+		scrollScripts.OnHyperlinkEnter(pane:GetScrollFrame(), "oysterrx:" .. fKey .. "~700~stronk~GUILD", "[icon 2]")
+		assertEqual(tooltipLines[2], "Pulleda Hammy, Pulleda Jones")
+
+		-- Echo with truncated sender "Pulleda-Forever" still prefers wire full name "Pulleda Hammy"
+		assertTrue(testNs:HandleAddonMessage("OYSTER_RX", "R1|" .. fKey .. "|stronk|Pulleda Hammy", "GUILD", "Pulleda-Forever"))
+		fRec = testNs.history:FindEntryByRxKey("GUILD", fKey, 700)
+		reactorCount = 0
+		for _ in pairs(fRec.reactions or {}) do
+			reactorCount = reactorCount + 1
+		end
+		assertEqual(reactorCount, 2, "truncated echo does not introduce duplicate Pulleda")
+
+		-- Toggling off removes only "Pulleda Hammy", leaving "Pulleda Jones" intact
+		assertTrue(testNs:ToggleReaction("GUILD", fKey, 700, "stronk"))
+		assertEqual(sentAddon[#sentAddon].payload, "R1|" .. fKey .. "|0|Pulleda Hammy")
+		testNs:HandleAddonMessage("OYSTER_RX", sentAddon[#sentAddon].payload, "GUILD", "Pulleda Hammy-Forever")
+		fRec = testNs.history:FindEntryByRxKey("GUILD", fKey, 700)
+		assertNil(fRec.reactions["Pulleda Hammy"])
+		assertEqual(fRec.reactions["Pulleda Jones"], "stronk")
+
+		_G.UnitGUID = savedUnitGUID
+		_G.GetPlayerInfoByGUID = savedGetPlayerInfoByGUID
+		_G.GetUnitName = savedGetUnitName
+		_G.UnitFullName = savedUnitFullName
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.GetTime = savedGetTime
+	_G.UnitName = savedUnitName
+	_G.GameTooltip = savedGameTooltip
+	_G.C_ChatInfo = savedChatInfo
+	_G.C_BattleNet = savedBNet
+	_G.BNSendGameData = savedBNSend
+	_G.GetCursorPosition = savedGetCursor
+	_G.issecretvalue = savedIsSecret
+	_G.OysterChatDB = savedDB
+	_G.date = savedDate
+	_G.time = savedTime
+	_G.UISpecialFrames = savedUISpecial
+	_G.SetItemRef = savedSetItemRef
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+runTest("Emote Tray + ReplaceChatIcons: reaction tags, {dead}/{wipe}, hidden easter eggs, and cursor insertion", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedUISpecial = _G.UISpecialFrames
+	local savedGameTooltip = _G.GameTooltip
+	local savedDB = _G.OysterChatDB
+	local savedInCombat = _G.InCombatLockdown
+
+	local ok, err = pcall(function()
+		local function makeMockWidget(frameType, name)
+			local w = {
+				_type = frameType,
+				_name = name,
+				_scripts = {},
+				_shown = false,
+				_text = "",
+				_cursor = 0,
+				_focused = false,
+				_vscroll = 0,
+				SetScript = function(self, s, fn) self._scripts[s] = fn end,
+				GetScript = function(self, s) return self._scripts[s] end,
+				Show = function(self) self._shown = true; if self._scripts.OnShow then self._scripts.OnShow(self) end end,
+				Hide = function(self) self._shown = false; if self._scripts.OnHide then self._scripts.OnHide(self) end end,
+				IsShown = function(self) return self._shown end,
+				IsMouseOver = function() return false end,
+				SetText = function(self, t) self._text = t or "" end,
+				GetText = function(self) return self._text end,
+				SetCursorPosition = function(self, p) self._cursor = p or 0 end,
+				GetCursorPosition = function(self) return self._cursor end,
+				SetFocus = function(self) self._focused = true end,
+				ClearFocus = function(self) self._focused = false end,
+				HasFocus = function(self) return self._focused end,
+				SetVerticalScroll = function(self, v) self._vscroll = v end,
+				GetVerticalScroll = function(self) return self._vscroll end,
+				CreateFontString = function()
+					return setmetatable({}, { __index = function() return function() end end })
+				end,
+				CreateTexture = function()
+					return setmetatable({}, { __index = function() return function() end end })
+				end,
+				CreateAnimationGroup = function()
+					return {
+						SetLooping = function() end,
+						CreateAnimation = function()
+							return setmetatable({}, { __index = function() return function() end end })
+						end,
+						Play = function() end,
+						Stop = function() end,
+						IsPlaying = function() return false end,
+					}
+				end,
+			}
+			setmetatable(w, { __index = function() return function() end end })
+			if name then
+				_G[name] = w
+			end
+			return w
+		end
+
+		_G.CreateFrame = makeMockWidget
+		_G.UIParent = makeMockWidget("Frame", "UIParent")
+		_G.issecretvalue = function(v) return v == "__SECRET__" end
+		_G.ChatFontNormal = {}
+		_G.UISpecialFrames = {}
+		_G.InCombatLockdown = function() return false end
+		_G.OysterChatDB = nil
+		_G.GameTooltip = {
+			SetOwner = function() end,
+			AddLine = function() end,
+			Show = function() end,
+			Hide = function() end,
+		}
+
+		local testNs = { UI = {} }
+		for _, path in ipairs({
+			"Core/History.lua",
+			"Core/Reactions.lua",
+			"Core/Router.lua",
+			"Core/ChannelOrganizer.lua",
+			"Core/SlashParser.lua",
+			"Core/KeywordMatcher.lua",
+			"Core/AutoComplete.lua",
+			"UI/InputBar.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, "failed to load " .. path .. ": " .. tostring(loadErr))
+			chunk("OysterChat", testNs)
+		end
+
+		-- 1. Reaction {tag} shortcodes render even when easter eggs are OFF
+		local rxRendered = testNs.ReplaceChatIcons("{thumbsup} {thumbsdown} {stronk} {confused} {bomb} {rip}", false)
+		for _, id in ipairs({ 456032, 456031, 236314, 575588, 133715, 237272 }) do
+			assertTrue(rxRendered:find("|T" .. tostring(id) .. ":0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "missing reaction icon " .. id)
+		end
+
+		-- 2. {dead} and {wipe} map to FeignDeath, while {rip} maps to skull 237272
+		local deadRendered = testNs.ReplaceChatIcons("{dead} {wipe} {rip}", true)
+		local _, feignCount = string.gsub(deadRendered, "Ability_Rogue_FeignDeath", "")
+		assertEqual(feignCount, 2, "{dead} and {wipe} both render FeignDeath")
+		assertTrue(deadRendered:find("|T237272:0:0:0:0:64:64:4:60:4:60|t", 1, true) ~= nil, "{rip} renders new skull 237272")
+
+		-- 3. Hidden easter eggs are excluded from OYSTER_EMOTES catalog
+		local catalogTags = {}
+		for _, item in ipairs(testNs.Reactions.OYSTER_EMOTES) do
+			catalogTags[item.tag] = true
+		end
+		for _, hidden in ipairs({ "tf", "thunderfury", "blizzard", "blizz", "wow" }) do
+			assertNil(catalogTags[hidden], "hidden easter egg must not appear in tray: " .. hidden)
+		end
+		assertEqual(#testNs.Reactions.BLIZZARD_EMOTES, 8)
+		assertEqual(#testNs.Reactions.OYSTER_EMOTES, 23)
+
+		-- 4. InputBar emote button & two-section scrollable tray
+		local barParent = makeMockWidget("Frame")
+		testNs.inputBar = testNs.UI.InputBar:Create(barParent, testNs)
+		assertNotNil(testNs.inputBar.emoteBtn, "emoteBtn created on InputBar")
+
+		testNs.inputBar.emoteBtn:GetScript("OnClick")(testNs.inputBar.emoteBtn)
+		assertTrue(testNs.inputBar.emoteTrayVisible, "clicking emoteBtn opens tray")
+		assertEqual(#testNs.inputBar.blizzardEmoteButtons, 8)
+		assertEqual(#testNs.inputBar.oysterEmoteButtons, 23)
+
+		-- Scroll wheel clamps between 0 and maxScroll
+		local sf = testNs.inputBar.emoteScrollFrame
+		sf:GetScript("OnMouseWheel")(sf, 1)
+		assertEqual(sf:GetVerticalScroll(), 0, "scroll clamps at 0")
+		sf:GetScript("OnMouseWheel")(sf, -1)
+		assertTrue(sf:GetVerticalScroll() > 0 or testNs.inputBar.emoteScrollMax == 0, "scroll moves down when scrollable")
+
+		-- Clicking an emote inserts '{tag} ' at cursor position and keeps focus
+		local box = testNs.inputBar.editBox
+		box:SetText("hello world")
+		box:SetCursorPosition(6)
+		local thumbsBtn = testNs.inputBar.oysterEmoteButtons[1]
+		assertEqual(thumbsBtn.emoteTag, "thumbsup")
+		thumbsBtn:GetScript("OnClick")(thumbsBtn)
+		assertFalse(testNs.inputBar.emoteTrayVisible, "tray hides after inserting emote")
+		assertEqual(box:GetText(), "hello {thumbsup} world", "inserts {thumbsup} with trailing space at cursor")
+		assertEqual(box:GetCursorPosition(), 6 + #"{thumbsup} ", "cursor advances past inserted token")
+		assertTrue(box:HasFocus(), "editBox retains focus after emote insertion")
+
+		-- Clicking a Blizzard marker inserts at cursor too
+		testNs.inputBar:ToggleEmoteTray()
+		local starBtn = testNs.inputBar.blizzardEmoteButtons[1]
+		assertEqual(starBtn.emoteTag, "star")
+		starBtn:GetScript("OnClick")(starBtn)
+		assertEqual(box:GetText(), "hello {thumbsup} {star} world")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.UISpecialFrames = savedUISpecial
+	_G.GameTooltip = savedGameTooltip
+	_G.OysterChatDB = savedDB
+	_G.InCombatLockdown = savedInCombat
 
 	if not ok then
 		error(err, 2)
