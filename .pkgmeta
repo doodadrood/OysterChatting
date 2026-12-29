@@ -10,4 +10,5 @@ ignore:
   - .gitignore
   - .pkgmeta
   - README.md
+  - docs
   - oysterchatting_design_specification.md
