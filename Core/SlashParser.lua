@@ -299,7 +299,8 @@ local function parseImpl(text, context, isSecretFn)
 
 		-- 2. Single-word Name-Realm (e.g. /w Thrall-Stormrage Need a port?)
 		if string_find(word1, "-", 1, true) then
-			return buildCandidateWhisper(nil, word1, afterWord1)
+			local exactHyphen = findCandidateMatch(word1)
+			return buildCandidateWhisper(exactHyphen, word1, afterWord1)
 		end
 
 		-- 3. Known exact single-word candidate with NO longer multi-word prefix (e.g. BNet "Jaina")

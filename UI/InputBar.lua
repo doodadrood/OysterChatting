@@ -2224,6 +2224,19 @@ function InputBar:SetTarget(chatType, target, bnetID, label, focusNow)
 	if not chatType then
 		return
 	end
+	if chatType == "WHISPER" and type(target) == "string" and target ~= ""
+		and self.addon and self.addon.ResolveCanonicalWhisperName
+		and not (self.addon.IsSecret and self.addon.IsSecret(target))
+	then
+		local origTarget = target
+		local canonical = self.addon:ResolveCanonicalWhisperName(target)
+		if type(canonical) == "string" and canonical ~= "" then
+			target = canonical
+			if label == nil or label == origTarget then
+				label = canonical
+			end
+		end
+	end
 	self.pendingCombatSlash = nil
 	self.target = {
 		chatType = chatType,
@@ -3228,6 +3241,7 @@ function InputBar:CommitAutoCompleteCandidate(candidate)
 			bnetID = self.target.bnetID,
 			label = self.target.label,
 		})
+		self:UpdatePill()
 	end
 	if self.editBox then
 		self:SetEditBoxText("", 0)

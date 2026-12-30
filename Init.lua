@@ -2525,6 +2525,18 @@ local function stripPlayerRealm(name, playerRealm)
 	return name
 end
 
+local function foldWhisperKey(name)
+	if ns.IsSecret(name) or type(name) ~= "string" or name == "" then
+		return nil
+	end
+	local folded = string.gsub(string.lower(name), "[%s%-]+", " ")
+	folded = string.match(folded, "^%s*(.-)%s*$") or ""
+	if folded == "" then
+		return nil
+	end
+	return folded
+end
+
 function ns:UncensorChatLineByID(lineID)
 	if ns.IsSecret(lineID) or type(lineID) ~= "number" then
 		return false
@@ -3099,7 +3111,8 @@ function ns:HandleHyperlinkClick(link, text, button)
 		if button == "LeftButton" and not modified and self.inputBar and canFocus then
 			local realm = self.router and self.router.playerRealm or ""
 			local cleanName = stripPlayerRealm(rawPlayer, realm) or rawPlayer
-			self.inputBar:SetTarget("WHISPER", cleanName, nil, cleanName, true)
+			local canonicalName = self.ResolveCanonicalWhisperName and (self:ResolveCanonicalWhisperName(cleanName) or cleanName) or cleanName
+			self.inputBar:SetTarget("WHISPER", canonicalName, nil, canonicalName, true)
 			return true
 		end
 	end
@@ -3748,11 +3761,273 @@ function ns:FindExistingDMChannelId(targetName, existingOnly)
 				end
 			end
 		end
+		local targetFolded = foldWhisperKey(clean)
+		if targetFolded then
+			local foldedMatch = nil
+			for cid, dm in pairs(self.sidebar.activeDMs) do
+				if type(cid) == "string" and string.sub(cid, 1, 8) == "WHISPER:" and cid ~= "WHISPER:SECRET" then
+					local raw = string.sub(cid, 9)
+					local dmDisp = (dm and not ns.IsSecret(dm.displayName) and type(dm.displayName) == "string") and dm.displayName or nil
+					if foldWhisperKey(raw) == targetFolded or (dmDisp and foldWhisperKey(dmDisp) == targetFolded) then
+						if hasSpace(raw) and not string.find(raw, "-", 1, true) then
+							return cid
+						end
+						if not foldedMatch then
+							foldedMatch = cid
+						end
+					end
+				end
+			end
+			if foldedMatch then
+				return foldedMatch
+			end
+		end
 	end
 	if existingOnly then
 		return nil
 	end
 	return "WHISPER:" .. clean
+end
+
+function ns:ResolveCanonicalWhisperName(targetName)
+	local realm = self.router and self.router.playerRealm or ""
+	local clean = stripPlayerRealm(targetName, realm) or targetName
+	if ns.IsSecret(clean) or type(clean) ~= "string" or clean == "" then
+		return nil
+	end
+	local targetFolded = foldWhisperKey(clean)
+	if not targetFolded then
+		return clean
+	end
+
+	local existingCid = self:FindExistingDMChannelId(clean, true)
+	if existingCid and existingCid ~= "WHISPER:SECRET" and string.sub(existingCid, 1, 8) == "WHISPER:" then
+		local dm = self.sidebar and self.sidebar.activeDMs and self.sidebar.activeDMs[existingCid]
+		local dmName = (dm and not ns.IsSecret(dm.displayName) and type(dm.displayName) == "string" and dm.displayName ~= "")
+			and dm.displayName
+			or string.sub(existingCid, 9)
+		return dmName
+	end
+
+	if string.find(clean, "-", 1, true) and not hasSpace(clean) then
+		if self.history and self.history.GetChannels then
+			for _, cid in ipairs(self.history:GetChannels()) do
+				if type(cid) == "string" and string.sub(cid, 1, 8) == "WHISPER:" and cid ~= "WHISPER:SECRET" then
+					local raw = string.sub(cid, 9)
+					if hasSpace(raw) and not string.find(raw, "-", 1, true) and foldWhisperKey(raw) == targetFolded then
+						return raw
+					end
+				end
+			end
+		end
+		if self.recentSpeakersOrder then
+			for _, speaker in ipairs(self.recentSpeakersOrder) do
+				if not ns.IsSecret(speaker) and type(speaker) == "string"
+					and hasSpace(speaker) and not string.find(speaker, "-", 1, true)
+					and foldWhisperKey(speaker) == targetFolded
+				then
+					return speaker
+				end
+			end
+		end
+		if BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendAccountInfo then
+			local okNum, numBN = pcall(BNGetNumFriends)
+			if okNum and not ns.IsSecret(numBN) and type(numBN) == "number" and numBN > 0 then
+				for i = 1, numBN do
+					local okInfo, info = pcall(C_BattleNet.GetFriendAccountInfo, i)
+					if okInfo and type(info) == "table" and not ns.IsSecret(info) then
+						local gInfo = info.gameAccountInfo
+						if type(gInfo) == "table" and not ns.IsSecret(gInfo) then
+							local charName = gInfo.characterName
+							if not ns.IsSecret(charName) and type(charName) == "string"
+								and hasSpace(charName) and not string.find(charName, "-", 1, true)
+								and foldWhisperKey(charName) == targetFolded
+							then
+								return charName
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return clean
+end
+
+function ns:MergeWhisperDMInto(oldChannelId, newChannelId, canonicalName)
+	if ns.IsSecret(oldChannelId) or ns.IsSecret(newChannelId) then
+		return false
+	end
+	if type(oldChannelId) ~= "string" or type(newChannelId) ~= "string" then
+		return false
+	end
+	if oldChannelId == newChannelId then
+		return false
+	end
+	if string.sub(oldChannelId, 1, 8) ~= "WHISPER:" or string.sub(newChannelId, 1, 8) ~= "WHISPER:" then
+		return false
+	end
+	if oldChannelId == "WHISPER:SECRET" or newChannelId == "WHISPER:SECRET" then
+		return false
+	end
+
+	local resolvedName = (not ns.IsSecret(canonicalName) and type(canonicalName) == "string" and canonicalName ~= "")
+		and canonicalName
+		or string.sub(newChannelId, 9)
+
+	if self.history then
+		local oldRows = self.history:Get(oldChannelId) or {}
+		if #oldRows > 0 then
+			local newRows = self.history:Get(newChannelId) or {}
+			local combined = {}
+			local seen = {}
+			local function addUnique(row)
+				if type(row) ~= "table" then
+					return
+				end
+				local key = tostring(row.ts or 0) .. "\0" .. tostring(row.event or "") .. "\0" .. tostring(row.author or "") .. "\0" .. tostring(row.text or "")
+				if not seen[key] then
+					seen[key] = true
+					table.insert(combined, row)
+				end
+			end
+			for _, row in ipairs(newRows) do
+				addUnique(row)
+			end
+			for _, row in ipairs(oldRows) do
+				addUnique(row)
+			end
+			table.sort(combined, function(a, b)
+				return (a.ts or 0) < (b.ts or 0)
+			end)
+			self.history:Clear(oldChannelId)
+			self.history:Clear(newChannelId)
+			for _, row in ipairs(combined) do
+				self.history:Add(newChannelId, row)
+			end
+		else
+			self.history:Clear(oldChannelId)
+		end
+	end
+
+	local oldPinned = self:IsDMPinned(oldChannelId)
+	if oldPinned then
+		self:SetDMPinned(newChannelId, true)
+		self:SetDMPinned(oldChannelId, false)
+	end
+
+	local oldUnread = self:GetDMUnreadCount(oldChannelId)
+	local newUnread = self:GetDMUnreadCount(newChannelId)
+	if self.sidebar and self.sidebar.unreadCounts then
+		local sbOld = self.sidebar.unreadCounts[oldChannelId]
+		local sbNew = self.sidebar.unreadCounts[newChannelId]
+		if type(sbOld) == "number" and sbOld > oldUnread then
+			oldUnread = sbOld
+		end
+		if type(sbNew) == "number" and sbNew > newUnread then
+			newUnread = sbNew
+		end
+	end
+	if oldUnread > 0 then
+		local totalUnread = oldUnread + newUnread
+		self:SetDMUnreadCount(newChannelId, totalUnread)
+		self:SetDMUnreadCount(oldChannelId, 0)
+		if self.sidebar and self.sidebar.SetUnreadCount then
+			self.sidebar:SetUnreadCount(newChannelId, totalUnread)
+		end
+	end
+
+	if self.dmOfflineOverrides and self.dmOfflineOverrides[oldChannelId] ~= nil then
+		self.dmOfflineOverrides[oldChannelId] = nil
+	end
+
+	local wasSelected = (self.selectedView == oldChannelId)
+	if self.sidebar and self.sidebar.RemoveDM then
+		self.sidebar:RemoveDM(oldChannelId)
+	end
+	if wasSelected then
+		if self.sidebar and self.sidebar.EnsureDM then
+			self.sidebar:EnsureDM(newChannelId, resolvedName, false, nil)
+		end
+		if self.SwitchViewOnly then
+			self:SwitchViewOnly(newChannelId)
+		else
+			self.selectedView = newChannelId
+		end
+		if self.inputBar and self.inputBar.target and self.inputBar.target.chatType == "WHISPER" then
+			self.inputBar.target.target = resolvedName
+			self.inputBar.target.label = resolvedName
+			if self.inputBar.UpdatePill then
+				self.inputBar:UpdatePill()
+			end
+		end
+	end
+	return true
+end
+
+function ns:ConsolidateDuplicateWhisperDMs()
+	local seenIds = {}
+	local allIds = {}
+	local function addId(cid)
+		if not ns.IsSecret(cid) and type(cid) == "string"
+			and string.sub(cid, 1, 8) == "WHISPER:" and cid ~= "WHISPER:SECRET"
+			and not seenIds[cid]
+		then
+			seenIds[cid] = true
+			table.insert(allIds, cid)
+		end
+	end
+	if self.history and self.history.GetChannels then
+		for _, cid in ipairs(self.history:GetChannels()) do
+			addId(cid)
+		end
+	end
+	if self.sidebar and self.sidebar.activeDMs then
+		for cid in pairs(self.sidebar.activeDMs) do
+			addId(cid)
+		end
+	end
+
+	local groups = {}
+	for _, cid in ipairs(allIds) do
+		local raw = string.sub(cid, 9)
+		local key = foldWhisperKey(raw)
+		if key then
+			local g = groups[key]
+			if not g then
+				g = { spaced = {}, hyphen = {} }
+				groups[key] = g
+			end
+			if hasSpace(raw) and not string.find(raw, "-", 1, true) then
+				table.insert(g.spaced, cid)
+			elseif string.find(raw, "-", 1, true) and not hasSpace(raw) then
+				table.insert(g.hyphen, cid)
+			end
+		end
+	end
+
+	for _, g in pairs(groups) do
+		if #g.spaced > 0 and #g.hyphen > 0 then
+			local bestCid = g.spaced[1]
+			local bestActive = (self.sidebar and self.sidebar.activeDMs and self.sidebar.activeDMs[bestCid] ~= nil) or false
+			local bestCount = (self.history and self.history.Count and self.history:Count(bestCid)) or 0
+			for i = 2, #g.spaced do
+				local cand = g.spaced[i]
+				local candActive = (self.sidebar and self.sidebar.activeDMs and self.sidebar.activeDMs[cand] ~= nil) or false
+				local candCount = (self.history and self.history.Count and self.history:Count(cand)) or 0
+				if (candActive and not bestActive) or (candActive == bestActive and candCount > bestCount) then
+					bestCid = cand
+					bestActive = candActive
+					bestCount = candCount
+				end
+			end
+			local canonicalName = string.sub(bestCid, 9)
+			for _, hyphenCid in ipairs(g.hyphen) do
+				self:MergeWhisperDMInto(hyphenCid, bestCid, canonicalName)
+			end
+		end
+	end
 end
 
 function ns:IsPlayerKnownOffline(targetName, isBNet, bnetID)
@@ -5683,10 +5958,31 @@ function ns:OnSlashTargetApplied(parsed)
 		self:SwitchViewOnly(replyChan)
 	elseif parsed.chatType == "WHISPER" then
 		local targetName = (not ns.IsSecret(parsed.target) and type(parsed.target) == "string" and parsed.target ~= "") and parsed.target or nil
-		local chanId = parsed.channelId or (targetName and ("WHISPER:" .. targetName) or nil)
+		if targetName and self.ResolveCanonicalWhisperName then
+			targetName = self:ResolveCanonicalWhisperName(targetName) or targetName
+		end
+		local chanId = (targetName and self.FindExistingDMChannelId and self:FindExistingDMChannelId(targetName, false))
+			or parsed.channelId
+			or (targetName and ("WHISPER:" .. targetName) or nil)
 		if chanId then
-			if self.sidebar and targetName then
-				self.sidebar:EnsureDM(chanId, targetName, false, nil)
+			local dm = self.sidebar and self.sidebar.activeDMs and self.sidebar.activeDMs[chanId]
+			local canonicalDisplay = targetName or string.sub(chanId, 9)
+			if string.sub(chanId, 1, 8) == "WHISPER:" and chanId ~= "WHISPER:SECRET" then
+				canonicalDisplay = (dm and not ns.IsSecret(dm.displayName) and type(dm.displayName) == "string" and dm.displayName ~= "")
+					and dm.displayName
+					or (targetName or string.sub(chanId, 9))
+			end
+			if self.sidebar and canonicalDisplay then
+				self.sidebar:EnsureDM(chanId, canonicalDisplay, false, nil)
+			end
+			if self.inputBar and self.inputBar.target and self.inputBar.target.chatType == "WHISPER"
+				and self.inputBar.target.target ~= canonicalDisplay
+			then
+				self.inputBar.target.target = canonicalDisplay
+				self.inputBar.target.label = canonicalDisplay
+				if self.inputBar.UpdatePill then
+					self.inputBar:UpdatePill()
+				end
 			end
 			self:SwitchViewOnly(chanId)
 		end
@@ -6739,6 +7035,9 @@ end
 function ns:HydrateDMsFromHistory()
 	if not self.history or not self.sidebar then
 		return
+	end
+	if self.ConsolidateDuplicateWhisperDMs then
+		self:ConsolidateDuplicateWhisperDMs()
 	end
 	local timeout = self:GetDMAutoDismissSeconds()
 	local now = time and time() or 0
@@ -7961,6 +8260,28 @@ function ns:HandleChatEvent(event, ...)
 			end
 			local safeBnId = (not ns.IsSecret(bnSenderID)) and bnSenderID or nil
 			self.sidebar:EnsureDM(route.channelId, dmLabel, route.isBNet, safeBnId, now)
+			if not route.isBNet and route.channelId ~= "WHISPER:SECRET"
+				and type(displayAuthor) == "string" and hasSpace(displayAuthor)
+				and self.sidebar.activeDMs
+			then
+				local targetFolded = foldWhisperKey(displayAuthor)
+				if targetFolded then
+					local twins = {}
+					for cid in pairs(self.sidebar.activeDMs) do
+						if cid ~= route.channelId
+							and type(cid) == "string"
+							and string.sub(cid, 1, 8) == "WHISPER:"
+							and cid ~= "WHISPER:SECRET"
+							and foldWhisperKey(string.sub(cid, 9)) == targetFolded
+						then
+							table.insert(twins, cid)
+						end
+					end
+					for _, twinCid in ipairs(twins) do
+						self:MergeWhisperDMInto(twinCid, route.channelId, displayAuthor)
+					end
+				end
+			end
 		end
 
 		if dmWasOffline then

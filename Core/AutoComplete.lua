@@ -32,6 +32,7 @@ local type = type
 local pcall = pcall
 local ipairs = ipairs
 local string_find = string.find
+local string_gsub = string.gsub
 local string_lower = string.lower
 local string_match = string.match
 local string_sub = string.sub
@@ -54,6 +55,13 @@ end
 
 local function trim(str)
 	return string_match(str, "^%s*(.-)%s*$") or ""
+end
+
+local function foldWhisperName(str)
+	if type(str) ~= "string" then
+		return ""
+	end
+	return trim(string_gsub(string_lower(str), "[%s%-]+", " "))
 end
 
 local function isSafeString(isSecretFn, val)
@@ -111,6 +119,10 @@ local function sanitizeCandidate(cand, isSecretFn)
 		priority = prio,
 		lowerName = string_lower(name),
 		lowerDisplay = string_lower(resolvedDisplay),
+		foldedName = foldWhisperName(name),
+		foldedDisplay = foldWhisperName(resolvedDisplay),
+		hasSpace = (string_find(name, " ", 1, true) ~= nil),
+		hasHyphen = (string_find(name, "-", 1, true) ~= nil),
 		lowerAlias = isSafeString(isSecretFn, searchAlias) and string_lower(searchAlias) or nil,
 		lowerTag = isSafeString(isSecretFn, battleTag) and string_lower(battleTag) or nil,
 	}
@@ -122,18 +134,43 @@ local function deduplicateCandidates(candidates, isSecretFn)
 	for _, raw in ipairs(candidates) do
 		local c = sanitizeCandidate(raw, isSecretFn)
 		if c then
-			local key = c.chatType .. ":" .. c.lowerName
+			local key = (c.chatType == "WHISPER")
+				and ("WHISPER:" .. c.foldedName)
+				or (c.chatType .. ":" .. c.lowerName)
 			local existingIdx = byKey[key]
 			if not existingIdx then
 				table_insert(deduped, c)
 				byKey[key] = #deduped
 			else
 				local existing = deduped[existingIdx]
-				local betterOnline = c.online and not existing.online
-				local sameOnlineBetterPrio = (c.online == existing.online) and (c.priority < existing.priority)
-				if betterOnline or sameOnlineBetterPrio then
-					deduped[existingIdx] = c
+				local winner = existing
+				local loser = c
+				local existingSpaced = existing.hasSpace and not existing.hasHyphen
+				local cSpaced = c.hasSpace and not c.hasHyphen
+				local existingHyphen = existing.hasHyphen and not existing.hasSpace
+				local cHyphen = c.hasHyphen and not c.hasSpace
+				if c.chatType == "WHISPER" and cSpaced and existingHyphen then
+					winner = c
+					loser = existing
+				elseif c.chatType == "WHISPER" and existingSpaced and cHyphen then
+					winner = existing
+					loser = c
+				else
+					local betterOnline = c.online and not existing.online
+					local sameOnlineBetterPrio = (c.online == existing.online) and (c.priority < existing.priority)
+					if betterOnline or sameOnlineBetterPrio then
+						winner = c
+						loser = existing
+					end
 				end
+				winner.online = existing.online or c.online
+				if loser.priority < winner.priority then
+					winner.priority = loser.priority
+				end
+				if not winner.classFile then
+					winner.classFile = loser.classFile
+				end
+				deduped[existingIdx] = winner
 			end
 		end
 	end
@@ -156,6 +193,21 @@ local function computeMatchScore(c, lowerQuery)
 	end
 	if c.lowerAlias and string_sub(c.lowerAlias, 1, qLen) == lowerQuery then
 		return 2
+	end
+	if c.chatType == "WHISPER" then
+		local foldedQuery = foldWhisperName(lowerQuery)
+		if foldedQuery ~= "" then
+			local fqLen = #foldedQuery
+			if string_sub(c.foldedName, 1, fqLen) == foldedQuery then
+				return 1
+			end
+			if string_find(c.foldedName, " " .. foldedQuery, 1, true) ~= nil then
+				return 2
+			end
+			if string_find(c.foldedName, foldedQuery, 1, true) ~= nil then
+				return 3
+			end
+		end
 	end
 	if string_find(c.lowerName, lowerQuery, 1, true) ~= nil
 		or string_find(c.lowerDisplay, lowerQuery, 1, true) ~= nil
@@ -288,20 +340,29 @@ function AutoComplete.FindExactTarget(candidates, nameStr, isSecretFn)
 	end
 
 	local lowerTarget = string_lower(trimmed)
+	local foldedTarget = foldWhisperName(trimmed)
 	local prefixWithSpace = lowerTarget .. " "
 	local prefixLen = #prefixWithSpace
 
 	local deduped = deduplicateCandidates(candidates, isSecretFn)
 	local bestExact = nil
+	local bestIsExact = false
 	local hasLongerPrefix = false
 
 	for _, c in ipairs(deduped) do
-		if c.lowerName == lowerTarget or c.lowerDisplay == lowerTarget then
+		local isExact = (c.lowerName == lowerTarget or c.lowerDisplay == lowerTarget)
+		local isFolded = (not isExact)
+			and c.chatType == "WHISPER"
+			and foldedTarget ~= ""
+			and (c.foldedName == foldedTarget or c.foldedDisplay == foldedTarget)
+		if isExact or isFolded then
 			if not bestExact
-				or (c.online and not bestExact.online)
-				or (c.online == bestExact.online and c.priority < bestExact.priority)
+				or (isExact and not bestIsExact)
+				or (isExact == bestIsExact and c.online and not bestExact.online)
+				or (isExact == bestIsExact and c.online == bestExact.online and c.priority < bestExact.priority)
 			then
 				bestExact = c
+				bestIsExact = isExact
 			end
 		end
 		if string_sub(c.lowerName, 1, prefixLen) == prefixWithSpace

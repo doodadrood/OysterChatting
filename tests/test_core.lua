@@ -16793,6 +16793,213 @@ runTest("UI/InputBar: right-clicking pill selects spoken language for SAY/YELL",
 	end
 end)
 --------------------------------------------------------------------------------
+runTest("AutoComplete + SlashParser + Init + InputBar: dedupe hyphenated vs spaced Forever whisper names", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedInCombat = _G.InCombatLockdown
+	local savedSlash = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedTime = _G.time
+	local savedGetNormRealm = _G.GetNormalizedRealmName
+
+	local secretName = makeSecretProxy("secretWhisperName")
+	_G.issecretvalue = function(v)
+		return v == secretName
+	end
+
+	-- 1. AutoComplete deduplicates "Franken Costanza" and "Franken-Costanza", prefers spaced, preserves online=true, matches "franken-c"
+	local acFiltered = AutoComplete.FilterCandidates({
+		{ name = "Franken-Costanza", displayName = "Franken-Costanza", chatType = "WHISPER", source = "RECENT", online = true },
+		{ name = "Franken Costanza", displayName = "Franken Costanza", chatType = "WHISPER", source = "CHAT", online = false, classFile = "MAGE" },
+		{ name = "Thrall-Stormrage", displayName = "Thrall-Stormrage", chatType = "WHISPER", source = "RECENT", online = true },
+		{ name = secretName, displayName = secretName, chatType = "WHISPER", source = "RECENT", online = true },
+	}, "franken-c", { maxResults = 8 }, _G.issecretvalue)
+	assertEqual(#acFiltered, 1, "expected Franken Costanza & Franken-Costanza to dedupe into 1 entry")
+	assertEqual(acFiltered[1].name, "Franken Costanza", "expected spaced Forever name to win")
+	assertEqual(acFiltered[1].online, true, "expected online=true to be preserved across dedupe")
+	assertEqual(acFiltered[1].classFile, "MAGE", "expected classFile to be preserved across dedupe")
+
+	-- 2. SlashParser resolves /w Franken-Costanza to spaced candidate while keeping Thrall-Stormrage cross-realm intact
+	local parser = SlashParser.New({ isSecretFn = _G.issecretvalue })
+	local candList = {
+		{ name = "Franken Costanza", displayName = "Franken Costanza", chatType = "WHISPER", source = "RECENT", online = true },
+	}
+	local parsedForever = parser:ParseText("/w Franken-Costanza hey there", { candidates = candList })
+	assertTrue(parsedForever ~= nil)
+	assertEqual(parsedForever.chatType, "WHISPER")
+	assertEqual(parsedForever.target, "Franken Costanza")
+	assertEqual(parsedForever.channelId, "WHISPER:Franken Costanza")
+
+	local parsedCrossRealm = parser:ParseText("/w Thrall-Stormrage need a port?", { candidates = candList })
+	assertTrue(parsedCrossRealm ~= nil)
+	assertEqual(parsedCrossRealm.chatType, "WHISPER")
+	assertEqual(parsedCrossRealm.target, "Thrall-Stormrage")
+	assertEqual(parsedCrossRealm.channelId, "WHISPER:Thrall-Stormrage")
+
+	-- 3-6. Full Init + Sidebar + History + InputBar integration
+	local function makeWidget()
+		local w = { messages = {}, shown = true, scripts = {}, events = {}, text = "" }
+		local noop = function() end
+		setmetatable(w, {
+			__index = function(self, k)
+				local v = rawget(self, k)
+				if v ~= nil then return v end
+				return noop
+			end,
+		})
+		w.SetScript = function(self, name, fn) self.scripts[name] = fn end
+		w.GetScript = function(self, name) return self.scripts[name] end
+		w.RegisterEvent = function(self, ev) self.events[ev] = true end
+		w.AddMessage = function(self, msg, r, g, b) table.insert(self.messages, { msg = msg, r = r, g = g, b = b }) end
+		w.Clear = function(self) self.messages = {} end
+		w.GetWidth = function() return 400 end
+		w.GetHeight = function() return 300 end
+		w.GetEffectiveScale = function() return 1 end
+		w.SetText = function(self, t) self.text = t or "" end
+		w.GetText = function(self) return self.text end
+		w.IsShown = function(self) return self.shown end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.CreateTexture = function() return makeWidget() end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function() return makeWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.GetNormalizedRealmName = function() return "Forever" end
+	local nowTs = 1700000100
+	_G.time = function() return nowTs end
+
+	local ok, err = pcall(function()
+		local ns = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			UI = {},
+		}
+		for _, path in ipairs({
+			"UI/Sidebar.lua",
+			"UI/InputBar.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", ns)
+		end
+
+		ns:InitializeDB()
+		local msgPane = makeWidget()
+		msgPane.SetHeader = function(self, h) self.header = h end
+		msgPane.SetMessages = function(self, list) self.messages = list or {} end
+		msgPane.Clear = function(self) self.messages = {} end
+		ns.messagePane = msgPane
+		ns.sidebar = ns.UI.Sidebar:Create(makeWidget(), ns)
+		ns.inputBar = ns.UI.InputBar:Create(makeWidget(), ns)
+		ns.selectedView = "HOME"
+
+		-- 6. Secret values return nil safely
+		assertNil(ns:ResolveCanonicalWhisperName(secretName))
+		assertNil(ns:FindExistingDMChannelId(secretName, false))
+
+		-- 3. Existing spaced DM prevents creating a hyphenated duplicate via OnSlashTargetApplied / SetTarget
+		ns.sidebar:EnsureDM("WHISPER:Franken Costanza", "Franken Costanza", false, nil, nowTs)
+		assertEqual(ns:FindExistingDMChannelId("Franken-Costanza", true), "WHISPER:Franken Costanza")
+		assertEqual(ns:ResolveCanonicalWhisperName("Franken-Costanza"), "Franken Costanza")
+		ns:OnSlashTargetApplied({
+			chatType = "WHISPER",
+			channelId = "WHISPER:Franken-Costanza",
+			target = "Franken-Costanza",
+		})
+		assertEqual(ns.selectedView, "WHISPER:Franken Costanza")
+		assertEqual(#ns.sidebar.dmOrder, 1)
+		assertEqual(ns.sidebar.dmOrder[1], "WHISPER:Franken Costanza")
+
+		ns.inputBar:SetTarget("WHISPER", "Franken-Costanza", nil, "Franken-Costanza", false)
+		assertEqual(ns.inputBar.target.target, "Franken Costanza")
+		assertEqual(ns.inputBar.target.label, "Franken Costanza")
+
+		-- 4. Opening blank hyphenated DM first, then receiving CHAT_MSG_WHISPER_INFORM for spaced name merges & switches cleanly
+		ns.sidebar:RemoveDM("WHISPER:Franken Costanza")
+		ns.sidebar:EnsureDM("WHISPER:Franken-Costanza", "Franken-Costanza", false, nil, nowTs)
+		ns.selectedView = "WHISPER:Franken-Costanza"
+		ns.inputBar.target = { chatType = "WHISPER", target = "Franken-Costanza", label = "Franken-Costanza" }
+		msgPane:Clear()
+
+		ns:HandleChatEvent("CHAT_MSG_WHISPER_INFORM", "yo!", "Franken Costanza", "", "", "Franken Costanza", "", 0, 0, "", 0, 1, nil)
+		assertEqual(#ns.sidebar.dmOrder, 1, "expected blank hyphenated DM to be merged away")
+		assertEqual(ns.sidebar.dmOrder[1], "WHISPER:Franken Costanza")
+		assertNil(ns.sidebar.activeDMs["WHISPER:Franken-Costanza"])
+		assertEqual(ns.selectedView, "WHISPER:Franken Costanza", "expected selectedView to switch to spaced DM")
+		assertEqual(ns.inputBar.target.target, "Franken Costanza")
+		assertEqual(ns.inputBar.target.label, "Franken Costanza")
+		assertEqual(ns.history:Count("WHISPER:Franken Costanza"), 1)
+		assertEqual(ns.history:Count("WHISPER:Franken-Costanza"), 0)
+
+		-- 5. HydrateDMsFromHistory consolidates pre-existing duplicate history entries chronologically
+		ns.history:ClearAll()
+		ns.sidebar:RemoveDM("WHISPER:Franken Costanza")
+		ns.history:Add("WHISPER:Chad-Hogan", { ts = nowTs - 10, author = "Chad-Hogan", text = "first", event = "CHAT_MSG_WHISPER_INFORM" })
+		ns.history:Add("WHISPER:Chad Hogan", { ts = nowTs - 5, author = "Chad Hogan", text = "second", event = "CHAT_MSG_WHISPER" })
+		ns.history:Add("WHISPER:Chad-Hogan", { ts = nowTs - 1, author = "Chad-Hogan", text = "third", event = "CHAT_MSG_WHISPER_INFORM" })
+		ns:SetDMPinned("WHISPER:Chad-Hogan", true)
+		ns:SetDMUnreadCount("WHISPER:Chad-Hogan", 2)
+		ns:SetDMUnreadCount("WHISPER:Chad Hogan", 1)
+
+		ns:HydrateDMsFromHistory()
+		assertEqual(#ns.sidebar.dmOrder, 1, "expected Chad duplicate DMs to consolidate into 1")
+		assertEqual(ns.sidebar.dmOrder[1], "WHISPER:Chad Hogan")
+		local merged = ns.history:Get("WHISPER:Chad Hogan")
+		assertEqual(#merged, 3)
+		assertEqual(merged[1].text, "first")
+		assertEqual(merged[2].text, "second")
+		assertEqual(merged[3].text, "third")
+		assertEqual(ns.history:Count("WHISPER:Chad-Hogan"), 0)
+		assertTrue(ns:IsDMPinned("WHISPER:Chad Hogan"))
+		assertFalse(ns:IsDMPinned("WHISPER:Chad-Hogan"))
+		assertEqual(ns:GetDMUnreadCount("WHISPER:Chad Hogan"), 3)
+		assertEqual(ns:GetDMUnreadCount("WHISPER:Chad-Hogan"), 0)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.InCombatLockdown = savedInCombat
+	_G.SlashCmdList = savedSlash
+	_G.C_ChatInfo = savedChatInfo
+	_G.time = savedTime
+	_G.GetNormalizedRealmName = savedGetNormRealm
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+--------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	for _, line in ipairs(failures) do
