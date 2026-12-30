@@ -105,6 +105,14 @@ local EVENT_SEND_TARGET = {
 	CHAT_MSG_TEXT_EMOTE = { chatType = "EMOTE", label = "Emote" },
 }
 
+local LANGUAGE_TAG_EVENTS = {
+	CHAT_MSG_SAY = true,
+	CHAT_MSG_YELL = true,
+	CHAT_MSG_MONSTER_SAY = true,
+	CHAT_MSG_MONSTER_YELL = true,
+	CHAT_MSG_WHISPER = true,
+}
+
 local WORLD_CATEGORY_TAGS = {
 	GENERAL = "[General]",
 	TRADE = "[Trade]",
@@ -1209,6 +1217,60 @@ local function formatReactionLinkParts(entry, tsStr, displayText)
 	return wrappedTs, wrappedText, badges
 end
 
+function ns.ResolveUnknownLanguageName(event, languageName, languageID)
+	if not LANGUAGE_TAG_EVENTS[event] then
+		return nil
+	end
+	if ns.IsSecret(languageName) or type(languageName) ~= "string" or languageName == "" then
+		return nil
+	end
+	local safeLangID = (not ns.IsSecret(languageID) and type(languageID) == "number" and languageID > 0) and languageID or nil
+	local lowerLang = string.lower(languageName)
+	local knownCount = 0
+	local function matchesKnown(knownName, knownID)
+		if not ns.IsSecret(knownName) and type(knownName) == "string" and knownName ~= "" then
+			knownCount = knownCount + 1
+			if string.lower(knownName) == lowerLang then
+				return true
+			end
+		end
+		if not ns.IsSecret(knownID) and type(knownID) == "number" and knownID > 0 then
+			knownCount = knownCount + 1
+			if safeLangID and knownID == safeLangID then
+				return true
+			end
+		end
+		return false
+	end
+	if type(GetNumLanguages) == "function" and type(GetLanguageByIndex) == "function" then
+		local okNum, num = pcall(GetNumLanguages)
+		if okNum and not ns.IsSecret(num) and type(num) == "number" and num > 0 then
+			for i = 1, num do
+				local okLang, kName, kId = pcall(GetLanguageByIndex, i)
+				if okLang and matchesKnown(kName, kId) then
+					return nil
+				end
+			end
+		end
+	end
+	if type(GetDefaultLanguage) == "function" then
+		local okDef, defName, defId = pcall(GetDefaultLanguage, "player")
+		if okDef and matchesKnown(defName, defId) then
+			return nil
+		end
+	end
+	if type(GetAlternativeDefaultLanguage) == "function" then
+		local okAlt, altName, altId = pcall(GetAlternativeDefaultLanguage, "player")
+		if okAlt and matchesKnown(altName, altId) then
+			return nil
+		end
+	end
+	if knownCount == 0 then
+		return nil
+	end
+	return languageName
+end
+
 function ns.FormatEntry(entry)
 	if type(entry) ~= "table" then
 		return nil
@@ -1249,6 +1311,10 @@ function ns.FormatEntry(entry)
 	end
 	local tagStr = tag and (tag .. " ") or ""
 	local prefix = tsStr .. tagStr
+	local langPrefix = ""
+	if not ns.IsSecret(entry.languageName) and type(entry.languageName) == "string" and entry.languageName ~= "" then
+		langPrefix = "[" .. entry.languageName .. "] "
+	end
 	local author = entry.author
 	local function colorizeAuthor(authorText)
 		if not ns:IsClassColorNamesEnabled() then
@@ -1315,14 +1381,14 @@ function ns.FormatEntry(entry)
 				authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 			end
 			local ok, res = pcall(function()
-				return prefix .. authorDisplay .. ": " .. entry.text
+				return prefix .. authorDisplay .. ": " .. langPrefix .. entry.text
 			end)
 			if ok and res ~= nil then
 				return res
 			end
 		elseif authorSecret and type(author) == "string" then
 			local ok, res = pcall(function()
-				return prefix .. "[" .. author .. "]: " .. entry.text
+				return prefix .. "[" .. author .. "]: " .. langPrefix .. entry.text
 			end)
 			if ok and res ~= nil then
 				return res
@@ -1330,7 +1396,7 @@ function ns.FormatEntry(entry)
 		end
 
 		local okPlain, resPlain = pcall(function()
-			return prefix .. entry.text
+			return prefix .. langPrefix .. entry.text
 		end)
 		return (okPlain and resPlain ~= nil) and resPlain or entry.text
 	end
@@ -1363,9 +1429,9 @@ function ns.FormatEntry(entry)
 		else
 			authorDisplay = "|Hplayer:" .. author .. "|h[" .. colorizeAuthor(author) .. "]|h"
 		end
-		return prefix .. authorDisplay .. ": " .. displayText .. rxBadges
+		return prefix .. authorDisplay .. ": " .. langPrefix .. displayText .. rxBadges
 	end
-	return prefix .. displayText .. rxBadges
+	return prefix .. langPrefix .. displayText .. rxBadges
 end
 
 function ns:GetDMAutoDismissSeconds()
@@ -7764,7 +7830,8 @@ function ns:HandleChatEvent(event, ...)
 	if not self.router then
 		return
 	end
-	local text, playerName, _, channelName, _, _, _, channelIndex, channelBaseName, _, lineID, guid, bnSenderID = ...
+	local text, playerName, languageName, channelName, _, _, _, channelIndex, channelBaseName, languageID, lineID, guid, bnSenderID = ...
+	local unknownLanguage = ns.ResolveUnknownLanguageName(event, languageName, languageID)
 	local safeLineID = (not ns.IsSecret(lineID) and type(lineID) == "number") and lineID or nil
 	local isCensored = false
 	if safeLineID and C_ChatInfo and C_ChatInfo.IsChatLineCensored then
@@ -8182,6 +8249,7 @@ function ns:HandleChatEvent(event, ...)
 			channelIndex = safeIndex,
 			sourceChannel = route.sourceChannel or route.worldCategory,
 			classFile = authorClassFile,
+			languageName = unknownLanguage,
 		}) or text
 		self:AddVolatileSecretMessage(route.channelId, now, formatted, color, (not ns.IsSecret(displayAuthor) and type(displayAuthor) == "string") and displayAuthor or nil)
 		if self.messagePane and matchesView then
@@ -8263,6 +8331,7 @@ function ns:HandleChatEvent(event, ...)
 		channelIndex = (not ns.IsSecret(channelIndex) and type(channelIndex) == "number") and channelIndex or nil,
 		sourceChannel = route.sourceChannel or route.worldCategory,
 		classFile = authorClassFile,
+		languageName = unknownLanguage,
 		lineID = isCensored and safeLineID or nil,
 		isCensored = isCensored or nil,
 		isMention = isMentionMatch or nil,
@@ -8369,6 +8438,7 @@ pcall(eventFrame.RegisterEvent, eventFrame, "CLUB_STREAMS_LOADED")
 pcall(eventFrame.RegisterEvent, eventFrame, "CLUB_MESSAGE_HISTORY_RECEIVED")
 pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_ADDON")
 pcall(eventFrame.RegisterEvent, eventFrame, "BN_CHAT_MSG_ADDON")
+pcall(eventFrame.RegisterEvent, eventFrame, "LANGUAGE_LIST_CHANGED")
 for _, chatEvent in ipairs(CHAT_EVENTS) do
 	eventFrame:RegisterEvent(chatEvent)
 end
@@ -8490,6 +8560,10 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "UPDATE_BINDINGS" then
 		if ns.inputBar and ns.inputBar.UpdateOpenChatKeyOverrides then
 			ns.inputBar:UpdateOpenChatKeyOverrides(true)
+		end
+	elseif event == "LANGUAGE_LIST_CHANGED" then
+		if ns.inputBar and ns.inputBar.UpdatePill then
+			ns.inputBar:UpdatePill()
 		end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if ns.inputBar then

@@ -92,6 +92,7 @@ local function copyRecord(record)
 		channelIndex = record.channelIndex,
 		sourceChannel = record.sourceChannel,
 		classFile = record.classFile,
+		languageName = record.languageName,
 		lineID = record.lineID,
 		isCensored = record.isCensored,
 		clubMsgKey = record.clubMsgKey,
@@ -166,6 +167,7 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 	local channelIndex = entry.channelIndex
 	local sourceChannel = entry.sourceChannel
 	local classFile = entry.classFile
+	local languageName = entry.languageName
 	local rawColor = entry.color
 	local lineID = entry.lineID
 	local isCensored = entry.isCensored
@@ -182,6 +184,7 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 		or checkSecret(isSecretFn, channelIndex)
 		or checkSecret(isSecretFn, sourceChannel)
 		or checkSecret(isSecretFn, classFile)
+		or checkSecret(isSecretFn, languageName)
 		or checkSecret(isSecretFn, rawColor)
 		or checkSecret(isSecretFn, lineID)
 		or checkSecret(isSecretFn, isCensored)
@@ -213,6 +216,9 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 		return nil
 	end
 	if classFile ~= nil and type(classFile) ~= "string" then
+		return nil
+	end
+	if languageName ~= nil and type(languageName) ~= "string" then
 		return nil
 	end
 	if lineID ~= nil and type(lineID) ~= "number" then
@@ -253,6 +259,7 @@ local function validateAndBuildRecord(isSecretFn, channelId, entry)
 		channelIndex = channelIndex,
 		sourceChannel = sourceChannel,
 		classFile = classFile,
+		languageName = languageName,
 		lineID = lineID,
 		isCensored = isCensored or nil,
 		clubMsgKey = clubMsgKey,

@@ -16370,6 +16370,428 @@ runTest("Emote Tray + ReplaceChatIcons: reaction tags, {dead}/{wipe}, hidden eas
 		error(err, 2)
 	end
 end)
+
+--------------------------------------------------------------------------------
+-- Unknown Language Prefix (CHAT_MSG_SAY / YELL / MONSTER_* / WHISPER)
+--------------------------------------------------------------------------------
+runTest("Init + History: shows [Language] only for languages the character does not understand", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedIsSecret = _G.issecretvalue
+	local savedChatFont = _G.ChatFontNormal
+	local savedDB = _G.OysterChatDB
+	local savedInCombat = _G.InCombatLockdown
+	local savedSlash = _G.SlashCmdList
+	local savedChatInfo = _G.C_ChatInfo
+	local savedGetNumLanguages = _G.GetNumLanguages
+	local savedGetLanguageByIndex = _G.GetLanguageByIndex
+	local savedGetDefaultLanguage = _G.GetDefaultLanguage
+	local savedGetAlternativeDefaultLanguage = _G.GetAlternativeDefaultLanguage
+
+	local secretLang = makeSecretProxy("languageName")
+	local secretLangId = makeSecretProxy("languageID")
+	local secretText = makeSecretProxy("text")
+
+	local function makeLangWidget()
+		local w = { messages = {}, shown = true, scripts = {}, events = {} }
+		local noop = function() end
+		local mt = {
+			__index = function(self, k)
+				local v = rawget(self, k)
+				if v ~= nil then return v end
+				return noop
+			end,
+		}
+		setmetatable(w, mt)
+		w.SetScript = function(self, name, fn) self.scripts[name] = fn end
+		w.GetScript = function(self, name) return self.scripts[name] end
+		w.RegisterEvent = function(self, ev) self.events[ev] = true end
+		w.AddMessage = function(self, msg, r, g, b)
+			table.insert(self.messages, { msg = msg, r = r, g = g, b = b })
+		end
+		w.GetWidth = function() return 400 end
+		w.GetHeight = function() return 300 end
+		w.GetEffectiveScale = function() return 1 end
+		w.GetText = function() return "" end
+		w.IsShown = function(self) return self.shown end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.CreateTexture = function() return makeLangWidget() end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = { text = "", shown = true }
+			fs.SetPoint = noop; fs.ClearAllPoints = noop; fs.SetJustifyH = noop; fs.SetWordWrap = noop; fs.SetTextColor = noop
+			fs.SetText = function(self, t) self.text = t end; fs.GetText = function(self) return self.text end; fs.GetStringWidth = function() return 80 end
+			fs.Show = function(self) self.shown = true end; fs.Hide = function(self) self.shown = false end; fs.IsShown = function(self) return self.shown end
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function() return makeLangWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.InCombatLockdown = function() return false end
+	_G.ChatFontNormal = {}
+	_G.OysterChatDB = nil
+	_G.SlashCmdList = {}
+	_G.C_ChatInfo = { InChatMessagingLockdown = function() return false end }
+	_G.issecretvalue = function(v)
+		return v == secretLang or v == secretLangId or v == secretText
+	end
+
+	-- Horde character knowing Orcish (1) and Gutterspeak (33)
+	_G.GetNumLanguages = function() return 2 end
+	_G.GetLanguageByIndex = function(i)
+		if i == 1 then return "Orcish", 1 end
+		if i == 2 then return "Gutterspeak", 33 end
+	end
+	_G.GetDefaultLanguage = function() return "Orcish", 1 end
+	_G.GetAlternativeDefaultLanguage = function() return nil end
+
+	local ok, err = pcall(function()
+		local function assertHas(haystack, needle, label)
+			assertTrue(type(haystack) == "string" and string.find(haystack, needle, 1, true) ~= nil,
+				(label or "assertHas") .. " (expected '" .. tostring(needle) .. "' in '" .. tostring(haystack) .. "')")
+		end
+		local function assertNotHas(haystack, needle, label)
+			assertTrue(type(haystack) ~= "string" or string.find(haystack, needle, 1, true) == nil,
+				(label or "assertNotHas") .. " (did not expect '" .. tostring(needle) .. "' in '" .. tostring(haystack) .. "')")
+		end
+
+		-- 1. History preserves string languageName and rejects secret languageName
+		local h = History.New({ isSecretFn = _G.issecretvalue })
+		assertTrue(h:Add("YELL", { ts = 100, author = "Lit Tek", text = "faergas uden ador thor", event = "CHAT_MSG_YELL", languageName = "Common" }), "History stores valid languageName")
+		assertFalse(h:Add("YELL", { ts = 101, author = "Bad", text = "msg", event = "CHAT_MSG_YELL", languageName = secretLang }), "History rejects secret languageName")
+		local got = h:Get("YELL")
+		assertEqual(#got, 1)
+		assertEqual(got[1].languageName, "Common", "History:Get preserves languageName")
+
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+		}
+		for _, path in ipairs({
+			"UI/MainFrame.lua",
+			"UI/Sidebar.lua",
+			"UI/MessagePane.lua",
+			"UI/InputBar.lua",
+			"UI/UtilityFrame.lua",
+			"UI/Toast.lua",
+			"Config.lua",
+			"Init.lua",
+		}) do
+			local chunk, loadErr = loadfile(path)
+			assertNotNil(chunk, loadErr)
+			chunk("OysterChat", testNs)
+		end
+
+		testNs:InitializeDB()
+		testNs:InitializeUI()
+		testNs:SetSplitUtilityWindow(true)
+
+		local function lastRendered()
+			local msgs = testNs.messagePane.scrollFrame.messages
+			return msgs[#msgs] and msgs[#msgs].msg
+		end
+
+		-- 2. Unknown Common yell shows [Common] prefix and persists languageName
+		testNs:HandleChatEvent("CHAT_MSG_YELL", "faergas uden ador thor", "Lit Tek", "Common", "", "", "", 0, 0, "", 7, 1, "Player-1-ALL")
+		local yellEntries = testNs.history:Get("YELL")
+		assertEqual(#yellEntries, 1)
+		assertEqual(yellEntries[1].languageName, "Common", "HandleChatEvent persists unknown languageName")
+		assertHas(lastRendered(), "[Lit Tek]|h: [Common] faergas uden ador thor", "Unknown Common yell shows [Common] prefix")
+		assertHas(testNs.FormatEntry(yellEntries[1]), "[Lit Tek]|h: [Common] faergas uden ador thor", "FormatEntry preserves [Common] prefix")
+
+		-- 3. Default known Orcish say has NO prefix
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "zug zug", "Thrall", "Orcish", "", "", "", 0, 0, "", 1, 2, "Player-1-ORC")
+		assertNil(testNs.history:Get("SAY")[1].languageName, "Known Orcish not saved as unknown")
+		assertNotHas(lastRendered(), "[Orcish]", "Known Orcish say omits prefix")
+
+		-- 4. Non-default known Gutterspeak say has NO prefix
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "dark lady watch over you", "Sylvanas", "Gutterspeak", "", "", "", 0, 0, "", 33, 3, "Player-1-UND")
+		assertNil(testNs.history:Get("SAY")[2].languageName, "Known Gutterspeak not saved as unknown")
+		assertNotHas(lastRendered(), "[Gutterspeak]", "Non-default known Gutterspeak say omits prefix")
+
+		-- 5. Unknown Darnassian say shows [Darnassian] prefix
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "ishnu alah", "Tyrande", "Darnassian", "", "", "", 0, 0, "", 2, 4, "Player-1-NE")
+		assertEqual(testNs.history:Get("SAY")[3].languageName, "Darnassian")
+		assertHas(lastRendered(), "[Tyrande]|h: [Darnassian] ishnu alah", "Unknown Darnassian say shows [Darnassian] prefix")
+
+		-- 6. Empty or nil languageName shows no prefix
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "plain empty", "Anon", "", "", "", "", 0, 0, "", 0, 5, "Player-1-A")
+		assertNil(testNs.history:Get("SAY")[4].languageName)
+		assertHas(lastRendered(), "[Anon]|h: plain empty")
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "plain nil", "Anon2", nil, "", "", "", 0, 0, "", nil, 6, "Player-1-B")
+		assertNil(testNs.history:Get("SAY")[5].languageName)
+		assertHas(lastRendered(), "[Anon2]|h: plain nil")
+
+		-- 7. Secret languageName / languageID do not error, do not persist, and emit no prefix
+		local sayBefore = #testNs.history:Get("SAY")
+		testNs:HandleChatEvent("CHAT_MSG_SAY", "secret lang", "SecGuy", secretLang, "", "", "", 0, 0, "", secretLangId, 7, "Player-1-S")
+		assertEqual(#testNs.history:Get("SAY"), sayBefore + 1)
+		assertNil(testNs.history:Get("SAY")[sayBefore + 1].languageName)
+		assertHas(lastRendered(), "[SecGuy]|h: secret lang")
+
+		-- 8. Secret text with non-secret unknown languageName formats cleanly with [Common] prefix
+		local formattedSecret = testNs.FormatEntry({
+			ts = 100,
+			author = "Lit Tek",
+			text = "garbled",
+			event = "CHAT_MSG_YELL",
+			languageName = "Common",
+		})
+		assertHas(formattedSecret, "[Lit Tek]|h: [Common] garbled")
+		local formattedSecretObj = testNs.FormatEntry({
+			ts = 100,
+			author = "Lit Tek",
+			text = secretText,
+			event = "CHAT_MSG_YELL",
+			languageName = "Common",
+		})
+		assertEqual(formattedSecretObj, secretText, "opaque concat failure falls back cleanly to raw text")
+
+		-- Secret-safe concatenation path: simulate a value flagged secret that still supports tostring/concat
+		local pseudoSecret = "faergas"
+		_G.issecretvalue = function(v)
+			return v == secretLang or v == secretLangId or v == secretText or v == pseudoSecret
+		end
+		local formattedPseudoSecret = testNs.FormatEntry({
+			ts = 100,
+			author = "Lit Tek",
+			text = pseudoSecret,
+			event = "CHAT_MSG_YELL",
+			languageName = "Common",
+		})
+		assertHas(formattedPseudoSecret, "[Lit Tek]|h: [Common] faergas", "Secret-flagged concatenable text keeps [Common] prefix")
+		_G.issecretvalue = function(v)
+			return v == secretLang or v == secretLangId or v == secretText
+		end
+
+		-- 9. Unavailable language APIs return nil (no false-positive prefixes)
+		_G.GetNumLanguages = nil
+		_G.GetLanguageByIndex = nil
+		_G.GetDefaultLanguage = nil
+		_G.GetAlternativeDefaultLanguage = nil
+		assertNil(testNs.ResolveUnknownLanguageName("CHAT_MSG_YELL", "Common", 7), "returns nil when language APIs unavailable")
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.issecretvalue = savedIsSecret
+	_G.ChatFontNormal = savedChatFont
+	_G.OysterChatDB = savedDB
+	_G.InCombatLockdown = savedInCombat
+	_G.SlashCmdList = savedSlash
+	_G.C_ChatInfo = savedChatInfo
+	_G.GetNumLanguages = savedGetNumLanguages
+	_G.GetLanguageByIndex = savedGetLanguageByIndex
+	_G.GetDefaultLanguage = savedGetDefaultLanguage
+	_G.GetAlternativeDefaultLanguage = savedGetAlternativeDefaultLanguage
+
+	if not ok then
+		error(err, 2)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Spoken Language Selection Dropdown on InputBar Pill
+--------------------------------------------------------------------------------
+runTest("UI/InputBar: right-clicking pill selects spoken language for SAY/YELL", function()
+	local savedCreateFrame = _G.CreateFrame
+	local savedUIParent = _G.UIParent
+	local savedChatFont = _G.ChatFontNormal
+	local savedInCombat = _G.InCombatLockdown
+	local savedChatInfo = _G.C_ChatInfo
+	local savedSendChatMessage = _G.SendChatMessage
+	local savedGetNumLanguages = _G.GetNumLanguages
+	local savedGetLanguageByIndex = _G.GetLanguageByIndex
+	local savedGetDefaultLanguage = _G.GetDefaultLanguage
+	local savedUISpecial = _G.UISpecialFrames
+	local savedGameTooltip = _G.GameTooltip
+	local savedIsSecret = _G.issecretvalue
+
+	local sentCalls = {}
+	local knownLangs = {
+		{ name = "Orcish", id = 1 },
+		{ name = "Gutterspeak", id = 33 },
+	}
+
+	local function makePillWidget()
+		local w = { shown = false, scripts = {}, text = "", cursor = 0, focused = false }
+		local noop = function() end
+		setmetatable(w, {
+			__index = function(self, k)
+				local v = rawget(self, k)
+				if v ~= nil then return v end
+				return noop
+			end,
+		})
+		w.SetScript = function(self, name, fn) self.scripts[name] = fn end
+		w.GetScript = function(self, name) return self.scripts[name] end
+		w.Show = function(self) self.shown = true end
+		w.Hide = function(self) self.shown = false end
+		w.IsShown = function(self) return self.shown end
+		w.SetText = function(self, t) self.text = t end
+		w.GetText = function(self) return self.text end
+		w.SetCursorPosition = function(self, p) self.cursor = p end
+		w.GetCursorPosition = function(self) return self.cursor end
+		w.SetFocus = function(self) self.focused = true end
+		w.ClearFocus = function(self) self.focused = false end
+		w.HasFocus = function(self) return self.focused end
+		w.GetWidth = function() return 400 end
+		w.GetHeight = function() return 28 end
+		w.GetStringWidth = function(self) return #(self.text or "") * 6 end
+		w.CreateTexture = function() return makePillWidget() end
+		w.CreateAnimationGroup = function()
+			return {
+				SetLooping = noop, IsPlaying = function() return false end, Play = noop, Stop = noop, Finish = noop, SetScript = noop,
+				CreateAnimation = function() return { SetFromAlpha = noop, SetToAlpha = noop, SetDuration = noop, SetSmoothing = noop } end,
+			}
+		end
+		w.CreateFontString = function()
+			local fs = makePillWidget()
+			fs.shown = true
+			return fs
+		end
+		return w
+	end
+
+	_G.CreateFrame = function() return makePillWidget() end
+	_G.UIParent = { GetEffectiveScale = function() return 1 end }
+	_G.ChatFontNormal = {}
+	_G.InCombatLockdown = function() return false end
+	_G.UISpecialFrames = {}
+	_G.GameTooltip = nil
+	_G.issecretvalue = function() return false end
+	_G.SendChatMessage = nil
+	_G.C_ChatInfo = {
+		InChatMessagingLockdown = function() return false end,
+		SendChatMessage = function(msg, chatType, languageID, target)
+			table.insert(sentCalls, { msg = msg, chatType = chatType, languageID = languageID, target = target })
+		end,
+	}
+	_G.GetNumLanguages = function() return #knownLangs end
+	_G.GetLanguageByIndex = function(i)
+		local l = knownLangs[i]
+		if l then return l.name, l.id end
+	end
+	_G.GetDefaultLanguage = function() return "Orcish", 1 end
+
+	local ok, err = pcall(function()
+		local testNs = {
+			History = History,
+			Router = Router,
+			SlashParser = SlashParser,
+			KeywordMatcher = KeywordMatcher,
+			AutoComplete = AutoComplete,
+			IsSecret = function() return false end,
+			IsChatMessagingLockdown = function() return false end,
+		}
+		local chunk, loadErr = loadfile("UI/InputBar.lua")
+		assertNotNil(chunk, loadErr)
+		chunk("OysterChat", testNs)
+
+		local parent = makePillWidget()
+		local bar = testNs.UI.InputBar:Create(parent, testNs)
+		bar:SetTargetFromView("HOME")
+		bar:SetTarget("SAY", nil, nil, "Say", false)
+		assertEqual(bar.pillText:GetText(), "[Home -> Say] >", "default pill omits default language")
+
+		-- 1. Right-click opens language dropdown with 2 rows
+		local onClick = bar.pill:GetScript("OnClick")
+		onClick(bar.pill, "RightButton")
+		assertTrue(bar.targetDropdownVisible, "right-click opens dropdown")
+		assertEqual(bar.targetDropdownMode, "LANGUAGE", "dropdown mode is LANGUAGE")
+		assertEqual(bar.targetDropdownRows[1].label:GetText(), "> Orcish (Default)")
+		assertEqual(bar.targetDropdownRows[2].label:GetText(), "  Gutterspeak")
+
+		-- 2. Select Gutterspeak -> closes dropdown, updates pill, sends languageID 33
+		bar.targetDropdownRows[2]:GetScript("OnClick")(bar.targetDropdownRows[2])
+		assertFalse(bar.targetDropdownVisible, "selecting language closes dropdown")
+		assertEqual(bar.pillText:GetText(), "[Home -> Say (Gutterspeak)] >")
+
+		bar.editBox:SetText("hello")
+		bar.editBox:GetScript("OnEnterPressed")(bar.editBox)
+		assertEqual(#sentCalls, 1)
+		assertEqual(sentCalls[1].chatType, "SAY")
+		assertEqual(sentCalls[1].languageID, 33)
+		assertEqual(sentCalls[1].msg, "hello")
+
+		-- 3. Switch to YELL -> keeps Gutterspeak and sends languageID 33
+		bar:SetTarget("YELL", nil, nil, "Yell", false)
+		assertEqual(bar.pillText:GetText(), "[Home -> Yell (Gutterspeak)] >")
+		bar.editBox:SetText("for the dark lady")
+		bar.editBox:GetScript("OnEnterPressed")(bar.editBox)
+		assertEqual(#sentCalls, 2)
+		assertEqual(sentCalls[2].chatType, "YELL")
+		assertEqual(sentCalls[2].languageID, 33)
+
+		-- 4. Switch to GUILD -> hides language suffix, right-click does not open dropdown, sends nil languageID
+		bar:SetTarget("GUILD", nil, nil, "Guild", false)
+		assertEqual(bar.pillText:GetText(), "[Home -> Guild] >")
+		onClick(bar.pill, "RightButton")
+		assertFalse(bar.targetDropdownVisible, "GUILD does not allow language dropdown")
+		bar.editBox:SetText("hi guild")
+		bar.editBox:GetScript("OnEnterPressed")(bar.editBox)
+		assertEqual(#sentCalls, 3)
+		assertEqual(sentCalls[3].chatType, "GUILD")
+		assertNil(sentCalls[3].languageID, "GUILD sends nil languageID")
+
+		-- 5. Back to SAY -> right-click -> select Orcish (Default) resets pill and sends nil languageID
+		bar:SetTarget("SAY", nil, nil, "Say", false)
+		onClick(bar.pill, "RightButton")
+		assertTrue(bar.targetDropdownVisible)
+		assertEqual(bar.targetDropdownRows[1].label:GetText(), "  Orcish (Default)")
+		assertEqual(bar.targetDropdownRows[2].label:GetText(), "> Gutterspeak")
+		bar.targetDropdownRows[1]:GetScript("OnClick")(bar.targetDropdownRows[1])
+		assertEqual(bar.pillText:GetText(), "[Home -> Say] >")
+		bar.editBox:SetText("back to orcish")
+		bar.editBox:GetScript("OnEnterPressed")(bar.editBox)
+		assertEqual(#sentCalls, 4)
+		assertEqual(sentCalls[4].chatType, "SAY")
+		assertNil(sentCalls[4].languageID, "Default language sends nil languageID")
+
+		-- 6. Selected language disappearing (e.g. buff expires) resets to nil
+		bar:SetSelectedLanguage(33, "Gutterspeak", false)
+		assertEqual(bar.pillText:GetText(), "[Home -> Say (Gutterspeak)] >")
+		knownLangs = { { name = "Orcish", id = 1 } }
+		local activeId, activeName = bar:GetActiveSpokenLanguage()
+		assertNil(activeId)
+		assertNil(activeName)
+		bar:UpdatePill()
+		assertEqual(bar.pillText:GetText(), "[Home -> Say] >")
+
+		-- 7. Single-language character cannot open language dropdown
+		assertFalse(bar:CanSelectLanguage())
+		onClick(bar.pill, "RightButton")
+		assertFalse(bar.targetDropdownVisible)
+	end)
+
+	_G.CreateFrame = savedCreateFrame
+	_G.UIParent = savedUIParent
+	_G.ChatFontNormal = savedChatFont
+	_G.InCombatLockdown = savedInCombat
+	_G.C_ChatInfo = savedChatInfo
+	_G.SendChatMessage = savedSendChatMessage
+	_G.GetNumLanguages = savedGetNumLanguages
+	_G.GetLanguageByIndex = savedGetLanguageByIndex
+	_G.GetDefaultLanguage = savedGetDefaultLanguage
+	_G.UISpecialFrames = savedUISpecial
+	_G.GameTooltip = savedGameTooltip
+	_G.issecretvalue = savedIsSecret
+
+	if not ok then
+		error(err, 2)
+	end
+end)
 --------------------------------------------------------------------------------
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then

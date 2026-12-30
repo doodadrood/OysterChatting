@@ -25,11 +25,16 @@ local TARGET_COLORS = {
 	CHANNEL = { 1.0, 0.75, 0.75 },
 }
 
-local function sendChatCompat(msg, chatType, target)
+local LANGUAGE_SUPPORTED_CHAT_TYPES = {
+	SAY = true,
+	YELL = true,
+}
+
+local function sendChatCompat(msg, chatType, target, languageID)
 	if C_ChatInfo and C_ChatInfo.SendChatMessage then
-		C_ChatInfo.SendChatMessage(msg, chatType, nil, target)
+		C_ChatInfo.SendChatMessage(msg, chatType, languageID, target)
 	elseif SendChatMessage then
-		SendChatMessage(msg, chatType, nil, target)
+		SendChatMessage(msg, chatType, languageID, target)
 	end
 end
 
@@ -257,7 +262,10 @@ function InputBar:Create(parent, addon)
 	self.autoCompleteVisible = false
 	self.autoCompleteRows = {}
 	self.targetDropdownVisible = false
+	self.targetDropdownMode = nil
 	self.targetDropdownRows = {}
+	self.selectedLanguageId = nil
+	self.selectedLanguageName = nil
 	self.emoteTrayVisible = false
 	self.blizzardEmoteButtons = {}
 	self.oysterEmoteButtons = {}
@@ -410,7 +418,7 @@ function InputBar:Create(parent, addon)
 		pill:EnableMouse(true)
 	end
 	if pill.RegisterForClicks then
-		pill:RegisterForClicks("LeftButtonUp")
+		pill:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	end
 	if pill.CreateTexture then
 		local pillHl = pill:CreateTexture(nil, "HIGHLIGHT")
@@ -419,19 +427,29 @@ function InputBar:Create(parent, addon)
 			pillHl:SetColorTexture(0.78, 0.65, 0.32, 0.16)
 		end
 	end
-	pill:SetScript("OnClick", function()
-		self:ToggleTargetDropdown()
+	pill:SetScript("OnClick", function(_, button)
+		if button == "RightButton" then
+			self:ToggleLanguageDropdown()
+		else
+			self:ToggleTargetDropdown()
+		end
 	end)
 	pill:SetScript("OnEnter", function(btn)
 		local targets = addon and addon.GetSendTargetsForView and addon:GetSendTargetsForView(self.currentViewId)
 		local hasTargets = self:HasSelectableTargets(targets)
-		if (hasTargets or self.inChatLockdown) and GameTooltip and GameTooltip.SetOwner then
+		local canSelectLang = self:CanSelectLanguage()
+		if (hasTargets or canSelectLang or self.inChatLockdown) and GameTooltip and GameTooltip.SetOwner then
 			GameTooltip:SetOwner(btn, "ANCHOR_TOPLEFT")
 			if hasTargets then
 				GameTooltip:AddLine("Switch Chat Channel", 1, 0.84, 0.35)
 				GameTooltip:AddLine("Click to choose which channel to type into", 0.78, 0.86, 0.96, true)
+			elseif not self.inChatLockdown then
+				GameTooltip:AddLine("Spoken Language", 1, 0.84, 0.35)
 			else
 				GameTooltip:AddLine("Native Chat Handoff", 1, 0.84, 0.35)
+			end
+			if canSelectLang then
+				GameTooltip:AddLine("Right-click to change spoken language", 0.78, 0.86, 0.96, true)
 			end
 			if self.inChatLockdown then
 				GameTooltip:AddLine("WoW locks addon chat sending in Battlegrounds and active instances. Pressing Enter or clicking the input box opens native chat pre-filled for this channel.", 0.95, 0.78, 0.42, true)
@@ -800,7 +818,12 @@ function InputBar:Create(parent, addon)
 			end
 			pcall(sendChatCompat, text, "WHISPER", t.target)
 		else
-			pcall(sendChatCompat, text, t.chatType or "SAY", t.target)
+			local chatType = t.chatType or "SAY"
+			local langID = nil
+			if LANGUAGE_SUPPORTED_CHAT_TYPES[chatType] then
+				langID = self:GetActiveSpokenLanguage()
+			end
+			pcall(sendChatCompat, text, chatType, t.target, langID)
 		end
 
 		if t.chatType == "EMOTE" then
@@ -2425,6 +2448,13 @@ function InputBar:UpdatePill()
 	end
 
 	self.inChatLockdown = self:IsChatMessagingLockdown()
+	if LANGUAGE_SUPPORTED_CHAT_TYPES[t.chatType] and not self.inChatLockdown then
+		local _, activeLangName = self:GetActiveSpokenLanguage()
+		if activeLangName then
+			basePrefix = basePrefix .. " (" .. activeLangName .. ")"
+		end
+	end
+
 	if self.inCombat then
 		self.pillText:SetText("[Combat -> " .. basePrefix .. "] >")
 	elseif self.inChatLockdown and t.chatType ~= "BN_WHISPER" then
@@ -2842,6 +2872,7 @@ function InputBar:EnsureTargetDropdown()
 
 	dd:SetScript("OnHide", function()
 		self.targetDropdownVisible = false
+		self.targetDropdownMode = nil
 		if self.targetDropdownCatcher and self.targetDropdownCatcher.Hide then
 			self.targetDropdownCatcher:Hide()
 		end
@@ -2854,12 +2885,160 @@ end
 
 function InputBar:HideTargetDropdown()
 	self.targetDropdownVisible = false
+	self.targetDropdownMode = nil
 	if self.targetDropdown and self.targetDropdown.Hide then
 		self.targetDropdown:Hide()
 	end
 	if self.targetDropdownCatcher and self.targetDropdownCatcher.Hide then
 		self.targetDropdownCatcher:Hide()
 	end
+end
+
+function InputBar:GetAvailableLanguages()
+	local isSecret = self.addon and self.addon.IsSecret or function() return false end
+	local defaultName, defaultId = nil, nil
+	if type(GetDefaultLanguage) == "function" then
+		local okDef, dName, dId = pcall(GetDefaultLanguage, "player")
+		if okDef then
+			if not isSecret(dName) and type(dName) == "string" and dName ~= "" then
+				defaultName = dName
+			end
+			if not isSecret(dId) and type(dId) == "number" and dId > 0 then
+				defaultId = dId
+			end
+		end
+	end
+
+	local langs = {}
+	local seenIds = {}
+	local seenNames = {}
+	local hasDefault = false
+	local lowerDefault = defaultName and string.lower(defaultName) or nil
+
+	if type(GetNumLanguages) == "function" and type(GetLanguageByIndex) == "function" then
+		local okNum, num = pcall(GetNumLanguages)
+		if okNum and not isSecret(num) and type(num) == "number" and num > 0 then
+			for i = 1, num do
+				local okLang, kName, kId = pcall(GetLanguageByIndex, i)
+				if okLang and not isSecret(kName) and type(kName) == "string" and kName ~= "" then
+					local safeId = (not isSecret(kId) and type(kId) == "number" and kId > 0) and kId or nil
+					local lowerName = string.lower(kName)
+					local dup = (safeId and seenIds[safeId]) or seenNames[lowerName]
+					if not dup then
+						if safeId then
+							seenIds[safeId] = true
+						end
+						seenNames[lowerName] = true
+						local isDefault = (defaultId and safeId and safeId == defaultId)
+							or (lowerDefault and lowerName == lowerDefault)
+							or false
+						if isDefault then
+							hasDefault = true
+						end
+						table.insert(langs, {
+							id = safeId,
+							name = kName,
+							isDefault = isDefault,
+						})
+					end
+				end
+			end
+		end
+	end
+
+	if not hasDefault and #langs >= 1 then
+		langs[1].isDefault = true
+	end
+	return langs
+end
+
+function InputBar:GetActiveSpokenLanguage()
+	if self.selectedLanguageId == nil and self.selectedLanguageName == nil then
+		return nil, nil
+	end
+	local lowerSelected = (type(self.selectedLanguageName) == "string") and string.lower(self.selectedLanguageName) or nil
+	local langs = self:GetAvailableLanguages()
+	for _, lang in ipairs(langs) do
+		local idMatch = (self.selectedLanguageId ~= nil and lang.id ~= nil and lang.id == self.selectedLanguageId)
+		local nameMatch = (lowerSelected ~= nil and string.lower(lang.name) == lowerSelected)
+		if idMatch or nameMatch then
+			if lang.isDefault then
+				self.selectedLanguageId = nil
+				self.selectedLanguageName = nil
+				return nil, nil
+			end
+			return lang.id, lang.name
+		end
+	end
+	self.selectedLanguageId = nil
+	self.selectedLanguageName = nil
+	return nil, nil
+end
+
+function InputBar:SetSelectedLanguage(langId, langName, isDefault)
+	if isDefault or (langId == nil and langName == nil) then
+		self.selectedLanguageId = nil
+		self.selectedLanguageName = nil
+	else
+		self.selectedLanguageId = langId
+		self.selectedLanguageName = langName
+	end
+	self:UpdatePill()
+end
+
+function InputBar:CanSelectLanguage()
+	if self:IsChatMessagingLockdown() then
+		return false
+	end
+	local chatType = self.target and self.target.chatType
+	if not LANGUAGE_SUPPORTED_CHAT_TYPES[chatType] then
+		return false
+	end
+	return #self:GetAvailableLanguages() >= 2
+end
+
+function InputBar:GetOrCreateDropdownRow(dd, index, rowHeight)
+	local row = self.targetDropdownRows[index]
+	if not row then
+		row = CreateFrame("Button", nil, dd)
+		row:SetHeight(rowHeight)
+		if row.RegisterForClicks then
+			row:RegisterForClicks("LeftButtonUp")
+		end
+
+		local bg = row:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		bg:SetColorTexture(0.78, 0.65, 0.32, 0)
+		row.bg = bg
+
+		local hl = row:CreateTexture(nil, "HIGHLIGHT")
+		hl:SetAllPoints()
+		hl:SetColorTexture(0.78, 0.65, 0.32, 0.22)
+		row.hl = hl
+
+		local label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		label:SetPoint("LEFT", row, "LEFT", 6, 0)
+		label:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+		label:SetJustifyH("LEFT")
+		if label.SetWordWrap then
+			label:SetWordWrap(false)
+		end
+		row.label = label
+
+		row:SetScript("OnClick", function(b)
+			if b.langOpt then
+				local chosen = b.langOpt
+				self:HideTargetDropdown()
+				self:SetSelectedLanguage(chosen.id, chosen.name, chosen.isDefault)
+			elseif b.targetOpt then
+				local chosen = b.targetOpt
+				self:HideTargetDropdown()
+				self:SetTarget(chosen.chatType, chosen.target, chosen.bnetID, chosen.label, true)
+			end
+		end)
+		self.targetDropdownRows[index] = row
+	end
+	return row
 end
 
 function InputBar:HasSelectableTargets(targets)
@@ -2876,7 +3055,7 @@ function InputBar:HasSelectableTargets(targets)
 end
 
 function InputBar:ToggleTargetDropdown()
-	if self.targetDropdownVisible then
+	if self.targetDropdownVisible and self.targetDropdownMode == "TARGET" then
 		self:HideTargetDropdown()
 		return
 	end
@@ -2898,43 +3077,8 @@ function InputBar:ToggleTargetDropdown()
 	local maxWidth = 140
 	local rowHeight = 20
 	for i, opt in ipairs(targets) do
-		local row = self.targetDropdownRows[i]
-		if not row then
-			row = CreateFrame("Button", nil, dd)
-			row:SetHeight(rowHeight)
-			if row.RegisterForClicks then
-				row:RegisterForClicks("LeftButtonUp")
-			end
-
-			local bg = row:CreateTexture(nil, "BACKGROUND")
-			bg:SetAllPoints()
-			bg:SetColorTexture(0.78, 0.65, 0.32, 0)
-			row.bg = bg
-
-			local hl = row:CreateTexture(nil, "HIGHLIGHT")
-			hl:SetAllPoints()
-			hl:SetColorTexture(0.78, 0.65, 0.32, 0.22)
-			row.hl = hl
-
-			local label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			label:SetPoint("LEFT", row, "LEFT", 6, 0)
-			label:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-			label:SetJustifyH("LEFT")
-			if label.SetWordWrap then
-				label:SetWordWrap(false)
-			end
-			row.label = label
-
-			row:SetScript("OnClick", function(b)
-				if b.targetOpt then
-					local chosen = b.targetOpt
-					self:HideTargetDropdown()
-					self:SetTarget(chosen.chatType, chosen.target, chosen.bnetID, chosen.label, true)
-				end
-			end)
-			self.targetDropdownRows[i] = row
-		end
-
+		local row = self:GetOrCreateDropdownRow(dd, i, rowHeight)
+		row.langOpt = nil
 		row.targetOpt = opt
 		local isActive = (opt.chatType == cur.chatType) and (opt.chatType ~= "CHANNEL" or opt.target == cur.target)
 		local displayText = (isActive and "> " or "  ") .. (opt.label or opt.chatType)
@@ -2977,6 +3121,65 @@ function InputBar:ToggleTargetDropdown()
 		self.targetDropdownCatcher:Show()
 	end
 	dd:Show()
+	self.targetDropdownMode = "TARGET"
+	self.targetDropdownVisible = true
+end
+
+function InputBar:ToggleLanguageDropdown()
+	if self.targetDropdownVisible and self.targetDropdownMode == "LANGUAGE" then
+		self:HideTargetDropdown()
+		return
+	end
+	if not self:CanSelectLanguage() then
+		self:HideTargetDropdown()
+		return
+	end
+
+	self:HideAutoComplete()
+	local dd = self:EnsureTargetDropdown()
+	for _, row in ipairs(self.targetDropdownRows) do
+		row:Hide()
+	end
+
+	local langs = self:GetAvailableLanguages()
+	local activeId, activeName = self:GetActiveSpokenLanguage()
+	local maxWidth = 140
+	local rowHeight = 20
+	for i, lang in ipairs(langs) do
+		local row = self:GetOrCreateDropdownRow(dd, i, rowHeight)
+		row.targetOpt = nil
+		row.langOpt = lang
+		local isActive = (activeId == nil and activeName == nil and lang.isDefault)
+			or (activeId ~= nil and lang.id == activeId)
+			or (activeName ~= nil and string.lower(lang.name) == string.lower(activeName))
+		local displayText = (isActive and "> " or "  ") .. lang.name .. (lang.isDefault and " (Default)" or "")
+		row.label:SetText(displayText)
+		if isActive then
+			row.label:SetTextColor(1.0, 0.88, 0.45)
+		else
+			row.label:SetTextColor(0.88, 0.88, 0.92)
+		end
+		row.bg:SetColorTexture(0.78, 0.65, 0.32, isActive and 0.22 or 0)
+
+		local sw = (row.label.GetStringWidth and row.label:GetStringWidth()) or (#displayText * 6)
+		if sw + 24 > maxWidth then
+			maxWidth = math.min(280, sw + 24)
+		end
+
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", dd, "TOPLEFT", 6, -(6 + (i - 1) * rowHeight))
+		row:SetPoint("TOPRIGHT", dd, "TOPRIGHT", -6, -(6 + (i - 1) * rowHeight))
+		row:Show()
+	end
+
+	dd:SetSize(maxWidth, 12 + #langs * rowHeight)
+	dd:ClearAllPoints()
+	dd:SetPoint("BOTTOMLEFT", self.bar, "TOPLEFT", 0, 4)
+	if self.targetDropdownCatcher and self.targetDropdownCatcher.Show then
+		self.targetDropdownCatcher:Show()
+	end
+	dd:Show()
+	self.targetDropdownMode = "LANGUAGE"
 	self.targetDropdownVisible = true
 end
 
